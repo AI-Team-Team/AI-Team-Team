@@ -254,8 +254,10 @@ ATT represents dynamic multi-agent topologies as recursive lineages with explici
 ### 🗳️ Governance & Inter-Team Communication
 
 * **[Democratic Voting System](docs/Dynamic_Delegation.md#6-team-governance--democratic-voting-system)**: Features an asynchronous voting pipeline to add or remove members, requiring unanimous participation and a $\ge 2/3$ agreement majority.
-* **Membership Ballot Metadata**: Retains each validated voter's identity, choice, rationale, and `public` preference.
-  An anonymized membership-vote display is not currently implemented, so `public=False` does not provide an anonymity guarantee; see the [current limitation](docs/Dynamic_Delegation.md#6-team-governance--democratic-voting-system).
+* **Membership Ballot Visibility**
+  Eligible voters receive system mail in their personal inboxes and can inspect proposals in the relevant AgentTeam scope.
+  The initiating Agent controls whether members can query public ballots during voting and after closure.
+  Individual private ballots are visible only to their voters and contribute to the final tally.
 * **[Autonomous AgentTeam Communication](docs/Team_Governance.md)**: `ATTConfig.communication` selects permissive, parent-approval, or lineage-approval governance.
   AgentTeams own requests and agreements; Agents act only from invocation-scoped team authority.
   No member order or creator identity grants communication authority.

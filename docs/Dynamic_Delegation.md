@@ -119,10 +119,11 @@ The [personal activity guide](Personal_Activity.md) explains admission and scope
 * **`list_peer_agreements(active_only: bool = True) -> str`**: Lists Agreements whose endpoints include the current AgentTeam.
 * **`add_team_member(team_id: str, role_name: str, model_name: str, role_description: str, system_instructions: str) -> str`**: Allows parent teams to administratively add a new member with custom configurations to a child team.
 * **`remove_team_member(team_id: str, agent_name: str) -> str`**: Allows parent teams to administratively remove a member from a child team, enforcing the configured minimum team size.
-* **`initiate_membership_vote(action: str, target: str, rationale: str, initiator_type: str = "individual", proposed_details: dict = None) -> str`**: Initiates a democratic membership proposal to add/remove a member.
-* **`cast_vote(proposal_id: str, vote: str, public: bool = True, rationale: str = "") -> str`**: Records a validated member's "Agree", "Disagree", or "Abstain" ballot and its `public` preference on an active membership proposal.
-  The preference does not currently provide an anonymized display or an anonymity guarantee.
-* **`retract_membership_vote(proposal_id: str) -> str`**: Allows the initiator of an active proposal to withdraw it.
+* **`initiate_membership_vote(...) -> str`**: Proposes adding or removing a member and sends eligible voters ordinary system mail.
+* **`list_membership_votes(active_only: bool = True) -> JSON`** / **`inspect_membership_vote(proposal_id: str) -> JSON`**: Shows proposals and current visibility settings in the selected AgentTeam scope.
+* **`set_membership_vote_visibility(proposal_id, show_votes_during=None, show_votes_after=None) -> JSON`**: Lets the initiating Agent change either setting while a proposal is active.
+* **`cast_vote(proposal_id: str, vote: str, public: bool = True, rationale: str = "") -> str`**: Records a member's `Agree`, `Disagree`, or `Abstain` ballot.
+* **`retract_membership_vote(proposal_id: str) -> str`**: Withdraws an active individual proposal the caller initiated or an active proposal initiated by the caller's current AgentTeam.
 * **`request_migration(target_parent, rationale) -> JSON`**: Returns a durable request reference while actual principals decide; `target_parent` is an explicit Agent/AgentTeam principal or `None` for voluntary detachment.
 * **`inspect_migration_request(request_id: str) -> JSON`**: Lets the moving, target, or original-parent AgentTeam inspect pending or terminal migration progress.
 * **`create_doc_library(name: str, description: str, is_public: bool) -> str`**: Creates a new document library owned by the caller's team.
@@ -167,16 +168,51 @@ To ensure team autonomy and collaborative membership management, the ATT framewo
 
 * **Optional Activation**: Enabled via `ATTConfig(enable_membership_voting=True)`.
   By default, it is disabled (`False`).
-* **Proposal Mechanics**: Any agent can call `initiate_membership_vote` to propose adding a new member (defining their role, description, instructions, and model) or removing an existing member.
-* **Unanimous Participation**: The proposal remains active in `team.proposals` until **all** current members explicitly cast a vote (`"Agree"`, `"Disagree"`, or `"Abstain"`).
-  Ordinary answers and mail read state do not count as participation, and the personal runtime does not automatically inject a membership-vote queue into prompts.
+* **Proposal Mechanics**
+  Any current member can call `initiate_membership_vote` to propose adding a new Agent (defining their role, description, instructions, and model) or removing a member.
+  An individual proposal records a public `Agree` ballot for its initiator.
+  An AgentTeam proposal starts with an empty ballot set.
+* **Personal Mail**
+  At proposal creation, eligible members who have yet to vote receive a system email through the ordinary personal inbox and notification path.
+  A member who joins during voting receives the same email for each active proposal with stored visibility settings on which they still have a ballot to submit.
+  The inbox retains one notice per recipient and proposal across subsequent departures and rejoins.
+  The email contains a proposal reference, which the recipient can open before selecting the proposal's AgentTeam scope and inspecting it.
+  Opening or marking mail read leaves the ballot unchanged.
+* **Unanimous Participation**
+  A proposal can settle once **all** current members have explicitly cast a vote (`"Agree"`, `"Disagree"`, or `"Abstain"`).
+  `Abstain` counts as participation.
+  Silence leaves a ballot unsubmitted.
+  A departed member's stored ballot does not count while that member is absent.
+  If a departure leaves a complete set of current ballots, a current voter can repeat their exact submission to settle the proposal.
 * **Consensus Gate**: If all members have voted, the framework calculates the ratio of `"Agree"` votes.
   A **$\ge 2/3$ majority** of total members is required to approve the proposal.
   Approved proposals commit their membership effect immediately through the common relationship transaction; no discussion-round boundary delays execution, and removal does not retire the person.
   Rejected proposals are closed without modification.
-* **Ballot Visibility Metadata**: `cast_vote` retains the `public` flag alongside the actual voter identity, choice, and rationale so the system can validate distinct participation.
-  An anonymized model-facing membership-vote presentation is not implemented; `public=False` must not be treated as an anonymity guarantee or a privacy boundary.
-  The intended audience and field visibility require an explicit contract before that presentation is implemented; the [Todo](../todo.md#membership-ballot-visibility) preserves this open requirement.
-* **Concurrency Safety (State Locking)**: All democratic voting actions (`initiate`, `cast_vote`, `retract`) mutate the shared `team.proposals` structure.
-  To guarantee memory safety during parallel `asyncio.gather` tool executions (Native Mode), the `AgentTeam` utilizes a lazy-initialized `state_lock` (`asyncio.Lock`).
-  Every structural mutation to the team's proposal queue is strictly wrapped in this asynchronous mutex, preventing race conditions.
+
+### Ballot Visibility
+
+The initiating Agent sets `show_votes_during` and `show_votes_after` when creating a proposal and can update either setting while it is active.
+
+Both settings default to `True` and apply independently to the corresponding phase.
+
+Current members can always inspect the proposal, its settings, its status, and their own ballot from the selected AgentTeam scope.
+
+When the applicable setting is open, `inspect_membership_vote` shows the identity, choice, and rationale of each public ballot in the tally.
+
+During voting, the view includes the number of current members who have voted and the size of the electorate.
+
+After closure, the view includes the final counts for `Agree`, `Disagree`, and `Abstain`, including private ballots, using the electorate at closure.
+
+Only the voter can inspect an individual private ballot through the tools.
+
+Closing a query setting takes effect on subsequent queries.
+
+Reopening it includes public ballots already cast while the view was closed.
+
+Previously obtained observations stay with the Agent that received them.
+
+Proposal changes, live access checks, and ballot settlement share the AgentTeam state lock.
+
+The proposal and its initial mail commit together.
+
+A new member's vote mail commits with the joining relationship, and a complete ballot commits with its membership effect.

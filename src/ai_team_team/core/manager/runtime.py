@@ -457,11 +457,9 @@ class RuntimeRegistry:
         if team.parent_team is None and manager.find_parent_team(team) is None:
             tools.pop("delegate_escalation", None)
         if not manager.config.enable_membership_voting:
-            for name in {
-                "initiate_membership_vote",
-                "cast_vote",
-                "retract_membership_vote",
-            }:
+            from ai_team_team.tool.effects import MEMBERSHIP_VOTE_TOOLS
+
+            for name in MEMBERSHIP_VOTE_TOOLS:
                 tools.pop(name, None)
         manager._memory.ensure_enabled()
         if not manager.config.episodic_memory.enabled:

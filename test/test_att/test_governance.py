@@ -135,7 +135,7 @@ class TestATTGovernance(unittest.IsolatedAsyncioTestCase):
         # 3. Test retraction by initiator -> should succeed
         res_retract_success = await retract_vote(proposal_id=proposal_id)
         self.assertIn("Successfully retracted", res_retract_success)
-        self.assertEqual(proposal["status"], "retracted")
+        self.assertEqual(team.proposals[proposal_id]["status"], "retracted")
 
         # 4. Initiate a new proposal VP-2
         res_init2 = await initiate_vote(

@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 
 from ai_team_team.core.activity.contracts import SourceDeliveryReceipt
+from ai_team_team.core.membership import MEMBERSHIP_VOTE_MAIL, MEMBERSHIP_VOTE_MAIL_INSTRUCTIONS
 
 from .values import Session, capture, identifier
 
@@ -144,58 +145,64 @@ class NotificationMixin:
             return "execution", notice.values["execution_id"]
         return "agent", None
 
-    def mail_records(self, agent_ids, *, staged_agent_ids=()):
-        records, identifiers = [], []
+    def mail_records(self, agent_ids, *, staged_agents=None, initial_records=()):
+        """Add ordinary mail to a candidate, retaining one arrival marker per owner."""
+        records = {row.identity: row for row in initial_records}
+        identifiers = []
+        staged_agents = staged_agents or {}
         manager = self.manager
         known = {
             row.values["mail_id"]
             for row in manager._records.snapshot()
             if row.table_name == "agent_notifications"
         }
+        known.update(row.values["mail_id"] for row in records.values() if row.table_name == "agent_notifications")
         for agent_id in sorted(agent_ids):
-            if agent_id in staged_agent_ids:
-                agent = manager._agents_by_id.get(agent_id)
-                if agent is None or agent.lifecycle_state != "active" or manager.supervisor.is_supervisory_agent(agent_id):
+            if agent_id in staged_agents:
+                agent = staged_agents[agent_id]
+                if (agent is None or agent.agent_id != agent_id or agent.lifecycle_state != "active"
+                        or manager.supervisor.is_supervisory_agent(agent_id)):
                     raise PermissionError("Staged mail requires its exact active ordinary identity.")
             else:
                 agent = self.require_agent(agent_id)
-            previous = manager._records.index.get(("agent_activities", (agent_id,)))
+            marker_key = ("agent_activities", (agent_id,))
+            previous = records.get(marker_key) or manager._records.index.get(marker_key)
             generation = previous.values["arrival_generation"] if previous else 0
-            for mail in manager._inbox.list(agent_id, unread_only=False, include_staged=True):
+            for mail in manager._inbox.messages(agent, unread_only=False, include_staged=True):
                 if mail.message_id in known:
                     continue
                 generation += 1
                 notice_id = f"NOTICE-{mail.message_id}"
-                records.append(
-                    capture(
-                        manager,
-                        "agent_notifications",
-                        notification_id=notice_id,
-                        agent_id=agent_id,
-                        source_kind="personal_mail",
-                        mail_id=mail.message_id,
-                        classification="ordinary",
-                        deduplication_key=f"mail:{mail.message_id}",
-                        arrival_generation=generation,
-                        created_at=self.clock.wall_time(),
-                    )
+                notice = capture(
+                    manager,
+                    "agent_notifications",
+                    notification_id=notice_id,
+                    agent_id=agent_id,
+                    source_kind="personal_mail",
+                    mail_id=mail.message_id,
+                    classification="ordinary",
+                    deduplication_key=f"mail:{mail.message_id}",
+                    arrival_generation=generation,
+                    created_at=self.clock.wall_time(),
                 )
+                records[notice.identity] = notice
+                known.add(mail.message_id)
                 identifiers.append(notice_id)
             if generation != (previous.values["arrival_generation"] if previous else 0):
                 session = self.sessions.get(agent_id) or Session(
                     agent_id, identifier("ADMISSION"), self.generation, active=False, intent="idle"
                 )
-                records.append(self.marker(session, arrival_generation=generation))
-        return records, tuple(identifiers)
+                records[marker_key] = self.marker(session, arrival_generation=generation)
+        return list(records.values()), tuple(identifiers)
 
     async def commit_inbox_delta(self, dirty, *, operation_id=None, authority_check=None):
         """Internal domain producers commit mail and notice in the same receipt."""
         async with self.lock:
-            staged_agent_ids = {owner for team_id in dirty["teams"]
+            staged_agents = {owner: self.manager._agents_by_id.get(owner) for team_id in dirty["teams"]
                 if (team := self.manager.teams.get(team_id)) is not None
                 and getattr(team, "_publication_pending", False)
                 for owner in getattr(team, "_provisional_agent_ids", ())}
-            records, notice_ids = self.mail_records(dirty["agent_inboxes"], staged_agent_ids=staged_agent_ids)
+            records, notice_ids = self.mail_records(dirty["agent_inboxes"], staged_agents=staged_agents)
             team_ids = {
                 team_id
                 for team_id in dirty["teams"]
@@ -294,6 +301,8 @@ class NotificationMixin:
         from ai_team_team.database.persistence.records import freeze, thaw
 
         self.require_agent(agent_id)
+        if message_type == MEMBERSHIP_VOTE_MAIL:
+            raise ValueError("Membership voting mail is generated by an accepted membership proposal.")
         if (_message_id is not None or _classification is not None) and self.manager._active_tool_agent.get() is not None:
             raise PermissionError("Only trusted framework ingress may choose protected mail identities.")
         if self.manager.supervisor.is_supervisory_agent(agent_id):
@@ -419,6 +428,11 @@ class NotificationMixin:
                         if mail is not None and mail.message_type == "governance_choice_request":
                             lines.append(
                                 f"You received a governance voting email `{mail.message_id}`. You may use open_agent_mail to inspect it and independently decide whether to use submit_governance_choice. Reading is not voting."
+                            )
+                        elif mail is not None and mail.message_type == MEMBERSHIP_VOTE_MAIL:
+                            lines.append(
+                                f"You received a system email `{mail.message_id}` about a membership vote. "
+                                f"Use open_agent_mail to inspect its proposal reference. {MEMBERSHIP_VOTE_MAIL_INSTRUCTIONS}"
                             )
                         elif mail is not None and mail.message_type == "personal_instruction":
                             lines.append(str(mail.payload.get("text", "")))

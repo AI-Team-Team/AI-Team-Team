@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from ..agent import Agent
 from ..formation import AgentInboxMessage
+from ..membership import MEMBERSHIP_VOTE_MAIL, MEMBERSHIP_VOTE_MAIL_INSTRUCTIONS
 
 
 class PersonalInboxService:
@@ -17,9 +18,13 @@ class PersonalInboxService:
         self._staged_mail_ids: set[str] = set()
         self._staged_mail_owners = {}
 
-    def notify(self, agent_id: str, message_type: str, payload: Dict[str, Any], *, message_id: Optional[str] = None, staged: bool = False) -> str:
+    def notify(self, agent_id: str, message_type: str, payload: Dict[str, Any], *, message_id: Optional[str] = None, staged: bool = False, registration=None) -> str:
         self.manager._resources.check_authority()
         agent = self.manager._agents_by_id.get(agent_id)
+        if registration is not None:
+            if not staged or self.manager._agent_registry.pending.get(agent_id) is not registration:
+                raise ValueError("Mail for a new Agent requires its own staged registration.")
+            agent = registration.agent
         if agent is None:
             raise ValueError(f"Cannot notify missing Agent {agent_id!r}.")
         message = AgentInboxMessage(
@@ -78,11 +83,24 @@ class PersonalInboxService:
         agent = self.manager._agents_by_id.get(agent_id)
         if agent is None:
             raise KeyError(f"Unknown Agent ID {agent_id!r}.")
+        return self.messages(agent, unread_only=unread_only, include_staged=include_staged)
+
+    def messages(self, agent: Agent, *, unread_only: bool, include_staged: bool) -> List[AgentInboxMessage]:
         with agent.inbox_lock:
             rows = [dict(item) for item in agent.agent_inbox
                 if self.is_published(item["message_id"]) or include_staged and self.is_capturable(item["message_id"])]
         messages = [AgentInboxMessage.model_validate(row, strict=False) for row in rows]
         return [item for item in messages if item.read_at is None] if unread_only else messages
+
+    def capture_messages(self, agent: Agent, read_times=None) -> tuple[Dict[str, Any], ...]:
+        """Capture an inbox with only this operation's candidate read times."""
+        read_times = read_times or {}
+        with agent.inbox_lock:
+            return tuple(
+                {**mail, "read_at": read_times[mail["message_id"]]}
+                if mail["message_id"] in read_times else dict(mail)
+                for mail in agent.agent_inbox if self.is_capturable(mail["message_id"])
+            )
 
     async def mark_read(self, agent_id: str, message_ids: Optional[Iterable[str]] = None) -> int:
         async with self._read_lock:
@@ -97,26 +115,33 @@ class PersonalInboxService:
             raise KeyError(f"Unknown Agent ID {agent_id!r}.")
         selected = set(message_ids) if message_ids is not None else None
         with agent.inbox_lock:
-            previous = {item["message_id"]: item.get("read_at") for item in agent.agent_inbox}
-            changed = 0
-            for item in agent.agent_inbox:
-                if self.is_published(item["message_id"]) and item.get("read_at") is None and (
-                    selected is None or item["message_id"] in selected
-                ):
-                    item["read_at"] = self.manager._activity.clock.wall_time()
-                    changed += 1
-        if changed:
-            dirty = self.manager._new_dirty_state()
-            dirty["agent_inboxes"].add(agent_id)
-            try:
-                await self.manager._commit_dirty_state(dirty)
-            except Exception:
-                with agent.inbox_lock:
-                    for item in agent.agent_inbox:
-                        if item["message_id"] in previous:
-                            item["read_at"] = previous[item["message_id"]]
-                raise
-        return changed
+            receipts = {
+                item["message_id"]: self.manager._activity.clock.wall_time()
+                for item in agent.agent_inbox
+                if self.is_published(item["message_id"]) and item.get("read_at") is None
+                and (selected is None or item["message_id"] in selected)
+            }
+        if not receipts:
+            return 0
+
+        def validate_owner():
+            if self.manager._activity.require_agent(agent_id) is not agent:
+                raise PermissionError("The personal inbox owner changed before read acceptance.")
+
+        dirty = self.manager._new_dirty_state()
+        dirty["agent_inboxes"].add(agent_id)
+        dirty["_agent_inbox_reads"] = {agent_id: receipts}
+        await self.manager._commit_dirty_state(dirty, authority_check=validate_owner)
+        return len(receipts)
+
+    def publish_reads(self, receipts):
+        """Publish exact read receipts only after the domain commit is accepted."""
+        for owner, read_times in receipts.items():
+            agent = self.manager._agents_by_id[owner]
+            with agent.inbox_lock:
+                for mail in agent.agent_inbox:
+                    if mail["message_id"] in read_times and mail.get("read_at") is None:
+                        mail["read_at"] = read_times[mail["message_id"]]
 
     def open(self, agent: Agent, message_id: str) -> Dict[str, Any]:
         """Inspects an owned email without marking it read or submitting a choice."""
@@ -140,6 +165,9 @@ class PersonalInboxService:
             result["governance"] = self.manager._governance.inspect(
                 agent, message.payload["case_id"]
             )
+        elif message.message_type == MEMBERSHIP_VOTE_MAIL:
+            result["system_mail"] = True
+            result["instructions"] = MEMBERSHIP_VOTE_MAIL_INSTRUCTIONS
         return result
 
     def render(self, agent_id: str, *, limit: int = 20) -> str:
@@ -165,6 +193,11 @@ class PersonalInboxService:
             if message.message_type == "governance_choice_request":
                 lines.append(
                     f"- You received a governance voting email `{message.message_id}` for case `{message.payload['case_id']}`. You may use `open_agent_mail` to inspect it and independently decide whether to use `submit_governance_choice`. Reading is not voting."
+                )
+            elif message.message_type == MEMBERSHIP_VOTE_MAIL:
+                lines.append(
+                    f"- You received a system email `{message.message_id}` about a membership vote. "
+                    f"Use `open_agent_mail` to inspect its proposal reference. {MEMBERSHIP_VOTE_MAIL_INSTRUCTIONS}"
                 )
             else:
                 lines.append(

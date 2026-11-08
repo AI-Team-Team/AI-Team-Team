@@ -415,9 +415,8 @@ class SnapshotBuilder:
             agent = agent_lookup.get(agent_id)
             if agent is None:
                 continue
-            with agent.inbox_lock:
-                messages = tuple(dict(message) for message in agent.agent_inbox
-                    if manager._inbox.is_capturable(message["message_id"]))
+            read_times = dirty.get("_agent_inbox_reads", {}).get(agent_id)
+            messages = manager._inbox.capture_messages(agent, read_times)
             agent_inboxes[agent_id] = {"messages": messages}
         proposal_ids = (
             set(manager.teams) if full else set(dirty["proposals"])

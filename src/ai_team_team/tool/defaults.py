@@ -29,14 +29,13 @@ def get_default_tools(context: Dict[str, Any], caller_node: Any) -> Dict[str, To
     tools.update(build_communication_tools(att_manager, caller_node))
 
     membership_tools = build_membership_tools(att_manager, caller_node)
-    tools["add_team_member"] = membership_tools["add_team_member"]
-    tools["remove_team_member"] = membership_tools["remove_team_member"]
+    tools["add_team_member"] = membership_tools.pop("add_team_member")
+    tools["remove_team_member"] = membership_tools.pop("remove_team_member")
 
     tools.update(build_migration_tools(att_manager, caller_node))
     tools.update(build_library_tools(att_manager, caller_node))
     tools.update(build_memory_tools(att_manager))
 
-    tools["initiate_membership_vote"] = membership_tools["initiate_membership_vote"]
-    tools["cast_vote"] = membership_tools["cast_vote"]
-    tools["retract_membership_vote"] = membership_tools["retract_membership_vote"]
+    tools.update(membership_tools)
+
     return declare_builtin_effects(tools)

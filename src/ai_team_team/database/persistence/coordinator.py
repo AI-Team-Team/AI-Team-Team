@@ -7,7 +7,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
-from ai_team_team.core.exceptions import StateRestoreError
+from ai_team_team.core.exceptions import StatePersistenceError, StateRestoreError
 
 from .lease import WriterLease
 from .store import DatabaseStore
@@ -293,6 +293,28 @@ class PersistenceCoordinator:
                 self._start_locked(path, snapshot, pending_completion)
 
     @staticmethod
+    def _merge_agent_inboxes(earlier, later):
+        """Pending inbox snapshots can contain different accepted arrivals."""
+        merged = dict(earlier)
+        for owner, inbox in later.items():
+            if owner not in merged:
+                merged[owner] = inbox
+                continue
+            messages = {message["message_id"]: message for message in merged[owner]["messages"]}
+            for message in inbox["messages"]:
+                message_id = message["message_id"]
+                previous = messages.get(message_id)
+                if previous is None:
+                    messages[message_id] = message
+                    continue
+                if any(previous.get(key) != message.get(key) for key in ("agent_id", "message_type", "payload", "created_at")):
+                    raise StatePersistenceError("A personal mail identity cannot be rewritten.")
+                if previous.get("read_at") is None and message.get("read_at") is not None:
+                    messages[message_id] = message
+            merged[owner] = {**inbox, "messages": tuple(messages.values())}
+        return merged
+
+    @staticmethod
     def _merge_snapshots(earlier: Dict[str, Any], later: Dict[str, Any]) -> Dict[str, Any]:
         """Coalesce immutable deltas in state-version order, not arrival order."""
         if earlier.get("_publication_operation") or later.get("_publication_operation"):
@@ -407,10 +429,13 @@ class PersistenceCoordinator:
             | replaced_formation_requests
         )
 
-        for key in ("inboxes", "agent_inboxes", "proposals", "permissions", "links"):
+        for key in ("inboxes", "proposals", "permissions", "links"):
             records = dict(earlier.get(key, {}))
             records.update(later.get(key, {}))
             merged[key] = records
+        merged["agent_inboxes"] = PersistenceCoordinator._merge_agent_inboxes(
+            earlier.get("agent_inboxes", {}), later.get("agent_inboxes", {}),
+        )
 
         file_changes = {
             lib_id: dict(changes) for lib_id, changes in earlier.get("file_changes", {}).items()

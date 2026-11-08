@@ -105,6 +105,10 @@ Denial, failed publication, inherited movement, and forced parent loss do not ch
 
 Membership proposals retain identity-validated Agree/Disagree/Abstain ballots under the team's structural lock.
 
+Proposal creation commits its references and ordinary system emails together.
+
+Members inspect ballots through the current AgentTeam scope, subject to the proposal's independent live and final visibility settings.
+
 Eligible execution updates membership intervals and runtime relationships with one receipt rather than waiting for a round boundary.
 
 Adding or removing a relationship never resets any existing person's identity, instructions, model, memory, or private workspace.

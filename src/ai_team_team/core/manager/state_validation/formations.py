@@ -19,6 +19,7 @@ from ...formation import (
     TeamFormationStatus,
     UnanimousAcceptanceAction,
 )
+from ...membership import MEMBERSHIP_VOTE_MAIL
 
 
 def validate_formations(
@@ -409,7 +410,13 @@ def validate_formations(
         agent_ids,
         team_ids,
     )
-    _validate_agent_inboxes(payload.agent_inboxes, agent_ids)
+    membership_proposals = {
+        (team["team_id"], proposal["proposal_id"])
+        for team in payload.teams
+        for proposal in team.get("proposals", ())
+        if "ballot_visibility" in proposal.get("proposed_details", {})
+    }
+    _validate_agent_inboxes(payload.agent_inboxes, agent_ids, membership_proposals)
 
 
 def _validate_revision_snapshot(
@@ -752,6 +759,7 @@ def _validate_request_configuration(
 def _validate_agent_inboxes(
     inboxes: Dict[str, Iterable[Dict[str, Any]]],
     agent_ids: Set[str],
+    membership_proposals: Set[tuple[str, str]],
 ) -> None:
     message_ids = set()
     for agent_id, rows in inboxes.items():
@@ -769,3 +777,9 @@ def _validate_agent_inboxes(
             if message.message_id in message_ids:
                 raise StateRestoreError("Agent inbox message IDs are duplicated.")
             message_ids.add(message.message_id)
+            if message.message_type == MEMBERSHIP_VOTE_MAIL:
+                reference = message.payload
+                if (set(reference) != {"team_id", "proposal_id"}
+                        or any(type(value) is not str or not value for value in reference.values())
+                        or (reference["team_id"], reference["proposal_id"]) not in membership_proposals):
+                    raise StateRestoreError("Membership voting mail has an invalid proposal reference.")

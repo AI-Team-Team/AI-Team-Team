@@ -878,15 +878,26 @@ Neither the global directory nor the full topology is automatically injected int
 
 ### Democratic Membership Voting
 
-* **`initiate_membership_vote(action: str, target: str, rationale: str, initiator_type: str = "individual", proposed_details: Optional[dict] = None) -> str`**
+* **`initiate_membership_vote(action: str, target: str, rationale: str, initiator_type: str = "individual", proposed_details: Optional[dict] = None, show_votes_during: bool = True, show_votes_after: bool = True) -> str`**
   Initiates a democratic proposal to `"add"` or `"remove"` a member.
-  Requires unanimous participation of current members to resolve.
+  Eligible voters receive system email through the ordinary personal inbox.
+  The two visibility flags independently control queries while the vote is active and after it closes.
 * **`cast_vote(proposal_id: str, vote: str, public: bool = True, rationale: str = "") -> str`**
-  Records a validated member's ballot (`"Agree"`, `"Disagree"`, or `"Abstain"`) and `public` preference.
-  An anonymized membership-vote display is not implemented, so `public=False` does not guarantee anonymity; see [ballot visibility](../Dynamic_Delegation.md#6-team-governance--democratic-voting-system).
+  Records a current member's `"Agree"`, `"Disagree"`, or `"Abstain"` ballot.
+  With `public=False`, only the voter can query the individual ballot.
+* **`list_membership_votes(active_only: bool = True) -> JSON`**
+  Lists proposal references, statuses, and both visibility flags for the selected AgentTeam.
+* **`inspect_membership_vote(proposal_id: str) -> JSON`**
+  Includes `own_ballot` and both settings for current members, and returns `votes_visible` for the current phase.
+  When visible, `public_ballots` contains named public votes, with `participation` during voting or `tally` after closure.
+  Final totals include eligible private votes.
+* **`set_membership_vote_visibility(proposal_id: str, show_votes_during: Optional[bool] = None, show_votes_after: Optional[bool] = None) -> JSON`**
+  Lets the initiating Agent change either flag while the proposal is active.
+  An omitted flag keeps its value.
 * **`retract_membership_vote(proposal_id: str) -> str`**
-  Withdraws an active proposal.
-  Only the initiator can retract.
+  Withdraws an active individual proposal the caller initiated or an active proposal initiated by the caller's current AgentTeam.
+
+See [ballot visibility](../Dynamic_Delegation.md#ballot-visibility) for audience, participation, and query rules.
 
 ### Reorganization
 

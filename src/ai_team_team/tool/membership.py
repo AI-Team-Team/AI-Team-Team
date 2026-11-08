@@ -3,6 +3,7 @@
 from typing import Any, Dict, Optional
 
 from ..core.exceptions import ToolArgumentError, ToolBusinessError, ToolPermissionError
+from ..core.membership import MembershipVoteVisibility
 from .context import _resolve_actual_agent, _resolve_actual_team
 from .contract import Tool
 from .models import MembershipProposalArguments
@@ -108,175 +109,63 @@ def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
             change.members.remove(target_agent)
         return f"Successfully removed member '{agent_name}' from team '{team_id}'."
 
+    def vote_context():
+        if att_manager is None or not att_manager.config.enable_membership_voting:
+            raise ToolPermissionError("Membership voting is disabled.")
+        actor = _resolve_actual_agent(caller_node, att_manager)
+        team = (
+            att_manager._active_team.get()
+            if att_manager._active_tool_agent.get() is not None
+            else _resolve_actual_team(caller_node, att_manager)
+        )
+        if team is None:
+            raise ToolPermissionError("Only an active team member in the current AgentTeam scope can access membership votes.")
+        return team, actor
+
     async def initiate_membership_vote(
         action: str,
         target: str,
         rationale: str,
         initiator_type: str = "individual",
-        proposed_details: Optional[Dict[str, Any]] = None
+        proposed_details: Optional[Dict[str, Any]] = None,
+        show_votes_during: bool = True,
+        show_votes_after: bool = True,
     ) -> str:
-        """Initiates a democratic vote to add or remove a team member. Arguments: action (str - 'add' or 'remove'), target (str - role name for 'add', agent name for 'remove'), rationale (str), initiator_type (str - 'individual' or 'AT'), proposed_details (dict - containing 'model', 'role_description', 'system_instructions' if action is 'add')"""
-        if not att_manager or not att_manager.config.enable_membership_voting:
-            raise ToolPermissionError("Membership voting is disabled.")
-            
-        if action == "add" and proposed_details:
-            model_name = proposed_details.get("model")
-            if model_name and model_name != "default":
-                if model_name not in att_manager.llm_clients and model_name not in att_manager.model_configs:
-                    available = list(att_manager.model_configs.keys()) + list(att_manager.llm_clients.keys())
-                    raise ToolArgumentError(
-                        f"Model {model_name!r} is not registered. Available models: {available}."
-                    )
-
-        actual_team = _resolve_actual_team(caller_node, att_manager)
-        actual_agent = _resolve_actual_agent(caller_node, att_manager)
-        if not actual_team:
-            raise ToolPermissionError("The active AgentTeam could not be resolved.")
-        if action not in {"add", "remove"}:
-            raise ToolArgumentError("action must be 'add' or 'remove'.")
-        if initiator_type not in {"individual", "AT"}:
-            raise ToolArgumentError("initiator_type must be 'individual' or 'AT'.")
-        if initiator_type == "individual":
-            if actual_agent is None or actual_agent not in actual_team.members:
-                raise ToolPermissionError(
-                    "Only an active AgentTeam member can initiate an individual proposal."
-                )
-
-        import uuid
-        vp_id = f"VP-{uuid.uuid4().hex[:6]}"
-        initiator_name = (
-            actual_agent.name if initiator_type == "individual" else "AT"
+        team, actor = vote_context()
+        return await att_manager._membership.initiate_vote(
+            team, actor, action=action, target=target, rationale=rationale,
+            initiator_type=initiator_type, proposed_details=proposed_details,
+            visibility=MembershipVoteVisibility(show_votes_during=show_votes_during, show_votes_after=show_votes_after),
         )
-        
-        proposal = {
-            "proposal_id": vp_id,
-            "action": action,
-            "target": target,
-            "initiator_type": initiator_type,
-            "initiator_name": initiator_name,
-            "initiator_agent_id": (
-                actual_agent.agent_id
-                if initiator_type == "individual"
-                else None
-            ),
-            "rationale": rationale,
-            "proposed_details": proposed_details or {},
-            "votes": {},
-            "status": "active"
-        }
-        
-        if initiator_type == "individual":
-            proposal["votes"][actual_agent.agent_id] = {
-                "vote": "Agree",
-                "public": True,
-                "rationale": "Initiated proposal.",
-            }
-            
-        async with actual_team.state_lock:
-            actual_team.proposals[vp_id] = proposal
-        att_manager._auto_save(proposals={actual_team.team_id})
-        return f"Vote proposal '{vp_id}' successfully initiated. Other members must vote using 'cast_vote'."
 
     async def cast_vote(proposal_id: str, vote: str, public: bool = True, rationale: str = "") -> str:
-        """Casts a ballot on an active proposal. Arguments: proposal_id (str), vote (str - 'Agree', 'Disagree', or 'Abstain'), public (bool), rationale (str)"""
-        if not att_manager or not att_manager.config.enable_membership_voting:
-            raise ToolPermissionError("Membership voting is disabled.")
-            
-        actual_team = _resolve_actual_team(caller_node, att_manager)
-        actual_agent = _resolve_actual_agent(caller_node, att_manager)
-        if not actual_team:
-            raise ToolPermissionError("The active AgentTeam could not be resolved.")
-        if actual_agent is None or actual_agent not in actual_team.members:
-            raise ToolPermissionError("Only an active team member can vote.")
-        caller_agent_name = actual_agent.name
-        caller_agent_id = actual_agent.agent_id
-
-        async with att_manager._messaging.membership_transaction(actual_team) as change:
-            if actual_agent not in actual_team.members:
-                raise ToolPermissionError("Only a current active team member can vote.")
-            if proposal_id not in change.proposals:
-                raise ToolBusinessError(f"Proposal {proposal_id!r} was not found.")
-                
-            prop = change.proposals[proposal_id]
-            if prop.get("status") != "active":
-                raise ToolBusinessError(
-                    f"Proposal {proposal_id!r} is already closed with status {prop.get('status')!r}."
-                )
-                
-            if vote not in {"Agree", "Disagree", "Abstain"}:
-                raise ToolArgumentError(
-                    "vote must be 'Agree', 'Disagree', or 'Abstain'."
-                )
-            if caller_agent_id in prop["votes"]:
-                raise ToolBusinessError(
-                    f"Member {caller_agent_name!r} has already voted."
-                )
-
-            prop["votes"][caller_agent_id] = {
-                "vote": vote,
-                "public": bool(public),
-                "rationale": rationale,
-            }
-
-            total_members = len(actual_team.members)
-            if len(prop["votes"]) < total_members:
-                result = f"Successfully cast vote on proposal '{proposal_id}'."
-            else:
-                agree_count = sum(
-                    1
-                    for ballot in prop["votes"].values()
-                    if ballot["vote"] == "Agree"
-                )
-                ratio = agree_count / total_members
-                if ratio < (2 / 3):
-                    prop["status"] = "rejected"
-                    result = (
-                        f"Proposal '{proposal_id}' rejected "
-                        f"({agree_count}/{total_members} Agree, threshold is 2/3)."
-                    )
-                else:
-                    prop["status"] = "approved"
-                    effect = att_manager._membership.execute_approved(change, actual_team, prop)
-                    result = f"Proposal '{proposal_id}' {prop['status']} ({agree_count}/{total_members} Agree). {effect}"
-
-        return result
+        team, actor = vote_context()
+        return await att_manager._membership.cast_vote(team, actor, proposal_id, vote, public, rationale)
 
     async def retract_membership_vote(proposal_id: str) -> str:
-        """Withdraws an active proposal. Only the initiator can retract. Arguments: proposal_id (str)"""
-        if not att_manager or not att_manager.config.enable_membership_voting:
-            raise ToolPermissionError("Membership voting is disabled.")
-            
-        actual_team = _resolve_actual_team(caller_node, att_manager)
-        actual_agent = _resolve_actual_agent(caller_node, att_manager)
-        if not actual_team:
-            raise ToolPermissionError("The active AgentTeam could not be resolved.")
-        if actual_agent is None or actual_agent not in actual_team.members:
-            raise ToolPermissionError(
-                "Only an active AgentTeam member can retract a proposal."
-            )
-        caller_agent_name = actual_agent.name
-        caller_agent_id = actual_agent.agent_id
-            
-        async with actual_team.state_lock:
-            if proposal_id not in actual_team.proposals:
-                raise ToolBusinessError(f"Proposal {proposal_id!r} was not found.")
-                
-            prop = actual_team.proposals[proposal_id]
-            if prop.get("status") != "active":
-                raise ToolBusinessError(f"Proposal {proposal_id!r} is already closed.")
-                
-            initiator_name = prop.get("initiator_name")
-            if (
-                prop.get("initiator_type") == "individual"
-                and prop.get("initiator_agent_id") != caller_agent_id
-            ):
-                raise ToolPermissionError(
-                    f"Only the initiator {initiator_name!r} can retract this proposal."
-                )
-                
-            prop["status"] = "retracted"
-        att_manager._auto_save(proposals={actual_team.team_id})
-        return f"Successfully retracted proposal '{proposal_id}'."
+        team, actor = vote_context()
+        return await att_manager._membership.retract_vote(team, actor, proposal_id)
+
+    async def list_membership_votes(active_only: bool = True) -> dict:
+        """Lists membership proposals and both visibility settings in the current AgentTeam."""
+        team, actor = vote_context()
+        return await att_manager._membership.list_votes(team, actor, active_only=active_only)
+
+    async def inspect_membership_vote(proposal_id: str) -> dict:
+        """Inspects a current-team proposal, your own ballot, and any voting details currently open to members."""
+        team, actor = vote_context()
+        return await att_manager._membership.inspect_vote(team, actor, proposal_id)
+
+    async def set_membership_vote_visibility(
+        proposal_id: str,
+        show_votes_during: Optional[bool] = None,
+        show_votes_after: Optional[bool] = None,
+    ) -> dict:
+        """Changes either visibility setting on your own active proposal. Omitted settings keep their values."""
+        team, actor = vote_context()
+        return await att_manager._membership.set_visibility(
+            team, actor, proposal_id, show_votes_during=show_votes_during, show_votes_after=show_votes_after,
+        )
 
     tools = {
         "add_team_member": Tool(
@@ -291,7 +180,8 @@ def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
         ),
         "initiate_membership_vote": Tool(
             "initiate_membership_vote",
-            "Initiates a democratic vote to add or remove a team member.",
+            "Proposes a membership change and sends ordinary system mail to eligible voters. "
+            "Choose independent visibility settings for voting in progress and after closure.",
             initiate_membership_vote,
             schema=MembershipProposalArguments,
             prompt_schema_mode="full",
@@ -309,14 +199,18 @@ def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
         ),
         "cast_vote": Tool(
             "cast_vote",
-            "Casts a ballot on an active proposal. Arguments: proposal_id (str), vote (str - 'Agree', 'Disagree', or 'Abstain'), public (bool), rationale (str)",
+            "Casts Agree, Disagree, or Abstain on an active proposal. A public ballot can show your identity, choice, "
+            "and rationale when query access is open. A private ballot is individually visible only to you.",
             cast_vote,
         ),
         "retract_membership_vote": Tool(
             "retract_membership_vote",
-            "Withdraws an active proposal. Only the initiator can retract. Arguments: proposal_id (str)",
+            "Withdraws an active individual proposal you initiated or a proposal initiated by your current AgentTeam.",
             retract_membership_vote,
         ),
+        "list_membership_votes": Tool(list_membership_votes),
+        "inspect_membership_vote": Tool(inspect_membership_vote),
+        "set_membership_vote_visibility": Tool(set_membership_vote_visibility),
     }
     return tools
 

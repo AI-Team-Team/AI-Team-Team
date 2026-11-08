@@ -728,6 +728,12 @@ Cover:
 
 The `test/test_att/test_personal_governance/` package contains focused integration cases.
 
+The membership voting cases in `test/test_att/test_institutional_runtime/` exercise the ordinary inbox in Native and Text activity, independent live and final visibility, owner-only private ballots, final tallies, and the effect of a member leaving before closure.
+
+They also cover staged mail rollback, cross-team query denial, durable and volatile membership joins, and contradictory final tallies on restore.
+
+The mail read transaction cases exercise overlapping formation snapshots, revoked execution authority, and cancellation on both sides of SQLite acceptance.
+
 ### Personal Activity Lifecycle Boundaries
 
 The `test/test_att/test_agent_activity/` package includes real-client and SQLite regression cases for restore finalization, synchronous interaction dependencies, answer observation, and revocable foreground execution authority.

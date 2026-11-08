@@ -58,6 +58,12 @@ Confirmed-unsent claims refund, factual usage settles once, and uncertain potent
 
 Communication processing returns to pending after validation, and institutional bookkeeping never supplies missing ballots, invitation attitudes, or consent.
 
+Queue coalescing and incremental inbox writes merge immutable mail identities and first-read receipts so overlapping snapshots preserve every accepted arrival and read receipt.
+
+Pending first-read times are visible only to their own commit snapshot and enter the live inbox after acceptance.
+
+Restoration checks that an approved membership proposal's recorded final tally has a nonempty electorate and meets the approval threshold.
+
 Interrupted parent-resource attempts expire without replaying their original invocation or applying late choices.
 
 Unfinished audits become retained UNKNOWN evidence, audit participants are not recreated, and claimed incidents return to pending with release evidence.

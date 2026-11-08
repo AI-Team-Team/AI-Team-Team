@@ -120,6 +120,10 @@ An explicit `None` withholds a public attitude and externally projects to `no_re
 
 Communication and migration use strict boolean choices, failover uses eligible model aliases, and membership proposals retain their own Agree/Disagree/Abstain rules.
 
+Membership voting uses the same personal inbox for its system email and the current AgentTeam scope for proposal inspection and ballot submission.
+
+See [membership ballot visibility](Dynamic_Delegation.md#ballot-visibility) for the initiating Agent's query settings and the final tally.
+
 Optional episodic memory is not required for voting, and a private DocLib is never automatically read to prepare a choice.
 
 ### F. Request and Agreement Lifecycle

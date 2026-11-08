@@ -18,7 +18,7 @@ class MembershipMixin:
             change = MembershipChange(self.manager, team)
             try:
                 yield change
-                if change.members == team.members and team.proposals == change.proposals:
+                if change.members == team.members and team.proposals == change.proposals and not change.mail_specs:
                     return
                 dirty = self.manager._new_dirty_state()
                 dirty["proposals"].add(team.team_id)
@@ -27,7 +27,7 @@ class MembershipMixin:
                 await change.prepare()
                 await self.replace_members(team, change.members, actor=actor, locked=True,
                     dirty=dirty, operation_id=operation_id, registrations=change.registrations,
-                    proposals=change.proposals)
+                    proposals=change.proposals, mail_specs=change.mail_specs)
             finally:
                 await change.release()
 
@@ -52,7 +52,8 @@ class MembershipMixin:
     async def _replace_members_locked(self, team, members, *, actor=None, dirty=None, operation_id=None, mail_specs=(), registrations=None, proposals=None):
         manager = self.manager
         registrations = registrations or {}
-        agents = {**manager._agents_by_id, **{owner: item.agent for owner, item in registrations.items()}}
+        staged_agents = {owner: item.agent for owner, item in registrations.items()}
+        agents = {**manager._agents_by_id, **staged_agents}
         actor = self.actor(actor)
         if (manager.teams.get(team.team_id) is not team or team.team_kind != "ordinary"
                 or getattr(team, "_lifecycle_state", "active") != "active" or getattr(team, "_publication_pending", False)):
@@ -82,13 +83,13 @@ class MembershipMixin:
             records = []
             for owner in sorted(set(opened) ^ set(identifiers)):
                 from .base import identity
-                joining = owner in identifiers
+                is_join = owner in identifiers
                 event = capture(manager, "chat_events", event_id=identity("CE"), stream_id=cursor["stream_id"],
-                    sequence=cursor["next_position"], event_kind="join" if joining else "leave", actor_agent_id=owner,
+                    sequence=cursor["next_position"], event_kind="join" if is_join else "leave", actor_agent_id=owner,
                     created_at=self.clock.wall_time())
                 records.append(event)
                 cursor["next_position"] += 1
-                if joining:
+                if is_join:
                     records.append(capture(manager, "membership_intervals", interval_id=identity("MI"), team_id=team.team_id,
                         agent_id=owner, stream_id=cursor["stream_id"], join_event_id=event.values["event_id"]))
                 else:
@@ -109,22 +110,31 @@ class MembershipMixin:
             dirty["memory_events"].update(event_ids)
             mail_ids, notice_ids = [], ()
             try:
-                for owner, kind, payload in mail_specs:
-                    mail_ids.append((owner, manager._inbox.notify(owner, kind, payload)))
+                joining_mail = manager._membership.vote_mail_specs(
+                    team.team_id, team.proposals if proposals is None else proposals,
+                    (agents[owner] for owner in sorted(joining)),
+                ) if joining else ()
+                for owner, kind, payload in (*mail_specs, *joining_mail):
+                    registration = registrations.get(owner)
+                    recipient = registration.agent if registration else manager._agents_by_id[owner]
+                    mail_id = manager._inbox.notify(owner, kind, payload, staged=True, registration=registration)
+                    mail_ids.append((recipient, mail_id))
                     dirty["agent_inboxes"].add(owner)
-                arrivals, notice_ids = manager._activity.mail_records(dirty["agent_inboxes"])
-                notice_ids = (*notice_ids, *protected_ids)
-                return await manager._records.commit((*records, *arrivals, *protected), dirty=dirty, notifications=notice_ids,
+                arrivals, notice_ids = manager._activity.mail_records(
+                    dirty["agent_inboxes"], staged_agents=staged_agents, initial_records=protected,
+                )
+                notice_ids = (*protected_ids, *notice_ids)
+                return await manager._records.commit((*records, *arrivals), dirty=dirty, notifications=notice_ids,
                     operation_id=operation_id, team_memberships={team.team_id: identifiers},
                     agent_registrations=registrations, team_proposals={team.team_id: proposals} if proposals is not None else None)
             finally:
                 if operation_id not in manager._records.receipts:
                     for event_id in event_ids:
                         manager._memory.discard_unpersisted_event(event_id)
-                    for owner, mail_id in mail_ids:
-                        agent = manager._agents_by_id[owner]
+                    for agent, mail_id in mail_ids:
                         with agent.inbox_lock:
                             agent.agent_inbox[:] = [mail for mail in agent.agent_inbox if mail["message_id"] != mail_id]
+                manager._inbox.finish_staged(mail_id for _, mail_id in mail_ids)
                 for notice_id in notice_ids:
                     if ("agent_notifications", (notice_id,)) in manager._records.index:
                         manager._activity.schedule_notice(notice_id)

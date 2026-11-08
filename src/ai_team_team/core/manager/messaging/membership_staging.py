@@ -12,12 +12,16 @@ class MembershipChange:
         self.members = list(team.members)
         self.proposals = copy.deepcopy(team.proposals)
         self.registrations = {}
+        self.mail_specs = []
 
     def register_agent(self, agent):
         reservation = self.manager._agent_registry.reserve(agent)
         self.registrations[agent.agent_id] = reservation
 
     async def prepare(self):
+        if not self.registrations:
+            return
+
         def prepare_all():
             for registration in self.registrations.values():
                 registration.prepare()

@@ -179,6 +179,16 @@
       "required_scope": "either"
     }
   },
+  "inspect_membership_vote": {
+    "contract": {
+      "background_allowed": false,
+      "effects": [
+        "read_only"
+      ],
+      "mutation_safety": "none",
+      "required_scope": "agent_team"
+    }
+  },
   "inspect_migration_request": {
     "contract": {
       "background_allowed": true,
@@ -262,6 +272,16 @@
   "list_library_files": {
     "contract": {
       "background_allowed": true,
+      "effects": [
+        "read_only"
+      ],
+      "mutation_safety": "none",
+      "required_scope": "agent_team"
+    }
+  },
+  "list_membership_votes": {
+    "contract": {
+      "background_allowed": false,
       "effects": [
         "read_only"
       ],
@@ -540,6 +560,16 @@
     }
   },
   "send_peer_message": {
+    "contract": {
+      "background_allowed": false,
+      "effects": [
+        "domain_mutation"
+      ],
+      "mutation_safety": "managed_lease",
+      "required_scope": "agent_team"
+    }
+  },
+  "set_membership_vote_visibility": {
     "contract": {
       "background_allowed": false,
       "effects": [

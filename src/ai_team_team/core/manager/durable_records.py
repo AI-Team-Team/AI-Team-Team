@@ -141,6 +141,9 @@ class DurableRecordService:
             raise ValueError("Agent lifecycle publication requires an authoritative Agent delta.")
         manager._resources.check_authority()
         formation_publication = manager._formations.prepare_publication(dirty)
+        agent_inbox_reads = freeze(dirty.get("_agent_inbox_reads", {})) if dirty is not None else {}
+        if agent_inbox_reads and not set(agent_inbox_reads).issubset(dirty["agent_inboxes"]):
+            raise ValueError("Read receipts require their authoritative personal inbox delta.")
         if agent_contexts and (dirty is None or not set(agent_contexts).issubset(dirty["agents"])):
             raise ValueError("Checkpoint context overrides require an authoritative Agent delta.")
         if team_memberships and (dirty is None or not set(team_memberships).issubset(dirty["teams"])):
@@ -244,6 +247,8 @@ class DurableRecordService:
                     manager._merge_dirty_state(dirty, checkpoint_dirty)
                     dirty["_relationships_supplied"] = checkpoint_dirty.get("_relationships_supplied", False)
                     dirty["_creation_teams"] = checkpoint_dirty.get("_creation_teams", ())
+                if agent_inbox_reads:
+                    dirty["_agent_inbox_reads"] = agent_inbox_reads
                 dirty["configs"] = True
                 agents, teams, source_libraries = set(), set(), set()
                 for lib_id, permissions in (permission_changes or {}).items():
@@ -302,17 +307,17 @@ class DurableRecordService:
                         if getattr(team, "_publication_pending", False) and team.team_id not in dirty.get("_creation_teams", ())}
                     scoped_auditors.update(owner for team_id in hidden_teams
                         for owner in manager.teams[team_id]._provisional_agent_ids)
+                    agent_lookup = {**manager._agents_by_id, **dirty.get("_staged_agents", {})}
                     state = {
-                        "agents": [{"agent_id": agent.agent_id, "name": agent.name, "lifecycle_state": (agent_lifecycles or {}).get(agent.agent_id, agent.lifecycle_state)} for agent in {**manager._agents_by_id, **dirty.get("_staged_agents", {})}.values() if agent.agent_id not in scoped_auditors],
+                        "agents": [{"agent_id": agent.agent_id, "name": agent.name, "lifecycle_state": (agent_lifecycles or {}).get(agent.agent_id, agent.lifecycle_state)} for agent in agent_lookup.values() if agent.agent_id not in scoped_auditors],
                         "libraries": [{"lib_id": lib.lib_id, "name": lib.name, "library_kind": lib.library_kind,
                             "owner_agent_id": lib.owner_agent_id, "owner_team_id": lib.owner_team_id,
                             "lifecycle_state": library_state(agent_lifecycles, lib), "description": lib.description,
                             "is_public_visible": lib.is_public_visible} for lib in manager.libraries.values()
                             if lib.owner_agent_id not in scoped_auditors and lib.owner_team_id not in hidden_teams],
                         "teams": [{"team_id": team.team_id, "position_revision": team._position_revision + (1 if team.team_id in (team_parents or {}) else 0), "team_kind": "ordinary", "lifecycle_state": (team_lifecycles or {}).get(team.team_id, getattr(team, "_lifecycle_state", "active")), "parent_team_id": (team_parents or {}).get(team.team_id, {}).get("parent_team_id", team.parent_team.team_id if team.parent_team else None), "parent_agent_id": (team_parents or {}).get(team.team_id, {}).get("parent_agent_id", getattr(team, "_parent_agent_id", None)), "creator_type": "agent" if hasattr(team.creator, "agent_id") else "team", "creator_id": getattr(team.creator, "agent_id", getattr(team.creator, "team_id", None)), "members": (team_memberships or {}).get(team.team_id, tuple(member.agent_id for member in team.members))} for team in manager.teams.values() if team.team_kind == "ordinary" and team.team_id not in hidden_teams],
-                        "agent_inboxes": {agent.agent_id: [mail for mail in agent.agent_inbox
-                            if manager._inbox.is_capturable(mail["message_id"])] for agent in manager._agents_by_id.values()
-                            if agent.agent_id not in scoped_auditors},
+                        "agent_inboxes": {owner: manager._inbox.capture_messages(agent, agent_inbox_reads.get(owner))
+                            for owner, agent in agent_lookup.items() if owner not in scoped_auditors},
                         **memory_state,
                         "governance_cases": manager._governance.snapshot(),
                         "migration_requests": [item.model_dump(mode="json") for item in manager._migration.requests.values()],
@@ -382,13 +387,13 @@ class DurableRecordService:
                     return await self._settle_publication(future, receipt, records, operation_id, notifications,
                         validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication,
                         time_template if manager.db_path else None, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes,
-                        frozenset(dirty["memory_events"]))
+                        frozenset(dirty["memory_events"]), agent_inbox_reads)
                 finally:
                     with manager._snapshot_lock:
                         self.publishing_proposals.difference_update(team_proposals or ())
 
     async def _settle_publication(self, future, receipt, records, operation_id, notifications,
-            validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication, time_template, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes, memory_event_ids):
+            validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication, time_template, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes, memory_event_ids, agent_inbox_reads):
         manager = self.manager
         accepted = None
 
@@ -480,6 +485,9 @@ class DurableRecordService:
                     if publication is None or (publication.done() and not publication.cancelled() and publication.exception() is None):
                         if validation_candidate is not None:
                             self._validation.accept(validation_candidate)
+                        if agent_inbox_reads:
+                            with manager._snapshot_lock:
+                                manager._inbox.publish_reads(agent_inbox_reads)
                         self.receipts[operation_id] = receipt, records
                         manager._topology.schedule_notices(records)
                         if team_parents or team_lifecycles:

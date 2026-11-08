@@ -37,7 +37,7 @@ Deleting an identity must respect retained historical references rather than era
 | `teams` | `team_id`; active/dissolved state, explicit optional parent, position revision, immutable creator provenance, and team-owned configuration. |
 | `team_members` | `(team_id, agent_id)`; current relationship projection with its accepted open membership interval. |
 | `team_inbox` | Team-owned organizational messages and incident references. |
-| `team_proposals` | Proposal identity, proposed action, initiator provenance, vote projection, and factual status. |
+| `team_proposals` | Proposal identity, action, initiating Agent, ballots, status, both visibility flags, and voter IDs counted at closure. |
 | `libraries` | `lib_id`; exclusive team/private ownership, lifecycle, metadata, and public visibility. |
 | `library_permissions` | Library/path/team grant; normalized live team ACLs for ordinary libraries. |
 | `doc_lib_files` | `(lib_id, path)`; managed text-file contents captured by path deltas. |
