@@ -111,10 +111,13 @@ class DiscoveryContextTests(DiscoveryFixture, unittest.IsolatedAsyncioTestCase):
 
         session = Session(self.root.agent_id, "unadmitted-context-inspection", self.manager._activity.generation)
         tools = self.manager.get_available_tools(None, self.root)
-        first = self.manager._activity.instructions(session, tools, False)
+        model_alias = self.manager.resolve_runtime_model_alias(self.root.llm_client)
+        first = self.manager._activity.instructions(session, tools, False, model_alias=model_alias)
         for index in range(100):
             self.person(f"Unrelated{index:03}", description="Long public description " * 20)
-        second = self.manager._activity.instructions(session, self.manager.get_available_tools(None, self.root), False)
+        second = self.manager._activity.instructions(
+            session, self.manager.get_available_tools(None, self.root), False, model_alias=model_alias,
+        )
         self.assertEqual(first, second)
         self.assertEqual(len(self.manager.list_entities("agent", end_index=999).items), 101)
 

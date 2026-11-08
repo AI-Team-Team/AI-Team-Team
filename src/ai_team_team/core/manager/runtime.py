@@ -23,7 +23,7 @@ from ai_team_team.gated_reader import (
 )
 from ai_team_team.tool import Tool
 
-from ..adapters import HandlerClientAdapter
+from ..adapters import HandlerClientAdapter, _read_native_tool_capability
 from ..agent import Agent
 from ..team import AgentTeam
 
@@ -361,7 +361,7 @@ class RuntimeRegistry:
             return "unregistered"
 
     def provider_binding(self, client):
-        """Freeze a forwarding adapter's actual provider before a quota claim."""
+        """Resolve the quota alias and concrete provider together."""
         from ..adapters import ManagerDefaultClientAdapter
         if isinstance(client, ManagerDefaultClientAdapter):
             if self.manager.generator_handler is not None:
@@ -490,21 +490,8 @@ class RuntimeRegistry:
     ) -> bool:
         """Safely probes a synchronous native-tool capability contract."""
         manager = self.manager
-        probe = getattr(client, "supports_native_tool_calling", None)
-        if not callable(probe):
-            return False
         try:
-            result = probe()
-            if inspect.isawaitable(result):
-                close = getattr(result, "close", None)
-                if callable(close):
-                    close()
-                raise TypeError("supports_native_tool_calling() must be synchronous.")
-            if result is True:
-                return True
-            if result is False:
-                return False
-            raise TypeError("supports_native_tool_calling() must return a literal boolean.")
+            return _read_native_tool_capability(client)
         except Exception as exc:
             payload = {
                 "agent_id": agent.agent_id if agent else None,

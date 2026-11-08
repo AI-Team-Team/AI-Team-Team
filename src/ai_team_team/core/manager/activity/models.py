@@ -202,7 +202,6 @@ class ModelRequestService:
         self,
         session,
         *,
-        client,
         prompt,
         system_instruction,
         tools=None,
@@ -214,7 +213,10 @@ class ModelRequestService:
     ):
         manager, activity = self.manager, self.activity
         policy = manager.config.activity.llm
-        alias, client = manager._runtime.provider_binding(client)
+        binding = session.provider_binding
+        if binding is None:
+            raise RuntimeError("Model requests require a captured provider binding.")
+        alias, client = binding
         sequence_id = identifier("SEQUENCE")
         start = activity.clock.monotonic()
         deadline = start + policy.sequence_timeout_seconds
@@ -570,9 +572,10 @@ class ModelRequestService:
         resource_attempt_id = None
         from ai_team_team.core.exceptions import TokenLimitExceededError
         if isinstance(failure, TokenLimitExceededError) and maintenance_segment is None and audit_profile is None:
-            remedy = await manager._failover.request(activity.require_agent(session.agent_id), activity.team_for(session), failure)
+            owner = activity.require_agent(session.agent_id)
+            remedy = await manager._failover.request(owner, activity.team_for(session), failure, failed_binding=binding)
             resource_attempt_id = remedy.attempt_id
-            if remedy.status == "APPLIED":
+            if remedy.status == "APPLIED" or manager._failover.can_resume_with_rebound_provider(owner, binding):
                 recoverable, boundary = True, activity.clock.wall_time()
         if maintenance_segment is None and audit_profile is None:
             await self.availability(
@@ -620,9 +623,9 @@ class ModelRequestService:
             f"index:{segment.segment_id}", f"index:{segment.segment_id}", self.activity.generation
         )
         session.provider_owner_id = agent.agent_id
+        session.provider_binding = self.manager._runtime.provider_binding(agent.llm_client)
         response = await self.generate(
             session,
-            client=agent.llm_client,
             prompt=prompt,
             system_instruction=system_instruction,
             temperature=0.1,

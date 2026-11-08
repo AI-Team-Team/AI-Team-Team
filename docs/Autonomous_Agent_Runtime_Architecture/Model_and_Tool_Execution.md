@@ -8,6 +8,12 @@ Ordinary activity, temporary audit participants, and optional indexing share bou
 
 Their trusted lifecycle profiles retain distinct provenance rather than impersonating Root or starting another activity for the indexing beneficiary.
 
+At invocation entry the personal runner captures the concrete client and quota alias together for capability selection, model labels, and requests.
+
+Auxiliary generation within that invocation uses the captured client and alias.
+
+The next invocation resolves changes to the model binding or forwarded handler.
+
 The explicit model-input estimate includes prompt content, system instructions, eligible notification content, and transmitted tool definitions and JSON Schema.
 
 Prompt and maximum-output capacity are reserved before dispatch, factual usage settles once, confirmed-unsent requests refund, and unknown sent usage remains charged conservatively.
@@ -31,6 +37,12 @@ Admission waits, requests, checkpoint work, provider waits, and backoff consume 
 A provider wait beyond the remaining budget ends the sequence and preserves earliest-admission evidence rather than sending early.
 
 Typed authentication, configuration, programming, and validation faults require Host remediation instead of periodic transient recovery.
+
+Quota failures belong to the binding that made the request.
+
+If the Host has already selected a different provider with remaining capacity, the old invocation ends and a fresh invocation evaluates the current binding and its quota.
+
+Parent resource decisions retain their exhausted provider for the lifetime of the pending attempt, including when a handler changes under the same alias.
 
 Adapters must represent one upstream attempt or explicitly budget their SDK's retries within ATT's limits.
 

@@ -46,6 +46,7 @@ class RunnerMixin(ForegroundToolMixin):
                     if not isinstance(error, ModelUnavailable):
                         raise
                 finally:
+                    session.provider_binding = None
                     _scrub_private_window_messages(agent)
                     self.manager._executions.scrub_transient_results(session.agent_id, session.invocation_id)
         except BaseException as error:
@@ -146,10 +147,12 @@ class RunnerMixin(ForegroundToolMixin):
                     "content": "Continue your own admitted activity. You may deliberately choose idle or finite sleep.",
                 },
             )
+        session.provider_binding = manager._runtime.provider_binding(agent.llm_client)
+        model_alias, client = session.provider_binding
         native = manager.config.tool_calling_mode == "native" or (
             manager.config.tool_calling_mode == "auto"
             and manager.probe_native_tool_capability(
-                agent.llm_client, agent=agent, team=self.team_for(session)
+                client, agent=agent, team=self.team_for(session)
             )
         )
         batches = 0
@@ -166,10 +169,9 @@ class RunnerMixin(ForegroundToolMixin):
             try:
                 response = await self.models.generate(
                     session,
-                    client=agent.llm_client,
                     prompt=agent.messages,
-                    system_instruction=self.instructions(session, tools, native),
-                    system_instruction_factory=lambda: self.instructions(session, tools, native),
+                    system_instruction=self.instructions(session, tools, native, model_alias=model_alias),
+                    system_instruction_factory=lambda: self.instructions(session, tools, native, model_alias=model_alias),
                     tools=list(tools.values()) if native else None,
                     audit_profile=session.audit_profile,
                 )

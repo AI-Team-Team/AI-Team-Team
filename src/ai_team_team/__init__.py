@@ -21,7 +21,7 @@ class LLMClientProto(Protocol):
         ...
 
     def supports_native_tool_calling(self) -> bool:
-        """Returns True when the client supports structured function calling."""
+        """Return a synchronous boolean for native structured function calling."""
         ...
 
     def supports_output_token_limit(self) -> Union[bool, str]:

@@ -66,6 +66,7 @@ class Session:
     audit_profile: dict | None = None
     audit_finished: Any = None
     provider_owner_id: str | None = None
+    provider_binding: tuple[str, Any] | None = None
 
 
 def capture(manager, table: str, **values) -> DomainRecord:

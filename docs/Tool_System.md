@@ -50,15 +50,17 @@ A model answer alone is not a publication, ballot, completion declaration, or st
 
 `activity.model_requests_per_invocation` and `activity.tool_batches_per_invocation` bound one scheduling quantum, not an all-member round.
 
-The safe auto probe accepts only a synchronous literal boolean `True`.
+Each invocation uses one concrete client and model alias for protocol selection, generation, and quota accounting.
 
-Exceptions, awaitables, and other invalid outcomes received by the manager probe emit a sanitized event and fall back to Text ReAct; forced Native mode does not probe.
+In `auto`, a synchronous probe returning literal `True` selects Native, and literal `False` selects Text ReAct.
 
-The generator-handler wrapper currently normalizes its inner probe before the manager sees it: non-`True` returns become `False`, and caught exceptions can use the configured capability flag.
+An absent probe defaults to Text ReAct, with a literal `True` capability declaration on the bound handler's model alias enabling Native.
 
-Those paths do not reliably preserve the invalid-outcome diagnostic or fallback contract; the [wrapped-probe issue](../todo.md#wrapped-handler-capability-probe) tracks the implementation gap.
+Probe attribute or call failures, non-callable attributes, awaitables, and non-boolean results emit one sanitized `tool_capability_probe_failed` event and select Text ReAct.
 
-Handler integrations should declare a synchronous boolean capability explicitly or select a forced protocol after validating their adapter.
+ATT closes unstarted coroutines produced by invalid probe attributes or calls when they have no task owner.
+
+Explicit `native` and `text_react` modes select their protocols directly.
 
 ## 3. Tool Contract, Schema Generation, and Validation
 

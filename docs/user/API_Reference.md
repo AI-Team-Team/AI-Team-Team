@@ -709,8 +709,8 @@ class LLMClientProto(Protocol):
 
     def supports_native_tool_calling(self) -> bool:
         """
-        Returns synchronous literal True only when the client supports native structured function calling.
-        Auto mode falls back for invalid probe outcomes received by the manager; wrapped-handler limitations are documented separately in Tool System.
+        Return a synchronous boolean for native structured function calling.
+        In auto mode an invalid probe produces a diagnostic and selects Text ReAct.
         """
         ...
 

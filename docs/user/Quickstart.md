@@ -453,19 +453,19 @@ Escalation to an actual parent AgentTeam uses the same configured peer-communica
 
 ATT uses `tool_calling_mode="auto"` by default.
 
-Auto mode selects Native Strategy only when the manager receives the literal boolean `True` from the client's synchronous `supports_native_tool_calling()` probe.
+In `auto`, the actual provider's synchronous `supports_native_tool_calling()` probe selects Native with literal `True` or Text ReAct with literal `False`.
 
-Probe errors, awaitables, and non-boolean outcomes received by the manager produce a system event and fall back to Text ReAct.
-
-Generator-handler wrappers currently pre-normalize inner probe outcomes and can conceal that diagnostic or use a configured capability after an exception; see the [documented limitation](../Tool_System.md#2-one-runtime-with-two-provider-protocols).
+Invalid probes produce a `tool_capability_probe_failed` event and fall back to Text ReAct. [Tool System](../Tool_System.md#2-one-runtime-with-two-provider-protocols)
 
 Provider adapters receive `List[Tool]` and are responsible for converting each `Tool.json_schema` into the provider SDK's format.
 
 ```python
-# Force native structured tool calling without running the capability probe.
 manager.config.tool_calling_mode = "native"
+```
 
-# Record native capability for a manager-routed model.
+An auto-mode handler without a probe can declare its alias's Native capability at registration.
+
+```python
 manager.register_model("handler-native", {
     "supports_native_tool_calling": True,
 })

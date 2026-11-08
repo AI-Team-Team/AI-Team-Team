@@ -5,9 +5,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ai_team_team import Agent, TokenLimitExceededError
+from ai_team_team.core.adapters import ManagerDefaultClientAdapter
+from test.async_waits import wait_for_runtime
 from test.governance_client import PersonalGovernanceClient, settle_governance_activity
 from test.test_att.test_agent_activity._support import ActivityTestCase, idle
-from test.test_att.test_runtime_contracts._fixtures import ModelStep, ScriptedModelClient
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep, ScriptedModelClient
 
 
 class TestATTFailover(ActivityTestCase):
@@ -32,6 +34,15 @@ class TestATTFailover(ActivityTestCase):
     def child(self, parent=None):
         return self.manager.create_agent_team(self.root, parent=parent,
             member_configs={name: {"model": "limited"} for name in ("A", "B", "C")})
+
+    def forwarded_child(self, handler):
+        team = self.child(self.root)
+        person = team.members[0]
+        person.llm_client = ManagerDefaultClientAdapter(self.manager)
+        self.manager.register_model("default", {})
+        self.manager.config.model_token_limits["default"] = 0
+        self.manager.register_generator_handler(handler)
+        return team, person
 
     async def test_disabled_remedy_leaves_the_person_and_quota_unchanged(self):
         limited, _ = self.setup_models()
@@ -150,3 +161,67 @@ class TestATTFailover(ActivityTestCase):
         row = self.manager._records.index[("resource_decisions", (result.attempt_id,))]
         self.assertEqual(row.values["status"], "expired")
         self.assertFalse(self.manager._governance.cases)
+
+    async def test_parent_approval_cannot_replace_a_new_handler_under_the_same_alias(self):
+        self.setup_models()
+
+        async def original(**kwargs):
+            return idle()
+
+        async def replacement(**kwargs):
+            return idle()
+
+        team, person = self.forwarded_child(original)
+        adapter = person.llm_client
+        service = self.manager._failover
+        commit = self.manager._records.commit
+        barrier = AsyncBarrier()
+
+        async def pause_approved_publication(records, **kwargs):
+            operation_id = kwargs.get("operation_id") or ""
+            if operation_id.startswith("RESOURCE-APPLY-") and kwargs.get("agent_models"):
+                await barrier.pause()
+            return await commit(records, **kwargs)
+
+        with patch.object(self.manager._records, "commit", pause_approved_publication):
+            result = await self.manager.request_model_resource(person, team, self.exhausted())
+            self.assertEqual(result.status, "PENDING")
+            try:
+                await barrier.wait_entered()
+                self.manager.register_generator_handler(replacement)
+            finally:
+                barrier.release()
+            await settle_governance_activity(self.manager)
+
+        row = self.manager._records.index[("resource_decisions", (result.attempt_id,))]
+        self.assertEqual(row.values["status"], "cancelled")
+        self.assertIs(person.llm_client, adapter)
+        self.assertFalse(service._pending_bindings)
+
+    async def test_parent_requests_share_a_case_for_the_same_provider_only(self):
+        self.setup_models(respond=False)
+
+        async def original(**kwargs):
+            return idle()
+
+        async def replacement(**kwargs):
+            return idle()
+
+        team, person = self.forwarded_child(original)
+        old = await self.manager.request_model_resource(person, team, self.exhausted())
+        service = self.manager._failover
+        preparation = service.tasks.get(f"prepare:{old.attempt_id}")
+        if preparation is not None:
+            await wait_for_runtime(self.manager, asyncio.shield(preparation), label="Resource case preparation")
+        await self.settle()
+        duplicate = await self.manager.request_model_resource(person, team, self.exhausted())
+        self.assertEqual(duplicate.attempt_id, old.attempt_id)
+
+        self.manager.register_generator_handler(replacement)
+        current = await self.manager.request_model_resource(person, team, self.exhausted())
+        self.assertEqual(current.status, "PENDING")
+        self.assertNotEqual(current.attempt_id, old.attempt_id)
+        rows = {row.values["attempt_id"]: row.values for row in self.records("resource_decisions")}
+        self.assertEqual(rows[old.attempt_id]["status"], "cancelled")
+        self.assertEqual(rows[current.attempt_id]["status"], "pending")
+        self.assertEqual(set(service._pending_bindings), {current.attempt_id})

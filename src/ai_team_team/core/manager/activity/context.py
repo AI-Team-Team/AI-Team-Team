@@ -72,17 +72,16 @@ class ContextMixin:
             agent, message, self.team_for(session), self.manager, capture_content=capture_content
         )
 
-    def instructions(self, session, tools, native):
+    def instructions(self, session, tools, native, *, model_alias):
         if session.audit_profile is not None:
             return self.manager.supervisor.instructions(session, tools, native)
         agent = self.require_agent(session.agent_id)
         team = self.team_for(session)
-        alias = self.manager.resolve_runtime_model_alias(agent.llm_client)
-        model_note = self.manager.model_configs.get(alias, {}).get("ai_note", "")
+        model_note = self.manager.model_configs.get(model_alias, {}).get("ai_note", "")
         parts = [
             agent.system_instructions,
             f"You are {agent.name} ({agent.agent_id}), role: {agent.role}. {agent.role_description}",
-            f"Current model binding: {alias}" + (f": {model_note}" if model_note else ""),
+            f"Current model binding: {model_alias}" + (f": {model_note}" if model_note else ""),
             (
                 f"Current AgentTeam: {team.team_id}. Purpose: {team.team_purpose}.\n{team.system_instructions}"
                 if team

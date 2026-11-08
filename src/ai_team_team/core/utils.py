@@ -199,22 +199,25 @@ async def generate_with_retry(
 ) -> Union[str, Any]:
     """Invokes LLM client generation with exponential backoff on transient errors."""
     from .response import LLMResponse
-    generate_callable = getattr(llm_client, "generate", llm_client)
-    transmitted_tools = tools if tools is not None and _accepts_keyword(generate_callable, "tools") else None
     if manager is not None:
         session = manager._activity.current.get()
         agent = manager._agents_by_id.get(session.agent_id) if session is not None else None
-        if session is None or agent is None or agent.llm_client is not llm_client:
+        if session is None or agent is None or agent.llm_client is not llm_client or session.provider_binding is None:
             raise RuntimeError("Manager-backed inference requires the exact current personal activity.")
-        if model_alias is not None and model_alias != manager.resolve_runtime_model_alias(llm_client):
+        alias, client = session.provider_binding
+        if model_alias is not None and model_alias != alias:
             raise ValueError("A caller cannot override its current model's resource identity.")
+        generate_callable = getattr(client, "generate", client)
+        transmitted_tools = tools if tools is not None and _accepts_keyword(generate_callable, "tools") else None
         response = await manager._activity.models.generate(
-            session, client=llm_client, prompt=prompt, system_instruction=system_instruction,
+            session, prompt=prompt, system_instruction=system_instruction,
             tools=transmitted_tools, temperature=temperature, require_json=require_json,
             audit_profile=session.audit_profile,
         )
         return response if return_response_obj else response.text or ""
 
+    generate_callable = getattr(llm_client, "generate", llm_client)
+    transmitted_tools = tools if tools is not None and _accepts_keyword(generate_callable, "tools") else None
     if type(retries) is not int or retries < 0:
         raise ValueError("retries must be a non-negative integer.")
     if type(backoff_factor) not in {int, float} or not math.isfinite(backoff_factor) or backoff_factor < 0:

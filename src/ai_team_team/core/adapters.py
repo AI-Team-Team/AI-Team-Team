@@ -1,3 +1,5 @@
+import asyncio
+import gc
 import inspect
 import json
 from typing import TYPE_CHECKING, Union, List, Dict, Optional, Any, Callable
@@ -8,6 +10,51 @@ if TYPE_CHECKING:
     from ai_team_team.core.manager import ATTManager
     from ai_team_team.tool import Tool
 
+
+_MISSING_PROBE = object()
+
+
+def _close_unowned_probe_coroutine(value: Any) -> None:
+    if inspect.iscoroutine(value):
+        if inspect.getcoroutinestate(value) != inspect.CORO_CREATED:
+            return
+    elif inspect.isgenerator(value):
+        if inspect.getgeneratorstate(value) != inspect.GEN_CREATED:
+            return
+    else:
+        return
+    # A scheduled Task can own an unstarted coroutine on another event loop.
+    if not any(isinstance(owner, asyncio.Task) and asyncio.Task.get_coro(owner) is value
+               for owner in gc.get_referrers(value)):
+        value.close()
+
+
+def _read_native_tool_capability(target: Any, *, fallback: bool = False) -> bool:
+    """Read a synchronous capability declaration with a fallback for an absent probe."""
+    name = "supports_native_tool_calling"
+    try:
+        probe = getattr(target, name)
+    except AttributeError:
+        # A declared descriptor can raise AttributeError while being read.
+        if inspect.getattr_static(target, name, _MISSING_PROBE) is _MISSING_PROBE:
+            return fallback
+        raise
+    if not callable(probe):
+        if inspect.isawaitable(probe):
+            _close_unowned_probe_coroutine(probe)
+        raise TypeError("supports_native_tool_calling must be callable.")
+    if inspect.iscoroutinefunction(probe):
+        raise TypeError("supports_native_tool_calling() must be synchronous.")
+
+    result = probe()
+    if inspect.isawaitable(result):
+        _close_unowned_probe_coroutine(result)
+        raise TypeError("supports_native_tool_calling() must be synchronous.")
+    if result is True or result is False:
+        return result
+    raise TypeError("supports_native_tool_calling() must return a literal boolean.")
+
+
 class HandlerClientAdapter:
     """Wraps a global generator handler callback to conform to LLMClientProto."""
     def __init__(self, model_name: str, handler: Callable[..., str]):
@@ -16,12 +63,7 @@ class HandlerClientAdapter:
         self._supports_native = False
 
     def supports_native_tool_calling(self) -> bool:
-        if hasattr(self.handler, "supports_native_tool_calling"):
-            try:
-                return self.handler.supports_native_tool_calling() is True
-            except Exception:
-                pass
-        return getattr(self, "_supports_native", False) is True
+        return _read_native_tool_capability(self.handler, fallback=self._supports_native is True)
 
     def supports_output_token_limit(self) -> Any:
         try:
@@ -130,32 +172,8 @@ class ManagerDefaultClientAdapter:
         self.manager = manager
 
     def supports_native_tool_calling(self) -> bool:
-        if self.manager.generator_handler:
-            config = self.manager.model_configs.get("default")
-            if (
-                config
-                and config.get("supports_native_tool_calling") is True
-            ):
-                return True
-            if hasattr(self.manager.generator_handler, "supports_native_tool_calling"):
-                try:
-                    return (
-                        self.manager.generator_handler
-                        .supports_native_tool_calling() is True
-                    )
-                except Exception:
-                    pass
-        
-        if self.manager.root_ai and self.manager.root_ai.llm_client and self.manager.root_ai.llm_client is not self:
-            if hasattr(self.manager.root_ai.llm_client, "supports_native_tool_calling"):
-                try:
-                    return (
-                        self.manager.root_ai.llm_client
-                        .supports_native_tool_calling() is True
-                    )
-                except Exception:
-                    pass
-        return False
+        _, client = self.manager._runtime.provider_binding(self)
+        return _read_native_tool_capability(client)
 
     def supports_output_token_limit(self) -> Any:
         target = self.manager.generator_handler
@@ -183,51 +201,35 @@ class ManagerDefaultClientAdapter:
         temperature: float = 0.3,
         require_json: bool = False
     ) -> LLMResponse:
-        if self.manager.generator_handler:
-            temp_adapter = HandlerClientAdapter("default", self.manager.generator_handler)
-            default_config = self.manager.model_configs.get("default")
-            if default_config:
-                temp_adapter._supports_native = default_config.get("supports_native_tool_calling", False)
-            return await temp_adapter.generate(
-                prompt=prompt,
-                system_instruction=system_instruction,
-                tools=tools,
-                max_output_tokens=max_output_tokens,
-                temperature=temperature,
-                require_json=require_json
+        _, client = self.manager._runtime.provider_binding(self)
+        if client is None:
+            raise ValueError("No default client or generator handler configured on ATTManager.")
+        generate = client.generate
+        kwargs = {
+            "prompt": prompt,
+            "system_instruction": system_instruction,
+            "temperature": temperature,
+            "require_json": require_json,
+        }
+        try:
+            signature = inspect.signature(generate)
+        except (TypeError, ValueError):
+            signature = None
+        if signature is not None and (
+            "tools" in signature.parameters
+            or any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD
+                for parameter in signature.parameters.values()
             )
+        ):
+            kwargs["tools"] = tools
+        from .utils import _invoke_sync_provider, _output_limit_parameter
 
-        if self.manager.root_ai and self.manager.root_ai.llm_client and type(self.manager.root_ai.llm_client) is not ManagerDefaultClientAdapter:
-            generate = self.manager.root_ai.llm_client.generate
-            kwargs = {
-                "prompt": prompt,
-                "system_instruction": system_instruction,
-                "temperature": temperature,
-                "require_json": require_json,
-            }
-            try:
-                signature = inspect.signature(generate)
-            except (TypeError, ValueError):
-                signature = None
-            if signature is not None and (
-                "tools" in signature.parameters
-                or any(
-                    parameter.kind == inspect.Parameter.VAR_KEYWORD
-                    for parameter in signature.parameters.values()
-                )
-            ):
-                kwargs["tools"] = tools
-            from .utils import _output_limit_parameter
-
-            output_parameter = _output_limit_parameter(
-                self.manager.root_ai.llm_client
-            )
-            if output_parameter and max_output_tokens is not None:
-                kwargs[output_parameter] = max_output_tokens
-            from .utils import _invoke_sync_provider
-            result = (generate(**kwargs) if inspect.iscoroutinefunction(generate)
-                      else await _invoke_sync_provider(generate, **kwargs))
-            if inspect.isawaitable(result):
-                result = await result
-            return result
-        raise ValueError("No default client or generator handler configured on ATTManager.")
+        output_parameter = _output_limit_parameter(client)
+        if output_parameter and max_output_tokens is not None:
+            kwargs[output_parameter] = max_output_tokens
+        result = (generate(**kwargs) if inspect.iscoroutinefunction(generate)
+                  else await _invoke_sync_provider(generate, **kwargs))
+        if inspect.isawaitable(result):
+            result = await result
+        return result
