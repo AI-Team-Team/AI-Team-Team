@@ -2,6 +2,20 @@
 
 ATT restores a validated checkpoint and separately settles evidence of interrupted personal activity and executions.
 
+## Restoration and Interruption Recovery
+
+Restoration reconstructs committed identities, owned state, relationships, files, and technical evidence.
+
+Interruption recovery interprets which admitted activities or executions lack a confirmed ending and prepares the corresponding annotations and notifications.
+
+The same persistent Agent remains the owner, while new Python objects and scheduling indexes implement its activity in the published runtime generation.
+
+This distinction matters when an execution may have affected an external service before ATT stopped.
+
+The checkpoint can establish its admission and last-confirmed dispatch without establishing the service's present outcome.
+
+Recovery preserves that uncertainty for the owner's deliberate investigation and does not turn stored input or an external handle into another automatic execution.
+
 ## Preflight and Staging
 
 Restoration acquires database ownership and the runtime admission boundary, settles accepted writes, and rejects live operations that could mutate the generation being replaced.
@@ -18,6 +32,18 @@ Required interruption changes are derived in a detached manager without making e
 
 Stage restored DocLib contents on the managed filesystem without admitting model activity.
 
+Validation establishes a complete candidate graph before it can replace current authority.
+
+For example, an execution's owner, original scope, request provenance, protected payloads, and notification references must agree with the retained identities and domain records.
+
+A missing owner is corruption, while a valid admitted execution with no confirmed terminal outcome is interruption evidence.
+
+Treating those conditions separately prevents recovery from fabricating identities or silently repairing an invalid authorization graph.
+
+Runtime bindings supply current clients, tools, executors, and callbacks.
+
+Required active model aliases are checked before publication, while historical inactive identities and completed task evidence do not require their old execution connections to be recreated.
+
 ## Recoverable Publication
 
 A fsynced namespace journal and durable publication manifest link the source checkpoint, previous/target generation, staged directories, and required recovery transaction.
@@ -31,6 +57,23 @@ No await, observer dispatch, or new public registry exposure occurs between that
 SQLite and several filesystem renames are coordinated recoverable operations rather than one operating-system atomic instruction.
 
 The namespace writer lease serializes publishers but is not a cross-process executor coordinator for arbitrary Host filesystem edits.
+
+### Publication Across SQLite and DocLib Directories
+
+Restored state includes both SQL records and managed filesystem materialization.
+
+Several directory renames and a SQLite transaction can fail at different moments, so publication retains a recoverable decision linking their generations.
+
+1. Validate and hydrate detached runtime state and stage its DocLib contents on the managed filesystem.
+2. Retain a durable manifest and namespace journal identifying the source checkpoint, target generation, affected directories, and required recovery changes.
+3. Gate managed access while materializing candidate directories, retaining the previous complete public registry projection.
+4. Accept the recovery records and publication decision, including the before-images needed if live publication must roll back.
+5. Switch the live registries synchronously without an intervening await or observer dispatch.
+6. Finalize cleanup and admit eligible timers, notices, and personal activity against the accepted generation.
+
+The journal and manifest let a later startup reconcile a process exit between these steps before granting managed mutation authority.
+
+An accepted publication decision supplies evidence for choosing the complete generation instead of guessing from whichever directories happen to exist.
 
 ## Failure Boundaries
 
@@ -49,6 +92,20 @@ Cleanup or callback failure after committed publication is observational and doe
 A post-publication scheduling failure leaves pending notices against the new generation instead of claiming rollback or falsely recording activation.
 
 Old DocLib references and late provider or executor results cannot access a newly published runtime generation.
+
+The failure phase determines the applicable guarantee.
+
+Before publication, the candidate can be rejected while the old manager remains authoritative, with rollback or fencing if filesystem reconciliation itself fails.
+
+After publication has committed, a scheduling or observer error belongs to the new runtime and must be reported there.
+
+Claiming that such a later failure restored the old runtime would contradict the accepted database and directory decision.
+
+Before-images cover updates to existing recovery rows as well as newly inserted notices.
+
+Removing only new additions would leave old quota, request, or other retained state partially changed after a failed publication.
+
+Reconciliation restores the complete referenced graph before restrictive foreign keys are checked at the end of that inverse transaction.
 
 ## Domain Recovery
 
@@ -93,6 +150,26 @@ Cancellation requests do not become acknowledgements, and confirmed terminal out
 Historical handles are not automatically replayed, reconnected, polled, or refreshed.
 
 A deliberate later operation receives a distinct identity while the earlier uncertain evidence remains retained.
+
+### An Unconfirmed External Execution
+
+Suppose an export was admitted and recorded as running, but ATT stopped before accepting its result.
+
+After restoration, inspection retains the recorded running fact with an explicit unconfirmed-current-outcome annotation.
+
+That qualification keeps it out of freshly verified live counts and identifies it in the uncertainty summary.
+
+The owner receives an interruption notice through its own eligible personal activity, even if it had been asleep when the export was affected.
+
+The owner can deliberately investigate the external identifier or start another operation using current bindings and live authority.
+
+The old record remains available to explain the possible earlier side effect.
+
+Stable interruption identities prevent another load of the same uncertain record from repeatedly waking a person that already received that evidence.
+
+Conversely, a confirmed completed execution retains its result and terminal history without receiving a false running-interruption label.
+
+A cancellation request with no stop acknowledgement cannot be promoted into confirmed cancellation during this reconstruction.
 
 ## Timers, Context, and History
 

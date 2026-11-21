@@ -2,6 +2,30 @@
 
 ATT accepts domain changes through immutable versioned records, strict validation, and exact commit receipts.
 
+## What an Accepted Change Establishes
+
+An Agent can issue an operation, lose its response, and later inspect or retry it.
+
+The database boundary must therefore identify the accepted domain facts independently of the lifetime of the coroutine that waited for them.
+
+An exact receipt binds that operation to the records it accepted, so a message, ballot, or execution outcome has a stable meaning after cancellation and restoration.
+
+Several identifiers protect different boundaries.
+
+| Value | Purpose |
+| --- | --- |
+| Entity or source ID | Names the identity, message, case, execution, or other domain fact. |
+| Operation ID | Identifies one authoritative submission and its exact idempotent receipt. |
+| State version | Orders captured state and mutable projections during incremental writing and coalescing. |
+| Domain sequence | Orders related events such as membership and chat changes even when timestamps match. |
+| Runtime generation | Fences process-local authority when a restored graph replaces the current runtime. |
+
+Version order selects which captured projection is newer, while operation identity determines whether a repeated submission is the same accepted action.
+
+Generation checks additionally govern whether a live worker may still touch the current runtime.
+
+Using these independently prevents a new invocation or a changed queue order from reopening an already settled fact.
+
 ## Database Admission
 
 Durable operation requires an explicit database path and acquires an immediate-failure cross-process writer lease before managed resources are registered.
@@ -38,6 +62,28 @@ Relationship transitions publish their intervals and current projection without 
 
 Provisional formation, lifecycle, permission, and summary state remains operation-local until its own authoritative acceptance, preventing unrelated full exports from retaining later rejected changes.
 
+### Why a Delta Captures Its Prerequisites
+
+A first partial checkpoint can refer to an Agent whose normal full snapshot has never been written.
+
+Its new execution may also refer to an invocation, team scope, relationship interval, and private ownership records.
+
+Dependency closure captures the concrete prerequisites required to validate that operation without assuming an earlier save happened to include them.
+
+Those prerequisites are insert-only where they represent an existing identity or source.
+
+For example, capturing an absent voter identity as a ballot dependency cannot replace that voter's newer personal window or independently accepted inbox read receipt.
+
+The writer receives immutable values selected by the producer, so background serialization observes one captured version rather than traversing a changing live Agent graph.
+
+Operation-local candidates solve a related isolation problem.
+
+A pending membership change may stage new Agents and addressed mail while another activity saves its own state.
+
+The unrelated save must contain the last accepted membership projection, while the candidate's receipt decides whether its staged objects and notifications become authoritative.
+
+Rolling back the candidate then removes only its own unaccepted state.
+
 ## Bounded Writer and Exact Acceptance
 
 The coordinator retains one executing delta and one coalescible pending delta instead of an unbounded list of completion Futures.
@@ -62,6 +108,22 @@ Rejected clock reads roll back the transaction, while elapsed online time after 
 
 Callbacks and model scheduling are published only after the corresponding required state succeeds.
 
+### Coalescing Without Losing Operation Identity
+
+Suppose write A is executing while deltas B and C arrive.
+
+The coordinator combines B and C into its pending captured state, preserving append-only sources and the newest compatible entity projections.
+
+Each authoritative operation still retains its own receipt dependencies and completion result.
+
+A later full snapshot with an older captured version cannot replace C merely because it was submitted later.
+
+This bounds the writer's pipeline and avoids a separate queued write for every mutation.
+
+The amount of retained domain data can still grow with distinct accepted messages or history, and the pending delta can contain several changed entities.
+
+Coalescing is a persistence scheduling mechanism rather than a dropping policy or a constant-size guarantee for all application state.
+
 ## Cancellation Settlement
 
 Cancelling an observer does not cancel a transaction already accepted for persistence.
@@ -73,6 +135,18 @@ A persistence failure propagates rather than being hidden by a cancelled observe
 Already accepted local writes and finalizers settle without an arbitrary flush timeout during shutdown.
 
 External model/executor waits and observational callbacks have separate bounded or fenced lifetimes.
+
+If a caller is cancelled while SQLite is committing, releasing mutation protection immediately would let a competing operation act without knowing whether the first one took effect.
+
+Settlement retains the accepted submission until its receipt or rejection is known.
+
+A successful transaction publishes its local authoritative state and required handoff even if the observer receives cancellation afterward.
+
+Rejection withdraws the candidate, and a real writer failure remains observable instead of being hidden by the lost response.
+
+Shutdown uses this same distinction.
+
+An external request can be fenced after its bounded wait, while local accepted state must finish settlement before the writer and ownership lease close.
 
 ## Reference and Incremental Validation
 

@@ -126,6 +126,33 @@ Repeated same-category invalid calls feed the configured health detector, whose 
 
 `max_tool_execution_retries` counts extra eligible execution attempts and uses `tool_execution_retry_backoff_factor` for exponential delay.
 
+### From an Issued Call to a Personal Checkpoint
+
+The common runtime separates interpreting a model's call from accepting its effects and returning an observation.
+
+1. Resolve the actual invocation actor, captured scope, and currently available registered tool.
+2. Parse Text arguments or normalize Native arguments, then apply signature, strict type, and schema validation.
+3. Admit the registered execution with its protected input, captured binding, resource requirements, and exact provenance.
+4. Apply the auditor and permitted execution-attempt protocol before invoking the bound operation.
+5. Accept the factual result or a background handle, applying live resource and source-authority checks at the relevant boundaries.
+6. Append the corresponding observation and accept the complete personal checkpoint before applying pending scope or intent controls.
+
+A Native batch can contain several calls, but each keeps its original call ID and captured scope.
+
+Fast results and background handles can close the same exchange, while a later detached outcome uses its own task record and owner notice.
+
+In Text mode the parsed Action reaches the same execution service, so a different wire format supplies no alternate authorization or retry path.
+
+An argument failure supplies a correction observation before executor dispatch.
+
+An actual execution failure supplies attempt evidence and the configured retry or cooldown behavior.
+
+A framework cancellation or state-integrity failure revokes outstanding authority and retains interrupted evidence instead of manufacturing a normal successful result.
+
+Already accepted local effects still settle through their own receipt boundaries.
+
+The [execution architecture](Autonomous_Agent_Runtime_Architecture/Model_and_Tool_Execution.md) explains the ownership and timing protocol, and [context boundaries](Autonomous_Agent_Runtime_Architecture/Context_and_Notifications.md#arrival-during-a-tool-batch) explain when incoming information can enter the following provider request.
+
 ### Runtime Tool Availability
 
 | Profile | Tool view |

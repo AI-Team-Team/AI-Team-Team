@@ -35,7 +35,10 @@ To understand specific systems in detail, please refer to the following document
 ### Architecture and Verification
 
 * [Autonomous Agent Runtime Architecture](Autonomous_Agent_Runtime_Architecture/README.md): Agent scheduling, invocation context, notifications, model/tool execution, lifecycle, concurrency, and integration with institutional services.
+* [Authority and Privacy Across Activities](Autonomous_Agent_Runtime_Architecture/Authority_and_Privacy.md): Personal ownership, live operation authority, historical access, execution fencing, and permitted information disclosure.
+* [Execution Health, Evidence, and Attention](Autonomous_Agent_Runtime_Architecture/Execution_Health.md): Supported executor signals, independently timed observations, owner attention, and factual interruption handling.
 * [Database Architecture](Database/README.md): Complete current schema, ownership, accepted transactions, validation, and recoverable publication.
+* [Conversation Sources, Personal Views, and Receipts](Database/Conversation_Projections.md): Ordered membership history, revision projections, read acceptance, captured reminders, and command validation.
 * [Verification](dev/verification/README.md): Current adversarial requirements, exact behavioral test mappings, and evidence-based acceptance.
 
 ### Historical Records and Research

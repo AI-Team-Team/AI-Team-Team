@@ -4,6 +4,26 @@ ATT lets the Host bind custom operations to the common execution service while r
 
 This reference specifies the registration values and runtime interfaces used by both foreground and background-capable tools.
 
+## Choosing the Operation Boundary
+
+An executor declaration describes the real operation the Host has bound.
+
+For a local calculation, returning its result can confirm completion of the calculation.
+
+For a remote submission, returning a job identifier confirms the submission operation unless the binding deliberately owns and observes the remote job through its terminal outcome.
+
+Descriptions, task labels, and result text cannot enlarge that confirmation boundary.
+
+The declaration also states what ATT must coordinate before running the operation.
+
+A pure calculation can declare source-free independence, while an operation using a shared file or external account needs stable claims for the resources it actually touches.
+
+A detached artifact writer needs mutation protection that remains effective after the foreground invocation has moved on.
+
+The Host therefore considers effects, scope, resources, retry safety, result retention, and stop capabilities separately.
+
+Together these declarations let the service admit the operation without inferring safety from a Python signature or a descriptive tool name.
+
 ## ToolExecutionContract Fields
 
 Import `ToolExecutionContract` from `ai_team_team.core.activity.contracts`.
@@ -39,6 +59,12 @@ Tool-specific authorization still checks each protected operation rather than tr
 Omitting the entire execution contract gives a custom tool `effects=("undeclared",)`, `background_allowed=False`, and `required_scope="either"`.
 
 Retry declarations such as `retry_safe` and `tool_execution_retry_policy`, and result storage such as `result_storage="protected"` or `"transient"`, remain separate registration fields.
+
+For example, writing a private research note changes an owned artifact and can use managed mutation leases in the background.
+
+Replacing the owner's instructions or Working Context changes the person that is currently choosing actions and must remain coordinated with foreground personal activity.
+
+Both can involve Python functions, but their effects require different lifetime protection.
 
 ## Executor Binding and ExecutorCall
 
@@ -129,6 +155,26 @@ The nested person's invocation acquires its own tool-resource context while the 
 
 Nonempty global/external claims retain opaque source provenance and fail closed under restrictive retained-result source revalidation; they are not equivalent to an empty source-free resolver.
 
+### Declared Resources Through a Wait
+
+Resolution binds a candidate to the concrete resources it intends to access.
+
+After queueing, the service verifies the binding and permissions again before dispatch and validates managed access against the accepted reservation.
+
+If an alias or managed link now resolves elsewhere, its old spelling cannot authorize access to the replacement target.
+
+This is also why an empty resolver is an affirmative integration assertion.
+
+Returning no claims for an operation that writes shared external state would remove the evidence ATT needs for exclusion and restrictive retained-result checks.
+
+Use a stable external resource identity or the conservative exclusion path when independence cannot be established.
+
+Mutation leases govern ATT-managed access.
+
+An arbitrary Host callable can still retain its own raw filesystem or network references, so the Host must implement the isolation or external stop capability declared for those effects.
+
+The service cannot revoke a raw external capability merely by invalidating an internal task handle.
+
 Resource serialization allows semantic last-writer overwrite and does not add optimistic read-modify-write conflict detection.
 
 ## Health Reports and Deadlines
@@ -158,6 +204,16 @@ Only consecutive identical nonhealthy reports coalesce; returning to a previous 
 Accepted samples, timeout decisions, and observation order share protection, so delayed commits cannot publish an obsolete stall over a newer sample or lose a crossed deadline.
 
 A healthy sample accepted before observer cancellation still refreshes its live deadline.
+
+For a binding with heartbeat and progress support, the two timeouts answer different questions.
+
+A fresh heartbeat can show that a worker is reachable while unchanged progress still warrants attention.
+
+Accepted samples and timeout decisions are serialized, so a timeout computed from an older heartbeat cannot overwrite a later accepted healthy sample.
+
+The resulting health history records what was observed without changing execution outcome or acknowledging the owner's attention.
+
+The [execution-health reference](Execution_Health.md) explains report acceptance, independent deadline examples, slow-commit races, owner summaries, and the boundary with supervisory assessment.
 
 ## Example: Progress-Aware Custom Binding
 

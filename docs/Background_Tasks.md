@@ -8,6 +8,20 @@ Each task remains owned by the Agent that started it and continues the same regi
 
 It does not create another model-driven copy, change personal memory, or decide whether a business objective is complete.
 
+## Why Executions Have an Independent Lifetime
+
+A person may need a long-running export, analysis, or file operation while also reading mail or participating in another conversation.
+
+The execution service keeps ownership of the admitted operation while the person's model activity continues through its usual serial runtime.
+
+When an execution needs the owner's later judgment, it returns accepted information to that runtime so the same person can decide what to do.
+
+An execution captures its original scope and authority references at admission.
+
+The owner can subsequently change personal scope or team memberships, while the execution still acts only under its original scope and applicable live permissions.
+
+This lets personal task ownership remain continuous without treating old team access as a permanent grant.
+
 ## Registration and Admission
 
 Every tool declares its effects, required scope, background permission, and applicable mutation safety independently of retry policy and result storage.
@@ -61,6 +75,20 @@ Crossing the detachment threshold is not a failure, cancellation, retry, or exec
 
 Later outcomes notify only the same owner, who can deliberately inspect the task and result.
 
+For example, a Native response may request a quick lookup and an eligible slow export together.
+
+The lookup produces its normal observation, while the export produces a task handle if it crosses its actual-start deadline before completion.
+
+The batch can then close with exactly one observation for each issued call.
+
+The export's later result becomes a separately accepted task source, which the owner can inspect during a later request or after an eligible wake.
+
+Queueing and validation time are excluded because they do not establish that the executor has started.
+
+Retry and backoff after start belong to the original execution's elapsed lifetime, so repeated attempts cannot restart the detachment countdown.
+
+A handle acknowledges admitted ownership and background visibility while preserving the operation's real queued, running, or terminal state.
+
 ## Independent Task Dimensions
 
 | Dimension | Values and meaning |
@@ -88,6 +116,42 @@ Execution health uses declared signals and retained evidence: an unsupported hea
 A health observation alone does not replay, restart, cancel, or mark an execution failed; actual terminal outcomes and explicit control acknowledgements retain their separate authority.
 
 The [signal and deadline contract](Autonomous_Agent_Runtime_Architecture/Executor_Integration.md#health-reports-and-deadlines) defines optional timers independently of the detachment threshold.
+
+See [Execution Health, Evidence, and Attention](Autonomous_Agent_Runtime_Architecture/Execution_Health.md) for the complete report and timer lifecycle, notification coalescing, and owner handling.
+
+These dimensions describe common situations that one success flag cannot express.
+
+| Situation | Execution | Health | Attention |
+| --- | --- | --- | --- |
+| An export returned successfully but its owner has not reviewed it. | `completed` | `healthy` | `required` |
+| A supported progress deadline expired while the operation remains live. | `running` | `stalled` | `required` |
+| The owner acknowledged a terminal error. | `failed` | `error` | `acknowledged` |
+
+Acknowledgement records handling, so a failed operation remains failed after acknowledgement.
+
+An unconfirmed outcome adds another necessary qualification after interruption or an unsupported stop.
+
+The last recorded `running` state then remains historical evidence while inspection explicitly reports that its present external outcome is unknown.
+
+Summary counters distinguish that uncertainty from verified live execution.
+
+## Querying Owned Executions
+
+The task tools list, search, and inspect the same owner's records across personal and team scopes.
+
+Ordinary background listings include explicitly background and detached executions, while quick foreground operations remain outside that default task view.
+
+The Host can explicitly include foreground execution history through its supported list API.
+
+Search uses registered tool names, descriptions, and labels without scanning protected inputs or result bodies.
+
+Metadata selection does not grant another person access, even when several owners acted in the same AT or used the same tool.
+
+Pagination cursors belong to the selected owner and filters, so a cursor from one query cannot be reused to inspect somebody else's task records.
+
+An acknowledged terminal record remains available to explicit queries even when it no longer contributes to an unresolved-attention count.
+
+Result bodies are retrieved separately through the owner-authorized, version-bound content reader, which applies the configured retained-source policy.
 
 ## Model-Visible Task Summary
 
@@ -134,6 +198,14 @@ Permission and business denials do not cause automatic replay, and eligible exec
 
 Executors holding shared reservations cannot synchronously wait for nested personal model activity; they send addressed information instead.
 
+Suppose two Agents read the same team document, derive different revisions, and later write it.
+
+Resource coordination ensures that their conflicting writes execute serially and use valid live authority.
+
+The later accepted content may still overwrite the earlier revision, since serialization cannot determine whether one person's reasoning incorporated another person's change.
+
+The participants can adopt their own collaborative review or merge process when that matters to their work.
+
 ## Protected Results and Stopping
 
 Results use owner-authorized storage or transient delivery according to their registration.
@@ -163,6 +235,42 @@ Before capturing retained death, the manager drains already returned local outco
 New managed effects remain fenced after the owner dies or execution authority is revoked.
 
 Restoration retains interrupted evidence and owner references without replaying, polling, or reconnecting old external work.
+
+### Result Acceptance and Later Source Revocation
+
+Source authority is checked while executing and again before a new result is accepted.
+
+If a source grant disappears before that acceptance, the service rejects the protected content and can publish a constant framework denial without retaining the denied body.
+
+This applies to content embedded in an exception as well as a successful result.
+
+Once the authorized result is committed, the default retention policy lets its owner continue reading that personal record after a later source revocation.
+
+The restrictive Host setting instead rechecks the original source authority when the body is requested.
+
+It uses the execution's original scope and provenance, so a new membership cannot be borrowed to reinterpret an old access.
+
+Opaque external provenance fails closed when current source authority cannot be established, while an explicitly source-free operation has no source grant to revalidate.
+
+### Cancellation and Returned Outcomes
+
+A cancellation request identifies an intended control action, while acknowledgement identifies what the executor actually stopped.
+
+A queued operation can confirm that it never dispatched.
+
+A started coroutine or provider operation requires the capability and evidence described by its binding.
+
+An unresponsive stop hook leaves uncertainty and prevents further managed effects rather than inventing a cancelled terminal result.
+
+If an executor returns a result while cancellation is being requested, local result preparation and its commit finalizer preserve the known outcome and recheck source authority.
+
+Slow persistence at that point does not turn returned work into an outstanding external wait.
+
+Lifecycle transitions and shutdown allow the accepted local finalizer to settle while bounding waits on external work whose outcome has not returned.
+
+After a restart, an old external job identifier supplies evidence for the owner's deliberate investigation.
+
+Starting another operation is a new admission with its own identity and authority checks, keeping the earlier uncertain record available for comparison.
 
 ## Complete Offline Example
 

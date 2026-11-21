@@ -8,6 +8,20 @@ The temporary people use the same personal scheduler, provider-request service, 
 
 There is no separate audit reasoning engine, discussion round, whole-team session lock, or reused auditor memory.
 
+## Purpose and Assessment Authority
+
+Health assessment interprets explicitly admitted technical evidence about an Agent, AgentTeam, or ATT.
+
+It helps distinguish a repeated protocol problem, supported operational degradation, and insufficient evidence while leaving the participants' ordinary work judgments to them.
+
+A story's style, an unfinished investigation, or a quiet conversation supplies no general framework criterion for failure.
+
+A temporary audit AT gives the assessment real participants, scoped communication, normal invocation protection, and the common execution and quota services.
+
+Its predefined privileges constrain those participants to one assessment.
+
+Fresh participants keep audit-specific context isolated between cases, and dedicated evidence records preserve accountability after the temporary identities disappear.
+
 ## Triggering an assessment
 
 The strict defaults in `ATTConfig.health` are:
@@ -56,6 +70,18 @@ This includes temporary filesystem failures while staging audit workspaces; inco
 
 Persistence and integrity failures remain explicit failures.
 
+For example, repeated invalid arguments to one tool can request assessment after the configured threshold while other tools and teammates continue normally.
+
+A successful call to that tool resets its corresponding streak, and a move to another team leaves the same person's detector evidence intact.
+
+The threshold supplies a reason to inspect, while the resulting assessment can still be healthy or unknown.
+
+Provider timeout and authentication evidence instead follows the resource-availability path.
+
+Confirmed permission-enforcement or state-integrity violations require immediate trusted protection and an incident because delaying enforcement until an auditor responds would leave the authoritative boundary unresolved.
+
+The audit can assess admitted evidence about that fault after deterministic protection has already been applied.
+
 ## Fresh managed lifecycle
 
 Each assessment creates new auditor identities, private working contexts, and a genuine temporary AgentTeam.
@@ -82,6 +108,21 @@ A missing finding, failure, cancellation, tie, or deadline produces `UNKNOWN`.
 
 Audit activity does not recursively trigger more audits.
 
+### Assessment Sequence
+
+1. Accept the subject, authorized immutable evidence, predefined participants, and total deadline.
+2. Stage and register one temporary team and fresh restricted Agents through Manager's team mechanisms.
+3. Admit each auditor through the common personal runtime with its exact audit scope and evidence access.
+4. Let auditors explicitly inspect evidence, exchange permitted findings, and submit individual structured results.
+5. Aggregate complete valid participation under the audit contract, or record UNKNOWN on missing evidence, failure, cancellation, tie, or deadline.
+6. Accept the result and applicable incident evidence, then remove the temporary runtime team, people, and workspaces through owned cleanup.
+
+The total deadline includes time waiting for scheduler or provider capacity.
+
+Starting another call or exchanging another finding does not renew it.
+
+Required evidence settlement and teardown can finish afterward, since the model-work deadline cannot invalidate an already accepted local commit.
+
 ## Evidence and privacy
 
 Assessment admission accepts a small immutable evidence object and explicitly authorized observation references.
@@ -97,6 +138,18 @@ Temporary teams, auditors, and DocLibs are omitted from ordinary topology, disco
 Completion or failure removes the temporary runtime identities after accepted evidence has settled.
 
 Restore retains the evidence and marks interrupted assessments unknown; it never restores or reuses the temporary people or automatically replays the audit.
+
+Admitted evidence is an explicit access boundary.
+
+The audit service does not automatically read a subject's private documents to explain its behavior, and a shared ordinary membership gives auditors no additional file rights.
+
+Auditors obtain allowed facts through their restricted evidence tools, so retained provider and tool records can be checked against exactly what the assessment was permitted to inspect.
+
+This also isolates concurrent assessments.
+
+Each has its own team, people, evidence references, invocation contexts, and findings while ordinary Agents continue with their own model windows.
+
+A full save taken during those activities preserves ordinary owners and audit-specific evidence without turning temporary auditors into persistent ordinary recruits.
 
 ## Result model
 
@@ -171,4 +224,24 @@ Whole-ATT and root-level attention uses ordered metadata-only `on_system_event` 
 
 Neither a health finding nor an incident implicitly grants business-repair, file, membership, permission, or model authority.
 
+### Occurrence Generations and Explicit Handling
+
+Suppose an authorized handler claims an incident at occurrence count 3 and a fourth occurrence arrives before acknowledgement.
+
+Acknowledging the older generation cannot close attention for the new occurrence.
+
+The stable fingerprint merges the repeated condition while its count and first/latest times preserve the evidence that it continued.
+
+Claims provide exclusive handling evidence, and failure or cancellation releases them to pending.
+
+Reading a notice, reaching idle, or completing an unrelated task supplies no handling acknowledgement.
+
+This permits long-lived incidents without a TTL and avoids creating an unbounded new record for every repeat of the same condition.
+
+The [health runtime tests](../test/test_att/test_institutional_runtime/test_health.py) exercise restricted auditor inputs, actual findings, concurrent ownership, and cleanup.
+
+The [incident authority tests](../test/test_att/test_institutional_runtime/test_incident_authority_publication.py) cover authority revalidation around accepted attention transitions.
+
 See [Personal Activity](Personal_Activity.md) for the shared execution mechanism and [Background Tasks](Background_Tasks.md) for factual execution-health signals and stop limitations.
+
+The [execution-health reference](Autonomous_Agent_Runtime_Architecture/Execution_Health.md#relationship-to-health-supervision) distinguishes supported task observations from a subject's supervisory assessment.

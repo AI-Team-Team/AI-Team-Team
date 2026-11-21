@@ -75,6 +75,35 @@ The implementation uses `ContextVar`, so concurrent personal activities do not s
 
 The outermost scope submits one merged delta.
 
+### Continuing Personal Checkpoints
+
+An admitted personal activity can continue for an open-ended period, so reliable persistence needs boundaries throughout that activity.
+
+The runtime checkpoints the person's model window and its causal records as it proceeds, alongside explicit domain commits for messages, choices, relationships, and executions.
+
+This keeps accepted facts independent of whether the person later chooses idle or a Host observer remains connected.
+
+| Boundary | Accepted evidence |
+| --- | --- |
+| Addressed arrival | The source, recipient reference, and notification arrival progress before scheduling. |
+| Provider request preparation | A sanitized context frame, selected notice references, request provenance, and the corresponding quota claim before dispatch. |
+| Provider response | The factual response and presentation evidence, retaining issued Native calls without saving an invalid partial model window. |
+| Complete tool exchange | Matching observations, source dependencies, and observation-bound read acknowledgements in a provider-valid checkpoint. |
+| Idle, sleep, or scope transition | The completed window, notification progress, and validated control state before releasing or changing personal admission. |
+| Execution outcome | The factual result, protected or redacted content, attention state, and required owner notice before acknowledgement. |
+
+Working Context supports the next model request, while the append-only Journal preserves sanitized committed history.
+
+They are captured with their required dependencies rather than assuming that either record can reconstruct the other at every interrupted boundary.
+
+An unfinished Native batch retains factual issued-call evidence even though its incomplete tail is excluded from the saved provider window.
+
+Background workers publish result evidence through their execution records and notify the owner.
+
+Only the owner's coordinated activity incorporates observations into its model context, preserving one continuing memory across concurrent executions and memberships.
+
+The [context architecture](Autonomous_Agent_Runtime_Architecture/Context_and_Notifications.md#checkpointed-personal-memory) explains transient private content and complete-exchange handling.
+
 ### Validation and acceptance boundaries
 
 Full SQL validation remains the reference path for restore, untrusted checkpoints, and incremental-validator equivalence tests.

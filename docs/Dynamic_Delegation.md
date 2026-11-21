@@ -31,7 +31,10 @@ One common continuing-person runtime supports two provider protocols without a s
 1. **Text ReAct Mode (`"text_react"`)** parses a balanced Python-call or XML Action, validates literal arguments, and feeds the classified observation back to the same personal Working Context.
 2. **Native Tool Calling Mode (`"native"`)** passes provider-neutral `List[Tool]`, normalizes returned calls, executes independent calls concurrently, and retains valid call/result sequencing.
 3. **Auto Mode (`"auto"`)**: Uses the manager's safe capability probe, which selects Native only for a synchronous literal `True`.
-   Invalid outcomes received by that probe emit a sanitized event and fall back to Text ReAct; wrapped generator-handler probes have a [known diagnostic limitation](Tool_System.md#2-one-runtime-with-two-provider-protocols).
+
+   Invalid outcomes received by that probe emit a sanitized event and fall back to Text ReAct.
+
+   Direct clients and wrapped generator handlers use the [documented capability contract](Tool_System.md#2-one-runtime-with-two-provider-protocols), with the concrete binding captured for the current invocation.
 
 ### Prompt Sequence Protocol
 

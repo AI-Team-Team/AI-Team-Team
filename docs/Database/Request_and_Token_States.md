@@ -4,6 +4,18 @@ ATT records what was admitted, what may have reached a provider, what outcome is
 
 These rules apply to ordinary activity, temporary audit participants, and optional memory indexing through the same model-alias ledger.
 
+## Why the Evidence Has Several Dimensions
+
+The runtime needs to answer whether a request may have reached a provider, what result is known, how much budget remains committed, and whether selected information was presented.
+
+Transport loss can make one answer uncertain while another remains established.
+
+For example, a locally cancelled request can still have been sent, and a completed request can establish presentation without marking an email read.
+
+Each dimension therefore has its own accepted record and cross-reference checks.
+
+Recovery can settle those records conservatively without inventing a response, returning potentially spent quota, or interpreting an unanswered notice as consent.
+
 ## Request Profiles and Dependencies
 
 | Request table | Concrete provenance | Claim reference |
@@ -64,6 +76,24 @@ Prompt estimation includes explicit messages, system instructions, eligible noti
 
 Provider tokenization may differ from ATT's estimate; the detected admission boundary and atomic reservation remain mandatory.
 
+### Concurrent Reservation Example
+
+Suppose an alias has a limit of 10,000 tokens and 7,000 are already charged.
+
+A request estimating 1,000 input tokens and reserving 2,000 maximum output tokens occupies the remaining 3,000 before dispatch.
+
+A concurrent request must observe that reservation even while the first provider has returned no usage.
+
+If the accepted total usage is 1,500, settlement charges that amount once and returns the other 1,500 reserved tokens.
+
+If sending is confirmed absent, its reservation can be released.
+
+If sending or usage remains unknown, the corresponding potentially spent capacity stays charged under the claim's evidence rather than becoming available merely because the caller timed out or ATT restarted.
+
+The input estimate covers the actual explicit request components, including system instructions and transmitted schemas.
+
+The quota enforces the framework's detected budget boundary while allowing normal estimator differences from a provider's tokenizer or billing measurements.
+
 ## Presentation Claims
 
 `notification_claims` has the composite primary key `(notification_id, model_request_id)` and concrete frame/request references.
@@ -80,6 +110,16 @@ Neither reservation nor presentation marks mail or chat read, submits a ballot, 
 Before a new provider attempt, the runtime captures fresh eligible information after any unfinished Native exchange closes.
 
 Already presented unanswered information does not repeatedly activate an owner who deliberately chose idle.
+
+A reserved claim belongs to one prepared request and is insufficient evidence that its input was seen.
+
+Dispatch alone is also insufficient because the response may be lost.
+
+When a completed request establishes presentation, the underlying source remains governed by its own read and decision operations.
+
+For example, a governance notice can be presented and its email explicitly read while the exact case still lacks that person's ballot.
+
+A later independently started activity can still list the outstanding case without fabricating another arrival or another personal admission solely from its unanswered state.
 
 ## Interruption and Recovery
 

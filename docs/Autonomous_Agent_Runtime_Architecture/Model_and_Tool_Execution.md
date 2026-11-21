@@ -2,6 +2,12 @@
 
 ATT coordinates provider requests and registered operations through common admission, ownership, accounting, and acceptance boundaries.
 
+Provider generation advances the person's interpretation of its context, while a registered tool performs an explicitly admitted operation.
+
+Each needs its own identity and factual evidence because its lifetime can extend beyond the wait that originally observed it.
+
+The common services preserve those facts across retries, cancelled observers, background detachment, and recovery.
+
 ## Provider Requests
 
 Ordinary activity, temporary audit participants, and optional indexing share bounded model dispatch and atomic alias-based quota accounting.
@@ -23,6 +29,35 @@ The framework estimate permits normal differences from provider tokenization whi
 One zero-limit alias is disabled even when an estimated request budget happens to be zero.
 
 The provider-neutral client interface receives `list[Tool]`, with adapters translating schemas to the actual SDK protocol.
+
+### Request and Quota Lifecycle
+
+An ordinary personal provider attempt proceeds through distinct preparation, dispatch, and settlement boundaries.
+
+1. Capture the invocation's concrete client and alias and prepare a fresh valid context frame.
+2. Estimate the explicit input and configured maximum output capacity required by the request.
+3. Atomically accept the request and budget reservation with the concrete Agent, frame, and presentation-claim references.
+4. Acquire permitted provider capacity and record dispatch evidence around the actual call.
+5. Validate the response and generation before accepting personal output or allowing subsequent tool effects.
+6. Settle usage and presentation from the known outcome, retaining uncertainty when sending or usage cannot be established.
+
+Reservations prevent concurrent Agents, audit participants, and indexers from spending the same remaining alias budget.
+
+Audit requests bind their scoped participant and assessment evidence, while optional indexing binds its retained beneficiary, source segment, and input digest.
+
+Both use the shared reservation and settlement service with their own provenance instead of creating an ordinary personal frame for the indexing beneficiary or a permanent ordinary owner for a temporary auditor.
+
+Settlement returns unused capacity when usage is known and refunds confirmed absence of dispatch.
+
+Potentially spent capacity remains accounted for after transport loss, so a restart cannot turn an uncertain request into newly available credit.
+
+The physical request/claim combinations are specified in [Model Requests, Presentation, and Token Settlement](../Database/Request_and_Token_States.md).
+
+Capturing client and alias together also prevents a Host binding change midway through an invocation from labelling a response or charging quota to a different provider.
+
+The next invocation resolves the updated binding, including a changed forwarded generator handler under an existing alias.
+
+Historical alias evidence continues to identify the resource that actually accepted the earlier request.
 
 ## Retry and Availability
 
@@ -52,6 +87,30 @@ The dispatcher retains the live local owner/capacity claim until actual completi
 
 Remote work after lost transport or process lifetime remains uncertain; ATT does not claim physical control of an external provider.
 
+### Interpreting the Time Budgets
+
+The single-request timeout bounds a particular provider attempt, and the whole-sequence budget limits the combined admission, preparation, attempts, and delays for one retry sequence.
+
+The retry count limits additional attempts even when time remains.
+
+Provider earliest-retry evidence can further delay a permitted next attempt.
+
+For example, a recoverable response may require waiting longer than the sequence's remaining budget.
+
+ATT ends that sequence and records the availability boundary instead of holding an invocation indefinitely or violating the provider's requested delay.
+
+A subsequent eligible recovery uses the same person's validated current context and pending information.
+
+It does not automatically replay a tool that the person previously issued.
+
+Clearing model unavailability after Host remediation permits reevaluation of the resource.
+
+The operation preserves spent quota, provider wait evidence, and local request ownership until the actual call ends.
+
+A synchronous provider can continue using its worker thread after its asyncio waiter has timed out, so freeing local capacity immediately would falsely permit overlapping live ownership.
+
+Generation and request checks fence that late response from a newer personal context.
+
 ## Registered Operations
 
 Text ReAct and Native share strict parsing, signature/type/schema validation, the auditor, typed outcomes, execution retries, and invocation-scoped identity.
@@ -80,6 +139,26 @@ Concurrent same-Agent/tool faults serialize their cooldown record versions, and 
 
 Observer cancellation after acceptance preserves that boundary, while rejected persistence cannot replace it with an unaccepted cooldown.
 
+### Classified Feedback and Replay Permission
+
+Argument validation occurs before actual executor dispatch, and the auditor evaluates an admitted operation's intended use before an attempt runs.
+
+An invalid argument or permission denial gives the model a factual correction opportunity without claiming that the external operation executed.
+
+Actual attempts retain separate evidence so transient execution retry can be distinguished from another model choosing a new call.
+
+The tool's typed retry configuration determines whether the same execution may make another attempt.
+
+Its background declaration independently determines whether the owner may stop waiting synchronously.
+
+An operation can be safe to continue in the background while being unsafe to replay, such as a remote submission that may already have created a job.
+
+A same-Agent/tool cooldown limits new admissions after an eligible execution fault.
+
+The observation identifies the remaining time, allowing that person to choose another action while already admitted healthy executions retain their own lifetime.
+
+This preserves the distinction between one failing registered operation and the availability of an entire AgentTeam or another person's tools.
+
 ## Detachment and Resources
 
 Explicit background admission and automatic detachment use the same original execution, attempts, result, and ownership.
@@ -104,6 +183,42 @@ Live ACL, lifecycle, generation, binding, and reserved-resource checks apply at 
 
 Resource serialization and atomic publication permit semantic last-writer overwrite; they do not detect every modification derived from an older read.
 
+### One Execution Across the Foreground Boundary
+
+Execution admission fixes the owner, original scope, arguments, binding, and effect declaration before work starts.
+
+Automatic detachment changes the observation returned to the issuing tool call and the task's visibility to its owner.
+
+The running operation and its attempt identities remain the same.
+
+Consider a Native batch containing a quick lookup and a long-running eligible export.
+
+The lookup returns its normal result, and the export returns one handle when its detachment boundary wins against completion.
+
+Those two observations close the batch, allowing another model request to consider new information.
+
+When the export finishes, its accepted outcome and owner notice provide a new source for deliberate inspection.
+
+The worker's execution authority is narrower than the person's future activity.
+
+Moving to another team cannot retarget that export or give it the new team's grants.
+
+Resource claims also identify actual protected targets, so retargeting a managed link cannot silently move an admitted write to an unreserved file.
+
+### Resource Coordination and Its Limits
+
+Resource exclusion is shared by foreground and background operations across owners.
+
+Two reads of the same declared resource can coexist, while an overlapping write waits for the conflicting reservation.
+
+Subtree claims cover affected descendants, and a move coordinates its source and destination together.
+
+This protects physical execution order and publication boundaries.
+
+If two people both read version A and later write different replacements serially, the second write can still supersede the first person's interpretation.
+
+Applications that need an additional semantic merge or approval procedure must deliberately supply one through their own work process.
+
 ## Outcomes and Controls
 
 The five execution states remain independent of health, attention, suspension/cancellation requests, acknowledgements, and uncertainty.
@@ -118,4 +233,24 @@ Unacknowledged work loses managed mutation authority and produces factual uncert
 
 Shutdown bounds external waits while accepted local outcomes and commits settle without an arbitrary persistence deadline.
 
+A terminal execution result describes the registered operation's factual outcome.
+
+For a tool whose contract is submitting a remote job, successful submission can return a job ID while the remote business work remains unfinished.
+
+Bindings should define that boundary clearly so task inspection reports precisely what completed.
+
+Cancellation follows an evidence protocol.
+
+Queued work can be stopped before dispatch, while started work needs actual cooperative completion or a supported provider acknowledgement.
+
+If the result has already returned, its local finalizer owns acceptance and source revalidation even while a cancellation observer is waiting.
+
+A retained uncertainty annotation describes the last known fact when stopping cannot be confirmed.
+
 See [Tool System](../Tool_System.md) for parser and retry configuration and [Background Tasks](../Background_Tasks.md) for executor registration, result access, attention, and cancellation APIs.
+
+## Implementation and Behavioral Evidence
+
+The [model dispatcher](../../src/ai_team_team/core/manager/activity/models.py), [execution admission](../../src/ai_team_team/core/manager/executions/dispatch.py), [outcome service](../../src/ai_team_team/core/manager/executions/outcomes.py), and [resource coordinator](../../src/ai_team_team/core/manager/executions/resources.py) own these boundaries.
+
+The [provider-binding tests](../../test/test_att/test_agent_activity/test_invocation_provider_binding.py), [model-request tests](../../test/test_att/test_agent_activity/test_model_requests.py), [detachment tests](../../test/test_att/test_background_tasks/test_detachment.py), and [resource/privacy tests](../../test/test_att/test_background_tasks/test_resources_and_privacy.py) exercise actual ownership, timing, and authority behavior.

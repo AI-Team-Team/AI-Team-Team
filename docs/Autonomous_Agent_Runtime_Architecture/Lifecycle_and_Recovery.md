@@ -2,6 +2,22 @@
 
 ATT distinguishes a person's deliberate activity intent, factual resource availability, and persistent lifecycle.
 
+These dimensions can change independently.
+
+An active Agent may choose sleep while an owned export runs, and a continuing Agent may be unable to call its provider until a retry boundary.
+
+Leaving a team changes a relationship without choosing either of those states.
+
+Explicit lifecycle operations determine whether the identity remains eligible for future activity.
+
+| Dimension | Question answered | Example |
+| --- | --- | --- |
+| Intent | What personal activity has the Agent chosen? | Continue, become idle, or sleep with a finite safeguard. |
+| Availability | What runtime resource currently permits or blocks progress? | Waiting for a provider or tool, or unavailable pending remediation. |
+| Lifecycle | Is the persistent person eligible to act? | Active, retained, archived, or terminally dead. |
+
+Recording these separately preserves the person's choice when a resource fails and preserves its identity when an organizational relationship ends.
+
 ## Intent and Sleep
 
 Continuing, idle, and sleep describe personal model activity rather than membership, retirement, or business completion.
@@ -21,6 +37,42 @@ Neither form prevents otherwise authorized delivery, explicit inspection, protec
 Sleep and timed suppression use monotonic deadlines and sampled remaining durations, with the default thirty-second countdown checkpoint interval plus scheduling/commit error.
 
 Provider unavailability can block a new request but cannot extend the person's saved sleep safeguard.
+
+### Sleep, Suppression, and New Information
+
+Sleep ends the current model-driven admission through a complete checkpoint and arms a finite timer.
+
+Ordinary early conditions narrow which eligible arrivals can wake that sleeper before the safeguard expires.
+
+Notification suppression separately controls whether ordinary arrivals prompt attention, including while the person is continuing other work.
+
+Both operate over already authorized source delivery.
+
+Suppose a person sleeps for two hours with an early condition for an owned execution.
+
+Ordinary unrelated chat can remain recorded without ending that sleep, while the selected execution outcome can wake the person if its notice is eligible.
+
+A wake-scheduled protected permission change can independently require attention, since acting later requires knowledge of the changed authority.
+
+Queue-mode health delivery instead remains available to an active request without itself activating a sleeper.
+
+Removing a suppression preference produces eligible source-and-count summaries.
+
+Counts are recomputed under the remaining preferences and live or historical access rules, allowing one expired preference to summarize information without disclosing a still-suppressed source or replaying every old reminder.
+
+### Remaining Duration Across an Outage
+
+If a sleep checkpoint records two hours remaining and ATT is offline for six hours, successful restoration resumes the saved two-hour remainder from restoration start.
+
+If staging then takes several minutes, those minutes count toward the resumed remainder even though no model activity is dispatched before publication.
+
+An expiry during staging is handled after successful publication, while a failed restoration releases the original runtime's dormant timers with their existing elapsed deadlines.
+
+The sampled remainder has the configured checkpoint interval and scheduling/commit delay as its precision boundary.
+
+It represents the latest accepted timer fact rather than an invented exact reading at the instant of an unexpected crash.
+
+Cooldowns use their separately configured downtime policy because their purpose is limiting repeated operations, while voluntary countdowns preserve the person's admitted waiting plan.
 
 ## Clock Binding and Offline-Time Accounting
 
@@ -62,6 +114,30 @@ The privileged retained-death transition may leave a surviving team below its or
 
 Retained execution ownership is never assigned to another person.
 
+### Retained Death as One Accepted Transition
+
+The Host can inspect the death preview to identify affected memberships and unresolved executions before explicit confirmation.
+
+Admission of death provisionally fences new work while the transition prepares its candidate state.
+
+Readers continue to see the last published identity until the corresponding receipt succeeds.
+
+Already returned outcomes for the dying owner finish local acceptance with current source validation before the death snapshot is captured.
+
+Outstanding external calls instead receive the supported stop protocol and generation fencing, so permanent external waits cannot keep an ordinary identity active indefinitely.
+
+The accepted transition closes memberships, archives private artifacts, ends sleep and suppression, and removes the person from live participation while retaining historical ownership.
+
+If that person was an actual organizational parent, surviving direct child teams become independent.
+
+Teams created by the person can also survive because creator provenance is a historical fact with its own retained identity reference.
+
+The death of one member supplies no decision about other members' work or lifecycle.
+
+Retain/archive retirement provides an explicit reversible lifecycle path with stable-alias reactivation.
+
+Terminal death preserves a different commitment, so the retained identity can support history and evidence while remaining permanently ineligible for activity.
+
 ## Shutdown
 
 Close first stops new authoritative and personal admission and fences late managed mutation.
@@ -71,6 +147,18 @@ External model/executor waits and observational extensions cannot indefinitely d
 Known returned outcomes, accepted authoritative writes, and required finalizers finish without an arbitrary persistence flush timeout.
 
 Temporary audit evidence settles and its live participants and team are torn down before writer ownership is released.
+
+Closing therefore separates external waiting from local authoritative settlement.
+
+An already returned result may still need validation, serialization, and a writer receipt, and accepted changes need their durable flush.
+
+Those local responsibilities finish before writer ownership is released.
+
+An external provider that ignores cancellation instead loses managed mutation authority and leaves factual uncertainty for later inspection.
+
+This ordering prevents an old worker from publishing through a closed manager while another manager owns the same database.
+
+Trusted Host integrations remain responsible for raw external effects outside ATT's managed authority.
 
 ## State Replacement
 
@@ -86,4 +174,22 @@ Unaffected sleep resumes from its saved remainder anchored at restoration start,
 
 No old external execution is automatically replayed, polled, or reconnected, and historical temporary auditors are not recreated.
 
+State replacement changes the current runtime generation as well as reconstructing Python objects.
+
+An admitted timer expiry, lifecycle operation, read delivery, or authoritative finalizer keeps its generation ownership through lock waits and receipt settlement.
+
+Restore rejects conflicting live handoffs before staging publication, rather than permitting their delayed cleanup to act on replacement objects.
+
+After publication, recovery notices identify affected invocations and executions using retained references.
+
+The eligible owner then uses its ordinary tools to decide whether to inspect a result, investigate an external job, or start a distinct new operation.
+
+Rebinding runtime clients and executors supplies current capabilities without making historical handles executable instructions.
+
 See [Recovery and Publication](../Database/Recovery_and_Publication.md) for the complete activation matrix and before/after-publication failure boundaries.
+
+## Implementation and Behavioral Evidence
+
+The [sleep service](../../src/ai_team_team/core/manager/activity/sleep.py), [suppression service](../../src/ai_team_team/core/manager/activity/suppression/), [activity recovery](../../src/ai_team_team/core/manager/activity/recovery.py), and [restore service](../../src/ai_team_team/core/manager/restore/) coordinate timer and generation handoffs.
+
+The [timer-handoff tests](../../test/test_att/test_agent_activity/test_lifecycle_timer_handoffs.py), [suppression/privacy tests](../../test/test_att/test_agent_activity/test_notification_suppression_privacy.py), and [execution lifecycle-outcome tests](../../test/test_att/test_background_tasks/test_lifecycle_outcome_boundaries.py) exercise authority, retained outcomes, and interruption boundaries.

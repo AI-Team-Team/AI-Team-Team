@@ -65,3 +65,37 @@ Model clients, generator handlers, tools, resource resolvers, executor connectio
 They are not serialized or reconstructed from historical tool names and external handles.
 
 After successful restoration, the Host reacquires Agent and team objects from the published manager while their persistent identities and retained state remain the same.
+
+## Following Ownership Through a Relationship Change
+
+Suppose an Agent starts a protected export while acting in team A, then leaves A and joins B.
+
+Its execution, inbox, private library, saved model context, and legitimately acquired memories remain owned by the same immutable Agent ID.
+
+The export's provenance still names A, while new personal invocations can use only their currently selected authorized scope.
+
+A fresh source read or result acceptance under the export must revalidate its original authority.
+
+Joining B supplies no substitute permission for A's resources.
+
+If a result was already lawfully committed, later access follows the configured retained-result policy, independently of new source access.
+
+Its eligible chat history is also relationship-specific.
+
+Closing A membership freezes the authorized view and keeps it available to that person without supplying current A publication or file rights.
+
+All these retained references describe what the same person previously did or obtained, while current relationships determine what it may do next.
+
+## Ordinary Ownership and Temporary Audit Evidence
+
+Ordinary identities provide continuing personal ownership across runtime restarts.
+
+Audit participants instead have a trusted assessment lifetime, with fresh personal contexts that are removed after the assessment's evidence settles.
+
+Their durable participant snapshots, scoped requests, findings, and results supply forensic attribution without requiring them to remain active ordinary people.
+
+This permits a full save during concurrent business activity and assessments to preserve both ordinary personal continuity and complete audit attribution.
+
+Restore validates each record against its own profile and marks an unfinished audit unknown instead of assigning its calls to Root or recreating its temporary people.
+
+The [authority and privacy reference](../Autonomous_Agent_Runtime_Architecture/Authority_and_Privacy.md) explains the runtime access checks and disclosure boundaries that correspond to these retained ownership records.

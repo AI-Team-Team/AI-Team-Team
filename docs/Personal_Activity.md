@@ -42,6 +42,28 @@ This waits for the Agent's actual idle choice; it is not a Host command to force
 
 Cancelling an answer or checkpoint observer does not cancel the person, undo an accepted operation, or acknowledge an unread source.
 
+### Continuing Across Several Matters
+
+Consider an Agent working in a research AT while also belonging to a writing AT.
+
+A writing-team message and a personal invitation can arrive during its research activity without starting another model-driven copy.
+
+The next eligible frame presents their references, and the Agent chooses whether to inspect them, continue its current work, or request another scope.
+
+The admission remains personal even when the information concerns several organizations.
+
+One admission may span several bounded invocations.
+
+At a technical budget boundary the runner saves a valid context and yields fairly to other ready people, then requeues continuing activity.
+
+The Agent can therefore pursue a long investigation without another arrival or a mandatory answer from its teammates.
+
+A returned answer is one observation of that activity.
+
+Deliberate publication, such as `send_team_message`, determines what becomes shared conversation, and explicit idle or sleep determines when the person stops model-driven continuation.
+
+This leaves silent reading, artifact writing, and personal observations available without interpreting silence as failure.
+
 ## Work, Conversation, and Completion
 
 An Agent is the continuing owner of personal state, while an AgentTeam supplies organizational relationships and authority.
@@ -67,6 +89,20 @@ Choosing not to speak can coexist with reading, tools, writing artifacts, or oth
 An ended invocation, empty queue, read receipt, acknowledged notification, or stopped utterance does not certify a business outcome.
 
 Migration and conversation interruption do not themselves complete, delete, or replace work artifacts; ordinary file authority and explicit lifecycle policies still apply.
+
+A novel, an exploratory investigation, and a software repair can use different criteria for worthwhile progress and completion.
+
+Their participants may revise those criteria as they learn, record a review process, or invite somebody to evaluate a result.
+
+ATT preserves their plans and evidence through ordinary artifacts and authorized communication without appointing a universal business evaluator.
+
+For example, a successful export tool establishes that its registered operation returned a result.
+
+The owner can then inspect the result, discover that the underlying question needs more research, and continue.
+
+Conversely, the participants can deliberately record a satisfactory conclusion while a separate optional execution still runs.
+
+Execution outcomes, personal intent, organizational membership, and the participants' work judgments each retain their own meaning.
 
 ## Scope and Tool Availability
 
@@ -95,6 +131,18 @@ The result is `PENDING_BOUNDARY`, and the new scope takes effect only after the 
 The Host cannot replace an already active person's scope by submitting another admission or interaction with a different requested scope.
 
 If a former team scope ends, the next valid personal invocation grants no posting, voting, or file authority from that membership.
+
+An Agent can remember legitimately acquired information from another team while acting in its current scope.
+
+That memory remains personal, while a fresh file read, team publication, or organizational decision must satisfy its own current authority checks.
+
+Showing summaries from several teams helps the person decide where to direct attention and does not combine those teams' privileges.
+
+The boundary also protects parallel Native tools.
+
+If a batch requests both a scope change and a team file operation, the file operation keeps the batch's original team scope.
+
+Only after the complete exchange and accepted checkpoint can the requested next scope govern a subsequent invocation.
 
 ## Explicit Idle, Sleep, and Reminders
 
@@ -137,6 +185,18 @@ Removing or expiring a preference summarizes eligible unread sources and counts 
 Another active preference still filters those summaries.
 
 The Host equivalents accept an explicit `actor`; model tools never accept another Agent's identity.
+
+Sleep is useful when the person chooses to wait for information, while suppression is useful for deferring ordinary reminders during sleep or continued work.
+
+Both preserve otherwise authorized delivery, so the person can deliberately inspect sources even while ordinary activation is suppressed.
+
+The finite sleep safeguard remains usable if a selected sender never writes or an execution never returns.
+
+A notice about a governance choice uses ordinary personal mail and its explicit decision tools.
+
+Merely labelling an email as system mail does not make it a protected permission, membership, health, or interruption notice.
+
+These distinctions let a person defer voluntary social and institutional requests while retaining trusted operational safeguards.
 
 ## Resource Availability Is Separate from Intent
 
