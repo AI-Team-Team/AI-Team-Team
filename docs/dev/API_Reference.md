@@ -362,7 +362,10 @@ Private libraries reject ACLs, public visibility, and managed links at manager b
   * `write_file_atomic(path: str, content: str, overwrite: bool = False)`
 
 Native filesystem symlinks are rejected.
-Cross-library links are manager-owned metadata exposed through `create_library_link`; direct `DocumentLibrary` methods operate on physical files only.
+
+Managed file links are resolved through the manager's team-library APIs.
+
+Direct `DocumentLibrary` reads and writes operate on exact physical paths, while listing includes directories implied by links and local deletion can remove link metadata without touching the target.
 
 ## Policies & Strategy Interfaces
 

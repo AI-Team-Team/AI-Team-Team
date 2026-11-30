@@ -6,7 +6,6 @@ import hashlib
 import inspect
 import json
 import math
-import os
 import copy
 
 from ai_team_team.core.exceptions import ToolArgumentError, ToolBusinessError
@@ -15,6 +14,7 @@ from ai_team_team.core.response import ToolResult, ToolResultStatus
 from ai_team_team.core.tool_runtime import ToolExecutor
 from ai_team_team.database.persistence.receipts import settle_commit
 from ai_team_team.database.persistence.records import thaw
+from ai_team_team.library_paths import normalize_path
 from ..activity.values import capture, identifier, scope_fields
 from ..timing import wait_until
 from .resources import builtin_resources
@@ -52,19 +52,16 @@ class DispatchMixin:
         else:
             claims = (ResourceClaim(namespace="global", resource_id="undeclared-shared-resource",
                 access="read" if tool.execution_contract.effects == ("read_only",) else "write"),)
-        from ai_team_team.doc_library import DocumentLibrary
         for claim in claims:
             if claim.namespace == "library":
-                if DocumentLibrary._normalize_path(claim.path or "/", allow_root=True) != claim.path:
+                if normalize_path(claim.path or "/", allow_root=True) != claim.path:
                     raise ToolArgumentError("Library resource claims require canonical paths.")
                 if claim.access == "read" and not tool._builtin:
                     sources = (*sources, {"kind": "library", "lib_id": claim.resource_id,
                         "path": claim.path, "scope_team_id": getattr(context.scope, "team_id", None)})
             elif not tool._builtin:
                 sources = (*sources, {"kind": "external", "executor": tool.executor})
-        physical = [claim.model_copy(update={"path": os.path.normcase(claim.path).replace("\\", "/")})
-                    if claim.namespace == "library" else claim for claim in claims]
-        return tuple(sorted(set(physical), key=lambda item: (item.namespace, item.resource_id, item.path, item.access, item.subtree))), sources
+        return tuple(sorted(set(claims), key=lambda item: (item.namespace, item.resource_id, item.path, item.access, item.subtree))), sources
 
     async def admit(self, context, tool, args, kwargs, *, call_id, visibility="foreground", description="", labels=(), enqueue=True):
         if context.agent_id in self.manager._agent_registry.lifecycle_pending:

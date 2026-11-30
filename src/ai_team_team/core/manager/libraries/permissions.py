@@ -14,9 +14,11 @@ class LibraryPermissionMixin:
             target = manager.teams.get(target_team_id)
             def authorize():
                 manager._topology.require_available(owner_team)
-                manager._topology.require_available(target)
+                if permission is not None:
+                    manager._topology.require_available(target)
                 actor = manager._active_tool_agent.get()
-                if library.library_kind != "team" or library.owner_team_id != owner_team.team_id:
+                if (manager.libraries.get(lib_id) is not library or library.library_kind != "team"
+                        or library.owner_team_id != owner_team.team_id):
                     raise ToolPermissionError("Only the live owning AgentTeam may change this team-library ACL.")
                 if actor is not None and (manager._active_team.get() is not owner_team or actor not in owner_team.members
                         or manager._activity.require_agent(actor.agent_id) is not actor):
@@ -33,7 +35,8 @@ class LibraryPermissionMixin:
                     raise ValueError("permission must be READ or WRITE.")
                 candidate.setdefault(clean_path, {})[target_team_id] = permission
             operation = identifier("ACL")
-            records, notices, events = membership_notices(manager, (member.agent_id for member in target.members),
+            members = target.members if target is not None and getattr(target, "_lifecycle_state", "active") == "active" else ()
+            records, notices, events = membership_notices(manager, (member.agent_id for member in members),
                 team_ids=(target_team_id,), source_id=operation, reason="library_permission_changed",
                 event_type="permission_changed", classification="permission",
                 metadata={"library_id": lib_id, "path": clean_path, "permission": permission})

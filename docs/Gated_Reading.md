@@ -122,19 +122,41 @@ result = await reader.read_file("report.txt", start_line=1)
 
 Every `AgentTeam` owns a built-in team library under the manager's `.att_doc_libs` storage root, and every registered Agent owns exactly one persistent Private Agent DocLib that follows the same identity across all team memberships.
 
+An accessed path must match the stored spelling of every component, including case, after ATT normalizes its separators.
+
+Path normalization preserves whitespace within a valid filename and rejects components made entirely of whitespace.
+
+Files, directories, and managed links share one namespace, so names that differ only in case cannot coexist in the same directory on any supported platform.
+
+An ordinary file can be renamed to change its spelling when the operation has `WRITE` access to both paths.
+
 - **Private boundary**: Team ACL grants, public discovery, ordinary library metadata tools, and managed links cannot expose a Private Agent DocLib.
   Only the active owning Agent can invoke its private tools.
 - **Invocation-scoped observation**: An explicit `read_private_file` result is available in the current reasoning invocation, then its body is redacted from the reusable model window so another team does not inherit it implicitly.
 - **Explicit publication**: `publish_private_file` copies one ordinary text or code file into the current team's built-in DocLib after active membership and target `WRITE` permission checks.
   It preserves the private source and never publishes content automatically.
-- **Prefix ACL inheritance**: Team libraries grant `READ` or `WRITE` to AgentTeams at normalized path prefixes.
-  The full path is checked first, followed by each parent path and `/`; `WRITE` also permits reading.
-- **Managed file links**: `create_library_link` stores only a registered target library ID and normalized relative file path.
-  Every operation resolves the complete chain, rechecks live source and target ACLs, rejects cycles, and never creates an operating-system symlink.
-- **Deletion and archive rules**: Deleting a managed link removes only link metadata.
-  Private libraries cannot be link sources or targets, and an archived Private Agent DocLib remains read-only and unavailable to AI tools until its owner is reactivated.
+- **Prefix ACL inheritance**. Team libraries grant `READ` or `WRITE` to AgentTeams at exact normalized path prefixes, and a matching grant at any prefix can authorize access.
+- **Archive rules**. An archived Private Agent DocLib remains read-only and unavailable to AI tools until its owner is reactivated.
 - **Native symlink rejection**: DocLib roots and path components cannot be filesystem symbolic links.
   Supported platforms use descriptor-relative no-follow traversal so a symlink cannot escape the managed root.
+
+### Managed Link Availability
+
+`create_library_link` stores the target library ID and exact relative path of an existing ordinary file reached through registered team libraries.
+
+Each access resolves the complete chain and checks current ACLs at every hop.
+
+If the terminal file is deleted or moved, its links remain in the saved state and available listings mark them as `[LINK UNAVAILABLE]` when the caller has the required ACLs.
+
+Reads and writes through an unavailable link fail, and recreating an ordinary file at the same exact path makes the link usable again under the current grants.
+
+A file-version continuation still needs to match the file version returned by the earlier read.
+
+Deleting a link or a directory containing links removes the corresponding local link metadata and leaves files they pointed to in the target libraries.
+
+A file or link operation restores the previous entries if the persistence queue synchronously rejects its delta.
+
+Use `flush_state()` to observe errors that occur after the writer has accepted the delta.
 
 ## 7. Configuration and Persistence
 

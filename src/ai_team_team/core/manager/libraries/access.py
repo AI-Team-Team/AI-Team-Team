@@ -1,11 +1,12 @@
 """Library operations for LibraryAccessMixin."""
 
 import asyncio
-import os
-from contextlib import ExitStack
+import posixpath
+from contextlib import ExitStack, contextmanager
 from typing import Optional, Tuple
 
 from ai_team_team.doc_library import DocumentLibrary
+from ai_team_team.library_paths import PathSpellingError
 
 
 class LibraryAccessMixin:
@@ -16,46 +17,41 @@ class LibraryAccessMixin:
         Checks if a team has the required permission ('READ' or 'WRITE') for a path in a DocLib.
         Owner of the library always has 'WRITE' (which includes 'READ') for all paths.
         """
-        if lib_id not in self.manager.libraries:
+        lib = self.manager.libraries.get(lib_id)
+        team = self.manager.teams.get(team_id)
+        if (lib is None or lib.library_kind != "team" or team is None
+                or getattr(team, "_lifecycle_state", "active") != "active"
+                or getattr(team, "_publication_pending", False)
+                or required_permission not in {"READ", "WRITE"}):
             return False
         try:
             clean_path = self.manager.normalize_library_path(path)
         except PermissionError:
             return False
-        lib = self.manager.libraries[lib_id]
-        if lib.library_kind != "team":
-            return False
         if lib.owner_team_id == team_id:
             return True
 
-        # Check explicit permissions
-        if lib_id not in self.manager.library_permissions:
-            return False
+        permissions = self.manager.library_permissions.get(lib_id, {})
+        while True:
+            grant = permissions.get(clean_path, {}).get(team_id)
+            if grant == "WRITE" or grant == required_permission:
+                return True
+            if clean_path == "/":
+                return False
+            clean_path = posixpath.dirname(clean_path)
 
-        # Find prefix/parent path matches.
-        if clean_path == "/":
-            parts = ["/"]
-        else:
-            parts = []
-            current = clean_path
-            while current and current != "/":
-                parts.append(current)
-                current = os.path.dirname(current)
-            parts.append("/")
-
-        # Check permissions for each segment
-        for p in parts:
-            if p in self.manager.library_permissions[lib_id]:
-                team_perms = self.manager.library_permissions[lib_id][p]
-                if team_id in team_perms:
-                    perm = team_perms[team_id]
-                    if required_permission == "READ":
-                        if perm in {"READ", "WRITE"}:
-                            return True
-                    elif required_permission == "WRITE":
-                        if perm == "WRITE":
-                            return True
-        return False
+    def _require_library_permission(self, team_id: str, lib_id: str, path: str, permission: str) -> DocumentLibrary:
+        actor = self.manager._active_tool_agent.get()
+        if actor is not None:
+            team = self.manager.teams.get(team_id)
+            if team is None or self.manager._active_team.get() is not team or actor not in team.members:
+                raise PermissionError("Library operations require the captured current AgentTeam membership.")
+        library = self.manager.libraries.get(lib_id)
+        if library is None:
+            raise FileNotFoundError(f"Document library '{lib_id}' not found.")
+        if not self.check_library_access(team_id, lib_id, path, permission):
+            raise PermissionError(f"Permission denied for {permission} on '{lib_id}:{path}'.")
+        return library
 
     @staticmethod
     def normalize_library_path(path: str) -> str:
@@ -69,7 +65,25 @@ class LibraryAccessMixin:
     def _normalize_library_file_path(path: str) -> str:
         return DocumentLibrary._normalize_path(path, allow_root=False)
 
-    def _resolve_library_target(
+    @staticmethod
+    @contextmanager
+    def _lock_file_paths(*locations):
+        paths_by_library = {}
+        for library, path in locations:
+            paths_by_library.setdefault(library, []).append((path, False))
+        with ExitStack() as locks:
+            for library in sorted(paths_by_library, key=lambda item: item.lib_id):
+                locks.enter_context(library._hold_paths(paths_by_library[library]))
+            yield
+
+    @staticmethod
+    def _link_target_available(library: DocumentLibrary, path: str) -> bool:
+        try:
+            return library.is_file(path)
+        except (FileNotFoundError, NotADirectoryError, PathSpellingError):
+            return False
+
+    def _resolve_library_chain(
         self,
         team_id: str,
         lib_id: str,
@@ -77,33 +91,25 @@ class LibraryAccessMixin:
         required_permission: str,
         *,
         initial_visited: Optional[set[Tuple[str, str]]] = None,
-    ) -> Tuple[DocumentLibrary, str]:
-        """Resolves a managed file-link chain with live ACL checks."""
+    ) -> tuple[tuple[DocumentLibrary, str], ...]:
+        """Capture and authorize each hop against the same link and ACL view."""
         current_lib_id = lib_id
         current_path = self.manager._normalize_library_file_path(path)
         visited = set(initial_visited or set())
-        while True:
-            node = (current_lib_id, current_path)
-            if node in visited:
-                raise ValueError("Managed DocLib link cycle detected.")
-            visited.add(node)
-            if current_lib_id not in self.manager.libraries:
-                raise FileNotFoundError(f"Document library '{current_lib_id}' not found.")
-            if not self.manager.check_library_access(
-                team_id,
-                current_lib_id,
-                current_path,
-                required_permission,
-            ):
-                raise PermissionError(
-                    f"Permission denied for {required_permission} on "
-                    f"'{current_lib_id}:{current_path}'."
-                )
-            target = self.manager.library_links.get(current_lib_id, {}).get(current_path)
-            if target is None:
-                return self.manager.libraries[current_lib_id], current_path
-            current_lib_id = target["target_lib_id"]
-            current_path = self.manager._normalize_library_file_path(target["target_path"])
+        chain = []
+        with self.manager._resources._lock:
+            while True:
+                node = (current_lib_id, current_path)
+                if node in visited:
+                    raise ValueError("Managed DocLib link cycle detected.")
+                visited.add(node)
+                library = self._require_library_permission(team_id, current_lib_id, current_path, required_permission)
+                chain.append((library, current_path))
+                target = self.manager.library_links.get(current_lib_id, {}).get(current_path)
+                if target is None:
+                    return tuple(chain)
+                current_lib_id = target["target_lib_id"]
+                current_path = self.manager._normalize_library_file_path(target["target_path"])
 
     async def create_library_link(
         self,
@@ -118,56 +124,30 @@ class LibraryAccessMixin:
             raise ValueError("Managed links must target another DocLib.")
         source_path = self.manager._normalize_library_file_path(source_path)
         target_path = self.manager._normalize_library_file_path(target_path)
-        if (
-            source_lib_id not in self.manager.libraries
-            or target_lib_id not in self.manager.libraries
-        ):
-            raise FileNotFoundError("Both source and target DocLibs must be registered.")
-        if (
-            self.manager.libraries[source_lib_id].library_kind != "team"
-            or self.manager.libraries[target_lib_id].library_kind != "team"
-        ):
-            raise PermissionError("Private DocLibs cannot participate in links.")
-        if not self.manager.check_library_access(team_id, source_lib_id, source_path, "WRITE"):
-            raise PermissionError("WRITE permission is required for the link path.")
-        if source_path in self.manager.library_links.get(source_lib_id, {}):
-            raise FileExistsError("A managed link already exists at that path.")
-        if await asyncio.to_thread(self.manager.libraries[source_lib_id].path_exists, source_path):
-            raise FileExistsError("A physical file already exists at that path.")
-
-        target_library, resolved_target = self.manager._resolve_library_target(
-            team_id,
-            target_lib_id,
-            target_path,
-            "READ",
-            initial_visited={(source_lib_id, source_path)},
-        )
-        if not await asyncio.to_thread(target_library.is_file, resolved_target):
-            raise FileNotFoundError("Managed links may target existing files only.")
-        source_library = self.manager.libraries[source_lib_id]
+        for lib_id in (source_lib_id, target_lib_id):
+            library = self.manager.libraries.get(lib_id)
+            if library is not None and library.library_kind != "team":
+                raise PermissionError("Private DocLibs cannot participate in links.")
+        source_library = self._require_library_permission(team_id, source_lib_id, source_path, "WRITE")
+        new_link = {(source_lib_id, source_path)}
+        chain = self._resolve_library_chain(team_id, target_lib_id, target_path, "READ", initial_visited=new_link)
+        target_library, resolved_target = chain[-1]
 
         def publish_link():
-            ordered = sorted(((source_library, source_path), (target_library, resolved_target)),
-                             key=lambda item: (item[0].lib_id, item[1]))
-            with ExitStack() as locks:
-                for library, path in ordered:
-                    locks.enter_context(library._path_locks.hold(((os.path.normcase(path).replace("\\", "/"), False),)))
-                with self.manager._resources.mutation():
-                    self.manager._resources._validate(source_library)
+            with self._lock_file_paths((source_library, source_path), (target_library, resolved_target)):
+                with self.manager._resources.mutation(), self.manager._resources.operation(source_library):
                     self.manager._resources.authorize(source_library, "write_file", (source_path,))
-                    if not self.manager.check_library_access(team_id, source_lib_id, source_path, "WRITE"):
-                        raise PermissionError("The link-path WRITE permission changed before publication.")
-                    current_library, current_path = self.manager._resolve_library_target(
-                        team_id, target_lib_id, target_path, "READ", initial_visited={(source_lib_id, source_path)})
-                    if current_library is not target_library or current_path != resolved_target:
+                    self._require_library_permission(team_id, source_lib_id, source_path, "WRITE")
+                    if self._resolve_library_chain(
+                        team_id, target_lib_id, target_path, "READ", initial_visited=new_link
+                    ) != chain:
                         raise ValueError("The managed-link target changed before publication.")
-                    if source_path in self.manager.library_links.get(source_lib_id, {}) or source_library.path_exists(source_path):
+                    if source_library.path_exists(source_path):
                         raise FileExistsError("The link path became occupied before publication.")
-                    if not target_library.is_file(resolved_target):
-                        raise FileNotFoundError("The link target disappeared before publication.")
-                    with self.manager._snapshot_lock:
-                        self.manager.library_links.setdefault(source_lib_id, {})[source_path] = {
-                            "target_lib_id": target_lib_id, "target_path": target_path}
-                        self.manager._auto_save(links={source_lib_id})
+                    if not self._link_target_available(target_library, resolved_target):
+                        raise FileNotFoundError("Managed links may target existing ordinary files only.")
+                    self.record_library_changes(source_lib_id, {}, {
+                        source_path: {"target_lib_id": target_lib_id, "target_path": target_path},
+                    })
 
         await asyncio.to_thread(publish_link)

@@ -59,12 +59,12 @@ class BindingBoundaryTests(BackgroundTestCase):
         entered, release = threading.Event(), threading.Event()
         write = DocumentLibrary.write_file
 
-        def delayed(library, path, content):
+        def delayed(library, path, content, **kwargs):
             if library is old and content == "MUST_NOT_BE_WRITTEN":
                 entered.set()
                 if not release.wait(10):
                     raise TimeoutError("Physical write was not released.")
-            return write(library, path, content)
+            return write(library, path, content, **kwargs)
 
         with patch.object(DocumentLibrary, "write_file", delayed):
             handle = await self.manager.start_background_task("write_library_file",

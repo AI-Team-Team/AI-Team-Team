@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, Iterable, Set
 
-from ai_team_team.doc_library import DocumentLibrary
+from ai_team_team.library_paths import file_namespace, normalize_path
 
 from ...exceptions import StateRestoreError
 from ...formation import (
@@ -743,17 +743,22 @@ def _validate_request_configuration(
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has unavailable role model data."
             )
+    initial_paths = []
     for path, content in (request.initial_docs or {}).items():
         if not isinstance(path, str) or not isinstance(content, str):
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has invalid initial documents."
             )
         try:
-            DocumentLibrary._normalize_path(path, allow_root=False)
+            initial_paths.append(normalize_path(path, allow_root=False))
         except (PermissionError, ValueError) as exc:
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has an unsafe initial document path."
             ) from exc
+    try:
+        file_namespace(initial_paths)
+    except ValueError as exc:
+        raise StateRestoreError(f"Formation {request.request_id!r} has conflicting initial document paths.") from exc
 
 
 def _validate_agent_inboxes(

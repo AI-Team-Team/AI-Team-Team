@@ -76,6 +76,17 @@ class ResourceGate:
         library._resource_gate = self
         library._resource_generation = self.generation
 
+    def library_link_paths(self, lib_id):
+        with self._lock:
+            return tuple(self.manager.library_links.get(lib_id, ()))
+
+    def library_file_paths(self, lib_id):
+        with self.manager._snapshot_lock:
+            return tuple(self.manager._library_files.get(lib_id, ()))
+
+    def record_library_changes(self, lib_id, changes, link_changes):
+        self.manager._library_service.record_library_changes(lib_id, changes, link_changes)
+
     def _validate(self, library, *, accepted=False):
         if not accepted:
             self.check_authority()

@@ -2,6 +2,8 @@
 
 from typing import Any, Dict, Set
 
+from ai_team_team.library_paths import file_namespace
+
 from ...exceptions import StateRestoreError
 
 
@@ -44,7 +46,12 @@ def _validate_permissions(
         if library_kind_by_id[lib_id] != "team" and path_map:
             raise StateRestoreError(f"Private DocLib {lib_id!r} cannot have team ACL entries.")
         for path, team_map in path_map.items():
-            manager.normalize_library_path(path)
+            try:
+                canonical = manager.normalize_library_path(path)
+            except PermissionError as exc:
+                raise StateRestoreError(f"DocLib {lib_id!r} contains an invalid ACL path.") from exc
+            if canonical != path:
+                raise StateRestoreError(f"DocLib {lib_id!r} contains a non-canonical ACL path {path!r}.")
             for team_id, permission in team_map.items():
                 if team_id not in team_id_set:
                     raise StateRestoreError(f"Permissions reference missing team {team_id!r}.")
@@ -67,6 +74,10 @@ def _validate_links(
             raise StateRestoreError(
                 f"Private DocLib {source_lib_id!r} cannot contain managed links."
             )
+        try:
+            file_namespace((*files_by_library[source_lib_id], *path_map))
+        except ValueError as exc:
+            raise StateRestoreError(f"Invalid DocLib {source_lib_id!r} link namespace: {exc}") from exc
         for source_path, target in path_map.items():
             target_lib_id = target["target_lib_id"]
             if target_lib_id not in library_id_set:
@@ -77,21 +88,11 @@ def _validate_links(
                 )
             if source_lib_id == target_lib_id:
                 raise StateRestoreError("Managed links must target another DocLib.")
-            if source_path in files_by_library[source_lib_id]:
-                raise StateRestoreError(
-                    f"Link path {source_lib_id}:{source_path} collides with a file."
-                )
-            _validate_link_chain(
-                normalized_links,
-                files_by_library,
-                source_lib_id,
-                source_path,
-            )
+            _validate_link_chain(normalized_links, source_lib_id, source_path)
 
 
 def _validate_link_chain(
     normalized_links: Dict[str, Dict[str, Dict[str, str]]],
-    files_by_library: Dict[str, Dict[str, str]],
     source_lib_id: str,
     source_path: str,
 ) -> None:
@@ -103,7 +104,6 @@ def _validate_link_chain(
         visited.add(node)
         link = normalized_links.get(node[0], {}).get(node[1])
         if link is None:
-            if node[1] not in files_by_library.get(node[0], {}):
-                raise StateRestoreError(f"Managed link resolves to missing file {node!r}.")
+            # Availability follows live file existence and is not a graph invariant.
             return
         node = (link["target_lib_id"], link["target_path"])

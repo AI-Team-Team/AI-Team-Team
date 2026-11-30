@@ -110,8 +110,6 @@ class RestoreTransactionMixin:
 
             from ai_team_team.tool import get_default_tools
 
-            for library in staged.libraries.values():
-                library._on_change = manager._on_library_change
             for team in staged.teams.values():
                 team.manager = manager
                 team.invalidate_depth_cache(recursive=False)

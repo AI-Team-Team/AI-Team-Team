@@ -78,9 +78,13 @@ The private source remains personally owned, while the accepted copy becomes ava
 
 Team and external-library operations check the selected team's current ACL at each applicable protected access and publication boundary.
 
-Managed file links retain registered library IDs and normalized relative paths, with each link and target checked during resolution.
+ACLs and persisted file identities use the exact normalized spelling, and each library rejects case-only sibling collisions across files, directories, and links.
 
-Revoking a target grant can therefore invalidate an existing link without deleting its source file.
+Managed file links retain registered library IDs and exact relative paths, with every hop and the terminal file checked during use.
+
+Deleting or moving the target file leaves the link available for restore as an unavailable reference, and recreating an ordinary file at its exact path makes the link usable again under the live ACL.
+
+Revoking a grant can prevent access through an existing link, and a write through a link requires an existing target file.
 
 Filesystem symlinks remain outside this managed-link mechanism and are rejected by DocLib path traversal.
 

@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai_team_team.doc_library import DocumentLibrary
+from ai_team_team.library_paths import file_namespace, normalize_path
 
 from ...agent import Agent
 from ...exceptions import TeamCreationLimitError
@@ -185,15 +185,17 @@ class TeamCreationValidationMixin:
         if initial_docs is not None:
             if not isinstance(initial_docs, dict):
                 raise TypeError("initial_docs must be a dictionary.")
+            paths = []
             for path, content in initial_docs.items():
                 if not isinstance(path, str) or not path.strip():
                     raise ValueError("Initial document paths must be non-empty strings.")
                 try:
-                    DocumentLibrary._normalize_path(path, allow_root=False)
+                    paths.append(normalize_path(path, allow_root=False))
                 except PermissionError as exc:
                     raise ValueError(f"Invalid initial document path {path!r}.") from exc
                 if not isinstance(content, str):
                     raise TypeError(f"Initial document content for {path!r} must be a string.")
+            file_namespace(paths)
 
     def _validate_team_creation_commit(self, stage: Dict[str, Any]) -> None:
         """Revalidates all live references immediately before publication."""

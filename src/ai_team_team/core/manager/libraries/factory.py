@@ -110,32 +110,52 @@ class LibraryFactoryMixin:
             description=description,
             is_public_visible=is_public_visible,
             root_dir=manager.config.workspace_root,
-            on_change=manager._on_library_change,
             storage_dir=storage_dir,
         )
 
-    def _on_library_change(self, lib_id: str, path: str, content: Optional[str]) -> None:
+    def record_library_changes(self, lib_id, changes, link_changes=None) -> None:
+        """Admit one file and link delta, restoring its old entries if rejected."""
+        if not changes and not link_changes:
+            return
         manager = self.manager
         with manager._snapshot_lock:
-            files = manager._library_files.setdefault(lib_id, {})
-            if content is None:
-                files.pop(path, None)
-            else:
-                files[path] = content
-            manager._auto_save(
-                libraries={lib_id},
-                file_changes={lib_id: {path: content}},
-            )
+            files = manager._library_files[lib_id]
+            previous_files = {path: files[path] for path in changes if path in files}
+            previous_links = manager.library_links.get(lib_id)
+            try:
+                for path, content in changes.items():
+                    if content is None:
+                        files.pop(path, None)
+                    else:
+                        files[path] = content
+                if link_changes:
+                    links = dict(previous_links or {})
+                    for path, target in link_changes.items():
+                        if target is None:
+                            links.pop(path, None)
+                        else:
+                            links[path] = target
+                    manager.library_links[lib_id] = links
+                manager._auto_save(
+                    libraries={lib_id} if changes else None,
+                    file_changes={lib_id: changes} if changes else None,
+                    links={lib_id} if link_changes else None,
+                )
+            except BaseException:
+                for path in changes:
+                    files.pop(path, None)
+                files.update(previous_files)
+                if link_changes:
+                    if previous_links is None:
+                        manager.library_links.pop(lib_id, None)
+                    else:
+                        manager.library_links[lib_id] = previous_links
+                raise
         library = manager.libraries.get(lib_id)
-        if library is not None and library.library_kind == "agent_private":
-            manager._emit_callback(
-                "on_system_event",
-                "private_library_file_changed",
-                {
-                    "agent_id": library.owner_agent_id,
-                    "library_id": lib_id,
-                    "path": path,
-                    "operation": "delete" if content is None else "write",
-                    "result": "success",
-                },
-            )
+        if library is None or library.library_kind != "agent_private":
+            return
+        for path, content in changes.items():
+            manager._emit_callback("on_system_event", "private_library_file_changed", {
+                "agent_id": library.owner_agent_id, "library_id": lib_id, "path": path,
+                "operation": "delete" if content is None else "write", "result": "success",
+            })

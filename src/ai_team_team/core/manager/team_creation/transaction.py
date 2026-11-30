@@ -224,6 +224,7 @@ class TeamCreationTransactionMixin:
         published: List[Tuple[str, Optional[str]]] = []
         publication = None
         stage: Optional[Dict[str, Any]] = None
+        registration_event_ids: set[str] = set()
         try:
             stage = manager._create_agent_team(
                 creator=creator,
@@ -244,7 +245,7 @@ class TeamCreationTransactionMixin:
                 staging_root=staging_root,
                 team_kind=team_kind,
             )
-            with manager._resources.topology_mutation():
+            with manager._resources.topology_mutation(), manager._snapshot_lock:
                 manager._validate_team_creation_commit(stage)
                 publication = TeamCreationPublication(manager, stage)
                 try:
@@ -267,14 +268,30 @@ class TeamCreationTransactionMixin:
                     if isinstance(parent, AgentTeam):
                         manager._team_parent_map[team.team_id] = parent.team_id
                         parent.add_child_team(team)
-                    if team_kind == "ordinary" and not team._publication_pending:
-                        # Fresh-team provisioning has no existing stream to
-                        # contend with. Publish its initial boundaries in the
-                        # same synchronous registry critical section.
-                        manager._records.capture_memberships({team.team_id})
-                except Exception:
+                    if team_kind == "ordinary":
+                        if not team._publication_pending:
+                            manager._records.capture_memberships({team.team_id})
+                        if record_registration_events:
+                            for agent in stage["new_agents"]:
+                                event = manager._memory.record_event(
+                                    "agent_registered", agent=agent, payload={"lifecycle_state": "active"},
+                                    persist=False, inherit_context=False,
+                                )
+                                registration_event_ids.add(event.event_id)
+                        manager._auto_save(
+                            configs=True,
+                            agents={agent.agent_id for agent in stage["new_agents"]},
+                            teams={team.team_id} | ({team.parent_team.team_id} if team.parent_team else set()),
+                            libraries=set(stage["libraries"]),
+                            file_changes={lib_id: files for lib_id, files in stage["library_files"].items() if files},
+                            memory_events=registration_event_ids,
+                            agent_inboxes={member.agent_id for member in team.members} if task else set(),
+                        )
+                except BaseException:
                     # Keep rollback in the same publication critical section;
                     # directory readers must never see uncommitted Agents.
+                    for event_id in registration_event_ids:
+                        manager._memory.discard_unpersisted_event(event_id)
                     if published:
                         manager._rollback_published_libraries(published)
                         published = []
@@ -300,26 +317,6 @@ class TeamCreationTransactionMixin:
             # Audit-scoped identities never enter state snapshots. The audit
             # completion event records their IDs and work before teardown.
             return team
-        registration_event_ids = set()
-        if record_registration_events:
-            registration_event_ids = {
-                manager._memory.record_event(
-                    "agent_registered",
-                    agent=agent,
-                    payload={"lifecycle_state": "active"},
-                    persist=False,
-                    inherit_context=False,
-                ).event_id
-                for agent in stage["new_agents"]
-            }
-        manager._auto_save(
-            configs=True,
-            agents={agent.agent_id for agent in stage["new_agents"]},
-            teams={team.team_id} | ({team.parent_team.team_id} if team.parent_team else set()),
-            libraries=set(stage["libraries"]),
-            memory_events=registration_event_ids,
-            agent_inboxes={member.agent_id for member in team.members} if task else set(),
-        )
         if task and not team._publication_pending:
             manager._formations.schedule_initial_arrivals(team)
         return team

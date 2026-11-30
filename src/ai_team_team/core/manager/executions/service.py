@@ -210,11 +210,10 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
             raise PermissionError("Resource bindings changed after admission; no new target is authorized.")
         if library is None:
             return
-        from ai_team_team.doc_library import DocumentLibrary
-        import os
+        from ai_team_team.library_paths import normalize_path
         write = method in {"write_file", "write_file_atomic", "delete_file", "move_file", "replace_all_files"}
         for path in paths:
-            clean = os.path.normcase(DocumentLibrary._normalize_path(path, allow_root=True)).replace("\\", "/")
+            clean = normalize_path(path, allow_root=True)
             if not any((claim.namespace == "global" or claim.namespace == "library"
                         and claim.resource_id == library.lib_id
                         and (claim.path == clean or claim.subtree and (not claim.path or clean.startswith(claim.path + "/"))))

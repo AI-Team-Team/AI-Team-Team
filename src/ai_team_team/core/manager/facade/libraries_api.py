@@ -14,9 +14,6 @@ class LibraryAPI:
     def _build_document_library(self, *args: Any, **kwargs: Any) -> Any:
         return self._library_service._build_document_library(*args, **kwargs)
 
-    def _on_library_change(self, lib_id: str, path: str, content: Optional[str]) -> None:
-        return self._library_service._on_library_change(lib_id, path, content)
-
     @staticmethod
     def _agent_history(agent: Agent) -> List[Dict[str, Any]]:
         agent.sync_message_history()
@@ -40,9 +37,6 @@ class LibraryAPI:
     @staticmethod
     def _normalize_library_file_path(path: str) -> str:
         return LibraryService._normalize_library_file_path(path)
-
-    def _resolve_library_target(self, *args: Any, **kwargs: Any) -> Any:
-        return self._library_service._resolve_library_target(*args, **kwargs)
 
     async def create_library_link(
         self,

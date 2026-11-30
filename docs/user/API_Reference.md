@@ -922,6 +922,10 @@ These tools are visible only when `episodic_memory.enabled=True` and are always 
 
 ### Document Library (DocLib) File Actions
 
+Use the exact normalized spelling of DocLib paths, including case.
+
+See [Managed Link Availability](../Gated_Reading.md#managed-link-availability) for how file deletion and recreation affect links.
+
 * **`create_doc_library(name: str, description: str, is_public: bool = False) -> str`**
   Creates a new document library owned by the caller's team.
 * **`update_library_metadata(lib_id: str, description: Optional[str] = None, is_public: Optional[bool] = None) -> str`**
@@ -934,14 +938,15 @@ These tools are visible only when `episodic_memory.enabled=True` and are always 
   Revokes permissions for a target team under a path.
 * **`create_library_link(source_lib_id: str, source_path: str, target_lib_id: str, target_path: str) -> str`**
   Creates a file-only managed link between registered DocLibs.
-  Creation requires source `WRITE` and target `READ`; each later operation rechecks the target ACL.
+
+  Creation requires source `WRITE` and `READ` throughout the target chain.
 * **`write_library_file(lib_id: str, path: str, content: str) -> str`**
-  Writes content to a file in a library (requires WRITE permission).
+  Writes content under `WRITE` permission, also requiring an existing target and live `WRITE` permission at every hop when following a managed link.
 * **`read_library_file(lib_id: str, path: str, start_line: int = 1, end_line: Optional[int] = None, start_character: int = 1, character_count: Optional[int] = None, expected_file_version: Optional[str] = None) -> FileReadResult`**
   Reads a token-bounded normalized range after live AgentTeam membership, source ACL, managed-link, and target ACL checks.
   Partial results provide continuation coordinates and a file version.
 * **`delete_library_file(lib_id: str, path: str) -> str`**
-  Deletes a file or directory in a library (requires WRITE permission).
+  Deletes a local file, directory, or link entry under `WRITE` permission.
 * **`list_library_files(lib_id: str, path: str = "/") -> str`**
   Lists contents under a library path (requires READ permission).
 * **`move_library_file(lib_id: str, source_path: str, target_path: str, overwrite: bool = False) -> str`**

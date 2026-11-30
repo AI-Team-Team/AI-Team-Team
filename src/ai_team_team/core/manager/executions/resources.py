@@ -3,8 +3,9 @@
 import asyncio
 from contextlib import asynccontextmanager
 
+from ai_team_team.core.exceptions import ToolBusinessError
 from ai_team_team.core.execution import ResourceClaim
-from ai_team_team.doc_library import DocumentLibrary
+from ai_team_team.library_paths import collision_key, normalize_path
 
 
 def conflict(left, right):
@@ -14,9 +15,12 @@ def conflict(left, right):
         return False
     if left.access == right.access == "read":
         return False
-    return (left.path == right.path
-            or left.subtree and (not left.path or right.path.startswith(left.path + "/"))
-            or right.subtree and (not right.path or left.path.startswith(right.path + "/")))
+    left_path, right_path = left.path, right.path
+    if left.namespace == "library":
+        left_path, right_path = collision_key(left_path), collision_key(right_path)
+    return (left_path == right_path
+            or left.subtree and (not left_path or right_path.startswith(left_path + "/"))
+            or right.subtree and (not right_path or left_path.startswith(right_path + "/")))
 
 
 class ResourceCoordinator:
@@ -69,24 +73,26 @@ def builtin_resources(manager, owner, scope, name, arguments):
     team_id = getattr(scope, "team_id", None)
 
     def add(library, path, access, subtree=False):
-        path = DocumentLibrary._normalize_path(path, allow_root=True)
+        path = normalize_path(path, allow_root=True)
         claims.append(ResourceClaim(namespace="library", resource_id=library.lib_id,
                                     path=path, access=access, subtree=subtree))
         if access == "read":
             sources.append({"kind": "library", "lib_id": library.lib_id, "path": path,
                             "scope_team_id": team_id})
 
-    def read_chain(lib_id, path):
-        # Resolution validates cycles and ACLs before traversing these records.
-        library, resolved = manager._resolve_library_target(team_id, lib_id, path, "READ")
-        while True:
-            clean = DocumentLibrary._normalize_path(path, allow_root=True)
-            sources.append({"kind": "library", "lib_id": lib_id, "path": clean, "scope_team_id": team_id})
-            target = manager.library_links.get(lib_id, {}).get(clean)
-            if target is None:
-                break
-            lib_id, path = target["target_lib_id"], target["target_path"]
-        add(library, resolved, "read")
+    def add_chain(lib_id, path, access):
+        try:
+            chain = manager._library_service._resolve_library_chain(team_id, lib_id, path, access)
+        except (FileNotFoundError, ValueError) as exc:
+            raise ToolBusinessError(str(exc)) from exc
+        for library, resolved in chain:
+            add(library, resolved, access.lower())
+
+    def registered_library(lib_id):
+        library = manager.libraries.get(lib_id)
+        if library is None:
+            raise ToolBusinessError(f"Document library '{lib_id}' not found.")
+        return library
 
     if name in {"read_private_file", "write_private_file", "delete_private_file", "move_private_file", "list_private_files"}:
         library = manager.libraries[owner.private_doc_library_id]
@@ -106,27 +112,24 @@ def builtin_resources(manager, owner, scope, name, arguments):
         add(team.doc_library, arguments["target_path"], "write")
     elif name in {"read_library_file", "write_library_file"}:
         access = "READ" if name == "read_library_file" else "WRITE"
-        library, path = manager._resolve_library_target(team_id, arguments["lib_id"], arguments["path"], access)
-        add(library, path, access.lower())
-        if access == "READ":
-            read_chain(arguments["lib_id"], arguments["path"])
+        add_chain(arguments["lib_id"], arguments["path"], access)
     elif name == "create_library_link":
-        add(manager.libraries[arguments["source_lib_id"]], arguments["source_path"], "write")
-        read_chain(arguments["target_lib_id"], arguments["target_path"])
+        add(registered_library(arguments["source_lib_id"]), arguments["source_path"], "write")
+        add_chain(arguments["target_lib_id"], arguments["target_path"], "READ")
     elif name in {"move_library_file", "delete_library_file", "list_library_files"}:
-        library = manager.libraries[arguments["lib_id"]]
+        library = registered_library(arguments["lib_id"])
         if name == "move_library_file":
             add(library, arguments["source_path"], "write")
             add(library, arguments["target_path"], "write")
         else:
             add(library, arguments.get("path", "/"), "read" if name.startswith("list") else "write", True)
             if name == "list_library_files":
-                directory = DocumentLibrary._normalize_path(arguments.get("path", "/"), allow_root=True)
-                for source_path in sorted(manager.library_links.get(library.lib_id, {})):
+                directory = normalize_path(arguments.get("path", "/"), allow_root=True)
+                for source_path in sorted(manager._resources.library_link_paths(library.lib_id)):
                     if source_path.rpartition("/")[0] != directory:
                         continue
                     try:
-                        read_chain(library.lib_id, source_path)
-                    except (PermissionError, FileNotFoundError, ValueError):
+                        add_chain(library.lib_id, source_path, "READ")
+                    except (PermissionError, ToolBusinessError):
                         continue
     return tuple(claims), tuple(sources)
