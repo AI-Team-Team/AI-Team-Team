@@ -11,7 +11,6 @@ from ....formation import (
     InvitationAttitude,
     LateJoinPolicy,
     TeamFormationInvitation,
-    TeamFormationInvitationDecision,
     TeamFormationRequest,
     TeamFormationStatus,
 )
@@ -47,19 +46,11 @@ class FormationLateJoinMixin:
                 reason="The public invitation attitude is unchanged.",
             )
         old_invitation = invitation.model_copy(deep=True)
-        decision = TeamFormationInvitationDecision(
-            decision_id=f"TFD-{uuid.uuid4().hex}",
-            request_id=request.request_id,
-            proposal_revision=request.proposal_revision,
-            agent_id=actor.agent_id,
-            attitude=attitude,
-            created_at=time.time(),
-        )
-        self.decisions[decision.decision_id] = decision
+        decision = self._record_invitation_decision(request, actor, attitude)
         initiator = self.manager._agents_by_id[request.initiator_agent_id]
         invitation.attitude = attitude
         invitation.responded_at = (
-            time.time() if attitude is not InvitationAttitude.NO_RESPONSE else None
+            decision.created_at if attitude is not InvitationAttitude.NO_RESPONSE else None
         )
         invitation.late_join_pending = False
         invitation.late_join_requested_at = None
@@ -113,7 +104,7 @@ class FormationLateJoinMixin:
             )
         if request.late_join_policy is LateJoinPolicy.REQUIRE_INITIATOR_CONFIRMATION:
             invitation.late_join_pending = True
-            invitation.late_join_requested_at = time.time()
+            invitation.late_join_requested_at = decision.created_at
             try:
                 self._notify_agent(
                     initiator.agent_id,

@@ -96,6 +96,33 @@ class RestoreSaveExclusionTests(ActivityTestCase):
                 release.set()
                 await asyncio.wait_for(loading, 10)
 
+    async def test_save_delayed_past_restore_rejects_the_old_generation(self):
+        old_path = await self.durable_checkpoint()
+        path = str(Path(old_path).with_name("other-checkpoint.sqlite"))
+        await self.manager.save_state(path)
+        self.manager.config.activity.model_requests_per_invocation = 5
+        await self.manager.save_state()
+        entered, release = asyncio.Event(), asyncio.Event()
+        flush = self.manager.flush_state
+
+        async def paused_flush():
+            await flush()
+            entered.set()
+            await release.wait()
+
+        with patch.object(self.manager, "flush_state", paused_flush):
+            saving = asyncio.create_task(self.manager.save_state())
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                await self.manager.load_state(path)
+            finally:
+                release.set()
+                with self.assertRaisesRegex(RuntimeError, "replaced runtime generation"):
+                    await saving
+        stored = await self.manager._persistence.read(old_path, reconcile=False)
+        self.assertEqual(json.loads(stored["configs"]["att_config"])["activity"]["model_requests_per_invocation"], 5)
+        self.assertEqual(self.manager.config.activity.model_requests_per_invocation, 3)
+
     async def test_save_rechecks_shutdown_after_waiting_for_the_runtime_gate(self):
         await self.durable_checkpoint()
         waiting, close_waiting = asyncio.Event(), asyncio.Event()

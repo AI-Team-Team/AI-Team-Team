@@ -5,36 +5,49 @@ from .values import Session, capture
 
 
 class ActivityRecoveryMixin:
+    def capture_restore_state(self):
+        """Retain the live references needed to reject a registry switch."""
+        return {
+            name: getattr(self, name)
+            for name in (
+                "sessions", "admissions", "checkpoints", "waiters", "timers",
+                "suppression_timers", "countdown_sampler", "cooldown_deadlines",
+                "suppression_deadlines", "_restored_actions", "recovery_required",
+                "_clock_frozen",
+            )
+        }
+
     def install_restored_state(self, staged, generation):
-        """The synchronous publication tail contains no IO or external dispatch."""
-        from ai_team_team.core.exceptions import StateRestoreError
-        for session in self.sessions.values():
-            for _mail_id, future in tuple(session.interaction_waiters):
-                if not future.done():
-                    future.set_exception(StateRestoreError("Restore replaced the observed activity generation."))
-        for waiters in self.waiters.values():
-            for future, _intent in waiters:
-                if not future.done():
-                    future.set_exception(StateRestoreError("Restore replaced the observed activity generation."))
-        for task in self.timers.values():
-            task.cancel()
-        for task in self.suppression_timers.values():
-            task.cancel()
-        self.suppression_timers.clear()
-        if self.countdown_sampler is not None:
-            self.countdown_sampler.cancel()
-        self.countdown_sampler = None
-        self.timers.clear()
+        """Install disposable indexes without settling anything in the old runtime."""
         self.sessions = staged.sessions
         for session in self.sessions.values():
             session.generation = generation
-        self.admissions.clear()
-        self.checkpoints.clear()
-        self.waiters.clear()
+        self.admissions = {}
+        self.checkpoints = {}
+        self.waiters = {}
+        self.timers = {}
+        self.suppression_timers = {}
+        self.countdown_sampler = None
         self.cooldown_deadlines = staged.cooldown_deadlines
         self.suppression_deadlines = staged.suppression_deadlines
         self._restored_actions = staged._restored_actions
         self.recovery_required = False
+
+    def settle_replaced_state(self, previous):
+        """Release old observers and timers after the new runtime is authoritative."""
+        from ai_team_team.core.exceptions import StateRestoreError
+        for session in previous["sessions"].values():
+            for _mail_id, future in tuple(session.interaction_waiters):
+                if not future.done():
+                    future.set_exception(StateRestoreError("Restore replaced the observed activity generation."))
+        for waiters in previous["waiters"].values():
+            for future, _intent in waiters:
+                if not future.done():
+                    future.set_exception(StateRestoreError("Restore replaced the observed activity generation."))
+        for task in (*previous["timers"].values(), *previous["suppression_timers"].values()):
+            task.cancel()
+        if previous["countdown_sampler"] is not None:
+            previous["countdown_sampler"].cancel()
 
     async def after_restore(self, *, restoration_start):
         from ai_team_team.core.exceptions import StateRestoreError

@@ -1,14 +1,11 @@
 """Invitation response handling before AgentTeam creation."""
 
-import time
-import uuid
 from typing import Optional
 
 from ....agent import Agent
 from ....formation import (
     FormationOperationResult,
     InvitationAttitude,
-    TeamFormationInvitationDecision,
     TeamFormationStatus,
     UnanimousAcceptanceAction,
 )
@@ -69,18 +66,10 @@ class FormationInvitationResponseMixin:
 
             old_request = request.model_copy(deep=True)
             old_invitation = invitation.model_copy(deep=True)
-            decision = TeamFormationInvitationDecision(
-                decision_id=f"TFD-{uuid.uuid4().hex}",
-                request_id=request_id,
-                proposal_revision=request.proposal_revision,
-                agent_id=actor.agent_id,
-                attitude=normalized,
-                created_at=time.time(),
-            )
-            self.decisions[decision.decision_id] = decision
+            decision = self._record_invitation_decision(request, actor, normalized)
             attitude_changed = normalized is not old_invitation.attitude
             initiator = self.manager._agents_by_id[request.initiator_agent_id]
-            now = time.time()
+            now = decision.created_at
             invitation.attitude = normalized
             invitation.responded_at = now if normalized is not InvitationAttitude.NO_RESPONSE else None
             invitation.proposal_revision = request.proposal_revision

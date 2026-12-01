@@ -1,6 +1,7 @@
 """Bounded personal invocations; neither backend decides business completion."""
 
 import asyncio
+import contextvars
 
 from ai_team_team.core.exceptions import ModelProtocolError, ToolArgumentError
 from ai_team_team.core.response import ToolResult, ToolResultStatus
@@ -81,7 +82,10 @@ class RunnerMixin(ForegroundToolMixin):
             self.response_observed(session)
             return
         from ai_team_team.database.persistence.receipts import settle_commit
-        await settle_commit(asyncio.create_task(self.manager.supervisor.release_claims(session.agent_id)))
+        await settle_commit(asyncio.create_task(
+            self.manager.supervisor.release_claims(session.agent_id),
+            context=contextvars.Context(), name="att-release-incident-claims",
+        ))
         admission = self.manager._records.index.get(
             ("activity_admissions", (session.admission_id,))
         )

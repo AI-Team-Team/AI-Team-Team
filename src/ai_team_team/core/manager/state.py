@@ -3,12 +3,15 @@
 import asyncio
 import contextvars
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from ai_team_team.database.persistence import PersistenceCoordinator
+from ai_team_team.database.persistence.exports import ExportDrain
 from ai_team_team.database.persistence.receipts import settle_commit
+from ai_team_team.database.persistence.records import DomainRecord, thaw
 
-from ..exceptions import ATTException, StatePersistenceError
+from ..exceptions import ATTException, StatePersistenceError, StateRestoreError
 
 if TYPE_CHECKING:
     from ..manager import ATTManager
@@ -23,6 +26,7 @@ class StateCoordinator:
         self.batch: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
             f"att_persistence_batch_{id(manager)}", default=None
         )
+        self._open_batches: dict[int, Dict[str, Any]] = {}
 
     @staticmethod
     def _new_dirty_state(full: bool = False, *, provisional: bool = False) -> Dict[str, Any]:
@@ -102,19 +106,58 @@ class StateCoordinator:
     @asynccontextmanager
     async def suppress_auto_save(self):
         """Batches auto-save deltas across nested and concurrent child tasks."""
-        parent_batch = self.manager._persistence_batch.get()
-        is_root = parent_batch is None
-        token = None
-        if is_root:
-            parent_batch = self.manager._new_dirty_state()
-            token = self.manager._persistence_batch.set(parent_batch)
+        manager = self.manager
+        with manager._snapshot_lock:
+            if manager._closing or manager._restore_in_progress:
+                raise RuntimeError("ATTManager is closing or restoring and rejects new save batches.")
+            batch = self._active_batch()
+            token = None
+            if batch is None:
+                batch = manager._new_dirty_state()
+                batch["_autosave_generation"] = manager._resources.generation
+                self._open_batches[id(batch)] = batch
+                token = self.batch.set(batch)
         try:
             yield
         finally:
-            if is_root:
-                self.manager._persistence_batch.reset(token)
-                if self.manager.db_path and self.manager._dirty_state_has_changes(parent_batch):
-                    self.manager._submit_dirty_state(parent_batch)
+            if token is not None:
+                self.batch.reset(token)
+                with manager._snapshot_lock:
+                    if self._open_batches.pop(id(batch), None) is batch:
+                        self._submit_batch(batch)
+
+    def _active_batch(self):
+        batch = self.batch.get()
+        if batch is not None and "_autosave_generation" in batch:
+            if (self._open_batches.get(id(batch)) is not batch
+                    or batch["_autosave_generation"] != self.manager._resources.generation
+                    or self.manager._restore_in_progress):
+                return None
+        return batch
+
+    def assert_restore_ready(self):
+        if any(self._dirty_state_has_changes(batch) for batch in self._open_batches.values()):
+            raise StateRestoreError("Cannot restore with unsubmitted changes in an open auto-save batch.")
+
+    def drain_auto_save_batches(self):
+        """Settle accepted changes without waiting for their callers to exit."""
+        with self.manager._snapshot_lock:
+            dirty = self._new_dirty_state()
+            for batch in self._open_batches.values():
+                self._merge_dirty_state(dirty, batch)
+            self._open_batches.clear()
+            self._submit_batch(dirty)
+
+    def _submit_batch(self, dirty):
+        if not self.manager.db_path or not self._dirty_state_has_changes(dirty):
+            return
+        # A batch marks paths dirty at mutation time. A later write to the
+        # same path can already be queued by the time this batch is submitted.
+        for lib_id, changes in dirty["file_changes"].items():
+            files = self.manager._library_files.get(lib_id, {})
+            for path in changes:
+                changes[path] = files.get(path)
+        self.manager._submit_dirty_state(dirty)
 
     @staticmethod
     def _dirty_state_has_changes(dirty: Dict[str, Any]) -> bool:
@@ -222,17 +265,16 @@ class StateCoordinator:
 
         if not self.manager._dirty_state_has_changes(dirty):
             return
-        batch = self.manager._persistence_batch.get()
-        if self.manager.db_path:
-            with self.manager._snapshot_lock:
+        with self.manager._snapshot_lock:
+            batch = self._active_batch()
+            if self.manager.db_path:
                 self.manager._state_version += 1
-        elif batch is None or not batch.get("_provisional", False):
-            self._capture_volatile_relationships(dirty["teams"], full=dirty["full"])
-        if batch is not None:
-            self.manager._merge_dirty_state(batch, dirty)
-            return
-        if self.manager.db_path:
-            self.manager._submit_dirty_state(dirty)
+            elif batch is None or not batch.get("_provisional", False):
+                self._capture_volatile_relationships(dirty["teams"], full=dirty["full"])
+            if batch is not None:
+                self.manager._merge_dirty_state(batch, dirty)
+            elif self.manager.db_path:
+                self.manager._submit_dirty_state(dirty)
 
     def _capture_volatile_relationships(self, team_ids: set[str], *, full: bool = False) -> None:
         """Keep relationship history without making it depend on disk writes.
@@ -296,32 +338,78 @@ class StateCoordinator:
     async def save_state(self, path: Optional[str] = None, full: bool = True) -> None:
         """Persists state asynchronously and waits for the write to commit."""
         self._check_save_admission()
-        target_path = path or self.manager.db_path
+        manager = self.manager
+        generation = manager._resources.generation
+        primary_path = manager.db_path
+        target_path = path or primary_path
         if not target_path:
             return
-        await self.manager._activity.sample_countdowns()
-        await self.manager._migration.sample_cooldowns()
-        await self.manager.flush_state()
-        dirty = self.manager._new_dirty_state(full=full)
+        target_path = str(Path(target_path).resolve())
+        exporting = primary_path is None or target_path != str(Path(primary_path).resolve())
+        if not exporting:
+            with manager._activity.countdown_handoff():
+                await manager._activity.sample_countdowns()
+                await manager._migration.sample_cooldowns()
+            await manager.flush_state()
+        dirty = manager._new_dirty_state(full=full)
         if not full:
             dirty["configs"] = True
-        async with self.manager._runtime_gate:
-            # Preparatory awaits can outlive the admission checks above. A
-            # restore retains ownership until its local recovery also ends,
-            # including intervals in which it does not hold the runtime gate.
-            self._check_save_admission()
-            with self.manager._snapshot_lock:
-                self.manager._state_version += 1
-                snapshot = self.manager._capture_state_snapshot(dirty)
-                future = self.manager._persistence.submit(target_path, snapshot)
+        while True:
+            async with manager._runtime_gate:
+                # Preparatory awaits can outlive the original admission.
+                self._check_save_admission(generation)
+                with manager._snapshot_lock:
+                    manager._state_version += 1
+                    snapshot = manager._capture_state_snapshot(dirty)
+                    if exporting:
+                        self._sample_export_countdowns(snapshot)
+                        future = self.persistence.submit_export(target_path, snapshot)
+                    else:
+                        future = self.persistence.submit(target_path, snapshot)
+            if not isinstance(future, ExportDrain):
+                break
+            # No export was accepted. Let the owner release the lease, then
+            # repeat admission and capture the current consistent projection.
+            del snapshot
+            await asyncio.shield(asyncio.wrap_future(future.idle))
         await settle_commit(asyncio.wrap_future(future))
 
-    def _check_save_admission(self) -> None:
+    def _sample_export_countdowns(self, snapshot):
+        """Capture current remainders for the copy without sampling the primary writer."""
+        activity = self.manager._activity
+        now = activity.clock.monotonic()
+        wall_time = activity.clock.wall_time()
+        sleep_deadlines = {
+            session.sleep_id: session.sleep_deadline for session in activity.sessions.values()
+            if session.intent == "sleep" and session.sleep_id is not None and session.sleep_deadline is not None
+        }
+        rows = []
+        for row in snapshot.get("records", ()):
+            values = row.values
+            remaining = None
+            if row.table_name == "sleep_plans" and values["sleep_id"] in sleep_deadlines:
+                remaining = max(0.0, sleep_deadlines[values["sleep_id"]] - now)
+            elif row.table_name == "tool_cooldowns" and values["accounting_mode"] == "remaining":
+                remaining = activity.cooldown_remaining(row)
+            elif row.table_name == "notification_suppression" and values["status"] == "active" and not values["permanent"]:
+                remaining = activity.suppression_remaining(row)
+            elif row.table_name == "team_position_cooldowns" and values["accounting_mode"] == "remaining":
+                remaining = self.manager._migration.remaining_cooldown(values["team_id"])
+            if remaining is not None:
+                row = DomainRecord.capture(row.table_name, {
+                    **thaw(values), "remaining_seconds": remaining, "sampled_at": wall_time,
+                })
+            rows.append(row)
+        snapshot["records"] = tuple(rows)
+
+    def _check_save_admission(self, generation: int | None = None) -> None:
         self.manager._resources.check_authority()
         if self.manager._closing:
             raise RuntimeError("ATTManager is closing and cannot accept saves.")
         if self.manager._restore_in_progress:
             raise RuntimeError("ATTManager is restoring state and cannot accept saves.")
+        if generation is not None and generation != self.manager._resources.generation:
+            raise RuntimeError("The save belongs to a replaced runtime generation.")
 
     async def flush_state(self) -> None:
         """Waits until every queued state delta has committed."""

@@ -12,7 +12,7 @@ from ai_team_team.database.persistence.publication import PublicationJournal
 from ai_team_team.database.persistence.lease import WriterLease
 
 
-def reconcile_publication(store):
+def reconcile_publication(store, *, allow_foreign_journal=False):
     with store.session_factory() as session:
         from .records import validate_database
         validate_database(session)
@@ -24,15 +24,25 @@ def reconcile_publication(store):
             raise StateRestoreError("A publication cannot use a symbolic managed root.")
         if not (root / ".att-publication.json").exists():
             return
-        with WriterLease(str(root / ".att-publication")):
-            _reconcile_journal(store, session, root)
+        if allow_foreign_journal:
+            journal = PublicationJournal.open(root)
+            if journal is None or _foreign_journal(store, journal):
+                return
+        with WriterLease(str(root / ".att-publication")) as lease:
+            _reconcile_journal(store, session, root, lease, allow_foreign_journal=allow_foreign_journal)
 
 
-def _reconcile_journal(store, session, root):
-    journal = PublicationJournal.open(root)
+def _foreign_journal(store, journal):
+    return journal.database_path is not None and Path(journal.database_path).resolve() != Path(store.db_path)
+
+
+def _reconcile_journal(store, session, root, lease, *, allow_foreign_journal=False):
+    journal = PublicationJournal.open(root, lease=lease)
     if journal is None:
         return
-    if journal.database_path is not None and Path(journal.database_path).resolve() != Path(store.db_path):
+    if _foreign_journal(store, journal):
+        if allow_foreign_journal:
+            return
         raise StateRestoreError("The managed root has a publication belonging to another state database.")
     table = ACTIVITY_TABLES["publication_manifests"]
     predicate = table.c.publication_id == journal.publication_id
@@ -49,7 +59,11 @@ def _reconcile_journal(store, session, root):
         from .publication_rollback import discard_provisional_records
         discard_provisional_records(session, journal.publication_id)
         if row is not None and row["status"] != "rolled_back":
-            session.execute(table.update().where(predicate).values(status="rolled_back", state_version=row["state_version"] + 1, resolved_at=time.time()))
+            previous_time = row["resolved_at"] if row["resolved_at"] is not None else row["prepared_at"]
+            session.execute(table.update().where(predicate).values(
+                status="rolled_back", state_version=row["state_version"] + 1,
+                resolved_at=max(time.time(), row["prepared_at"], previous_time),
+            ))
         from .records import validate_database
         validate_database(session)
         journal.mark_rollback()

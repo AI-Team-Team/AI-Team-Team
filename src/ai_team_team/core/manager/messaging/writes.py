@@ -1,5 +1,6 @@
 """Deliberate publications and author changes with atomic recipient evidence."""
 
+import math
 from contextlib import asynccontextmanager
 
 from ai_team_team.core.exceptions import ToolBusinessError
@@ -64,15 +65,16 @@ class WriteMixin:
         if reply_to is not None:
             self.view(actor, reply_to)
         event, cursor = self.event(stream, "send", actor)
+        published_at = event.values["created_at"]
         message_id = identity("MSG")
         session = self.manager._activity.current.get()
         message = capture(self.manager, "chat_messages", message_id=message_id,
             stream_id=stream.values["stream_id"], author_agent_id=actor.agent_id,
             publication_event_id=event.values["event_id"], invocation_id=session.invocation_id if session else None,
-            operation_key=key, reply_message_id=reply_to, created_at=self.clock.wall_time())
+            operation_key=key, reply_message_id=reply_to, created_at=published_at)
         revision = capture(self.manager, "chat_revisions", revision_id=identity("REV"), message_id=message_id,
             event_id=event.values["event_id"], revision_number=1, markdown=markdown, title=title,
-            committed_at=self.clock.wall_time())
+            committed_at=published_at)
         views = []
         for owner in recipients:
             interval_id = None
@@ -114,6 +116,24 @@ class WriteMixin:
             self.team(stream.values["team_id"], actor)
         return message, stream
 
+    def withdrawal_time(self, revision, wall_now, window):
+        anchor = self.revision_times.get(revision.values["message_id"])
+        if anchor is not None and anchor[0] == revision:
+            elapsed = self.clock.monotonic() - anchor[1]
+        else:
+            event = self.manager._records.index[("chat_events", (revision.values["event_id"],))]
+            elapsed = wall_now - event.values["created_at"]
+        if elapsed < 0:
+            raise ToolBusinessError("The withdrawal window cannot be verified against the saved publication time.")
+        if elapsed > window:
+            raise ToolBusinessError("The configured withdrawal window has elapsed.")
+        committed_at = revision.values["committed_at"] + elapsed
+        # Persist the measured duration on the revision's causal timeline.
+        # Rounding a duration to a wall timestamp can cross the exact bound.
+        if committed_at - revision.values["committed_at"] > window:
+            committed_at = math.nextafter(committed_at, -math.inf)
+        return committed_at
+
     async def change_message(self, message_id, *, markdown=None, withdraw=False, actor=None, operation_key=None):
         actor = self.actor(actor)
         command = "withdraw" if withdraw else "edit"
@@ -132,6 +152,7 @@ class WriteMixin:
                 raise ToolBusinessError("A withdrawn message cannot be edited or withdrawn again.")
             old_revision = self.manager._records.index[("chat_revisions", (projection.values["revision_id"],))]
             event, cursor = self.event(stream, command, actor)
+            published_at = event.values["created_at"]
             records = [event, cursor]
             if not stream.values["team_id"] and not withdraw:
                 relation = self.manager._records.index[("direct_relationships", (stream.values["relationship_id"],))]
@@ -145,12 +166,10 @@ class WriteMixin:
             notices = ()
             if withdraw:
                 window = self.manager.config.conversations.withdrawal_window_seconds
-                elapsed = self.clock.wall_time() - old_revision.values["committed_at"]
-                if not 0 <= elapsed <= window:
-                    raise ToolBusinessError("The configured withdrawal window has elapsed.")
+                committed_at = self.withdrawal_time(old_revision, published_at, window)
                 withdrawal = capture(self.manager, "chat_withdrawals", withdrawal_id=identity("WITHDRAWAL"),
                     message_id=message_id, revision_id=old_revision.values["revision_id"], actor_agent_id=actor.agent_id,
-                    event_id=event.values["event_id"], window_seconds=window, committed_at=self.clock.wall_time())
+                    event_id=event.values["event_id"], window_seconds=window, committed_at=committed_at)
                 records.extend((withdrawal, capture(self.manager, "chat_message_projections", message_id=message_id,
                     withdrawal_id=withdrawal.values["withdrawal_id"])))
                 records.extend(capture(self.manager, "chat_personal_views", view_id=view.values["view_id"],
@@ -160,7 +179,7 @@ class WriteMixin:
                 version = old_revision.values["revision_number"] + 1
                 revision = capture(self.manager, "chat_revisions", revision_id=identity("REV"), message_id=message_id,
                     event_id=event.values["event_id"], revision_number=version, markdown=markdown, title=title,
-                    committed_at=self.clock.wall_time())
+                    committed_at=max(published_at, old_revision.values["committed_at"]))
                 records.extend((revision, capture(self.manager, "chat_message_projections", message_id=message_id,
                     revision_id=revision.values["revision_id"])))
                 next_views = [capture(self.manager, "chat_personal_views", view_id=view.values["view_id"],

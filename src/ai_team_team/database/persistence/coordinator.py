@@ -3,12 +3,16 @@
 import asyncio
 import threading
 import uuid
+from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
-from ai_team_team.core.exceptions import StatePersistenceError, StateRestoreError
+from ai_team_team.core.exceptions import DatabaseOwnershipError, StatePersistenceError, StateRestoreError
 
+from .exports import CheckpointExporter, ExportDrain
 from .lease import WriterLease
 from .store import DatabaseStore
 from .records import merge_records
@@ -22,7 +26,10 @@ class PersistenceCoordinator:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="att-state-writer")
         self._stores: Dict[str, DatabaseStore] = {}
         self._leases: Dict[str, WriterLease] = {}
+        self._store_calls: Counter[str] = Counter()
+        self._releasing_paths: set[str] = set()
         self._active_task: Optional[Future[Any]] = None
+        self._active_path: Optional[str] = None
         self._active_completion: Optional[Future[Any]] = None
         self._pending_path: Optional[str] = None
         self._pending_snapshot: Optional[Dict[str, Any]] = None
@@ -32,6 +39,7 @@ class PersistenceCoordinator:
         self._closed = False
         self._prepared_paths = set()
         self._acceptance_clocks = {}
+        self._exports = CheckpointExporter(self._merge_snapshots)
         if db_path:
             try:
                 self.claim(db_path)
@@ -39,13 +47,17 @@ class PersistenceCoordinator:
                 self._executor.shutdown(wait=False)
                 raise
 
-    def claim(self, db_path: str) -> None:
-        """Acquires this manager's exclusive writer lease immediately."""
+    def claim(self, db_path: str) -> bool:
+        """Acquire an exclusive lease and report whether this call acquired it."""
         resolved = str(Path(db_path).resolve())
         with self._lock:
             if self._closed:
                 raise RuntimeError("Persistence coordinator is closed.")
+            if resolved in self._releasing_paths:
+                raise DatabaseOwnershipError("This checkpoint's writer lease is being released.")
             if resolved not in self._leases:
+                if self._exports.idle_future(resolved) is not None:
+                    raise DatabaseOwnershipError("This checkpoint has an active export writer.")
                 lease = WriterLease(resolved)
                 try:
                     DatabaseStore._preflight_schema(resolved)
@@ -53,14 +65,63 @@ class PersistenceCoordinator:
                     lease.close()
                     raise
                 self._leases[resolved] = lease
+                return True
+            return False
+
+    def _using_store(self, path):
+        return path in (self._active_path, self._pending_path) or path in self._store_calls
+
+    async def release_restore_source(self, db_path: str) -> None:
+        """Release a lease acquired solely for a rejected restore."""
+        path = str(Path(db_path).resolve())
+        with self._lock:
+            if self._using_store(path):
+                raise StatePersistenceError("Cannot release a checkpoint while its store is in use.")
+            lease = self._leases[path]
+            store = self._stores.get(path)
+            self._releasing_paths.add(path)
+
+        def dispose():
+            try:
+                try:
+                    if store is not None:
+                        store.close()
+                finally:
+                    lease.close()
+            finally:
+                with self._lock:
+                    self._leases.pop(path)
+                    self._stores.pop(path, None)
+                    self._prepared_paths.discard(path)
+                    self._releasing_paths.remove(path)
+
+        await settle_commit(asyncio.wrap_future(self._executor.submit(dispose)))
+
+    async def _store_call(self, db_path, function, *args, wait_pending=True):
+        if wait_pending:
+            await self.flush()
+        path = str(Path(db_path).resolve())
+        with self._lock:
+            self.claim(path)
+            future = self._executor.submit(self._call_on_writer, path, function, args)
+            self._store_calls[path] += 1
+        # Connection preparation and reads can outlive cancellation of an
+        # observer. Keep their lease pinned until the worker has left the store.
+        return await settle_commit(asyncio.wrap_future(future))
+
+    def _call_on_writer(self, path, function, args):
+        try:
+            return function(path, *args)
+        finally:
+            with self._lock:
+                self._store_calls[path] -= 1
+                if not self._store_calls[path]:
+                    del self._store_calls[path]
 
     async def prepare_runtime(self, db_path):
         """Reconcile crash-left publication before any external mutation is admitted."""
-        self.claim(db_path)
-        await self.flush()
-        # Reconciliation can rename directories and commit rollback evidence.
-        # Cancellation must not outlive its caller's admission protection.
-        await settle_commit(asyncio.get_running_loop().run_in_executor(self._executor, self._prepare, db_path))
+        await self.wait_for_export(db_path)
+        await self._store_call(db_path, self._prepare)
 
     def _prepare(self, db_path):
         resolved = str(Path(db_path).resolve())
@@ -69,13 +130,42 @@ class PersistenceCoordinator:
             reconcile_publication(self._store(resolved))
             self._prepared_paths.add(resolved)
 
-    def submit(self, db_path: str, snapshot: Dict[str, Any], *, acceptance_clock=None) -> Future[Any]:
+    @staticmethod
+    def _with_receipt(snapshot):
         snapshot = dict(snapshot)
         if "_operations" not in snapshot and "_capture_error" not in snapshot:
             snapshot["_operations"] = (CommitReceipt(
                 uuid.uuid4().hex, max(1, snapshot.get("state_version", 1)), "durable",
                 tuple(record.receipt_key for record in snapshot.get("records", ())),
             ),)
+        return snapshot
+
+    def submit_export(self, db_path: str, snapshot: Dict[str, Any]) -> Future[Any] | ExportDrain:
+        """Queue an export without occupying the authoritative writer's slots."""
+        path = str(Path(db_path).resolve())
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Persistence coordinator is closed.")
+            if self._using_store(path) or path in self._releasing_paths:
+                raise DatabaseOwnershipError("The export target is still in use by the state writer.")
+            lease = self._leases.get(path)
+            store = self._stores.get(path)
+            exported = self._with_receipt({**snapshot, "_checkpoint_export": True})
+            completion = self._exports.submit(path, exported, lease=lease, store=store)
+            if isinstance(completion, ExportDrain):
+                return completion
+            self._leases.pop(path, None)
+            self._stores.pop(path, None)
+            self._prepared_paths.discard(path)
+            return completion
+
+    async def wait_for_export(self, db_path: str) -> None:
+        idle = self._exports.idle_future(str(Path(db_path).resolve()))
+        if idle is not None:
+            await asyncio.shield(asyncio.wrap_future(idle))
+
+    def submit(self, db_path: str, snapshot: Dict[str, Any], *, acceptance_clock=None) -> Future[Any]:
+        snapshot = self._with_receipt(snapshot)
         with self._lock:
             if self._closed:
                 raise RuntimeError("Persistence coordinator is closed.")
@@ -112,34 +202,20 @@ class PersistenceCoordinator:
                 raise
 
     async def read(self, db_path: str, *, reconcile: bool = True) -> Dict[str, Any]:
-        self.claim(db_path)
-        await self.flush()
-        loop = asyncio.get_running_loop()
-        future = loop.run_in_executor(self._executor, self._read, db_path, reconcile)
-        if reconcile:
-            # Keep restore's resource gate held until this mutating worker has
-            # finished, even after repeated cancellation of the observer.
-            return await settle_commit(future)
-        return await future
+        await self.wait_for_export(db_path)
+        return await self._store_call(db_path, self._read, reconcile)
 
     async def receipt(self, db_path: str, operation_id: str, *, wait_pending: bool = True):
         """Look up an accepted operation after its caller lost the response."""
-        self.claim(db_path)
-        if wait_pending:
-            await self.flush()
-        def read():
+        def read(path):
             from .store.records import read_receipt
-            with self._store(db_path).session_factory() as session:
+            with self._store(path).session_factory() as session:
                 return read_receipt(session, operation_id)
-        return await asyncio.get_running_loop().run_in_executor(self._executor, read)
+        return await self._store_call(db_path, read, wait_pending=wait_pending)
 
     async def validate_restore_journal(self, db_path: str, events) -> None:
         """Read after accepted writes without poisoning the writer on rejection."""
-        self.claim(db_path)
-        await self.flush()
-        await asyncio.get_running_loop().run_in_executor(
-            self._executor, self._validate_restore_journal, db_path, tuple(events)
-        )
+        await self._store_call(db_path, self._validate_restore_journal, tuple(events))
 
     def _validate_restore_journal(self, db_path: str, events) -> None:
         resolved = str(Path(db_path).resolve())
@@ -150,26 +226,13 @@ class PersistenceCoordinator:
     async def capture_recovery_images(self, db_path, delta):
         """Read exact pre-publication values on the existing single writer."""
         from .store.recovery_images import capture_images
-        self.claim(db_path)
-        await self.flush()
-        return await settle_commit(asyncio.get_running_loop().run_in_executor(
-            self._executor, lambda: capture_images(self._store(db_path), delta)))
+        return await self._store_call(db_path, lambda path: capture_images(self._store(path), delta))
 
     async def search_memory_card_ids(
         self, db_path: str, agent_id: str, query: str, limit: int
     ) -> list[str]:
         """Flushes accepted deltas and executes an owner-scoped FTS query."""
-        self.claim(db_path)
-        await self.flush()
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._executor,
-            self._search_memory_card_ids,
-            db_path,
-            agent_id,
-            query,
-            limit,
-        )
+        return await self._store_call(db_path, self._search_memory_card_ids, agent_id, query, limit)
 
     async def flush(self) -> None:
         while True:
@@ -208,12 +271,16 @@ class PersistenceCoordinator:
             # Already accepted reads/preparation may still create or use a
             # store. Finish those workers before disposing every engine.
             self._executor.shutdown(wait=True)
-            for store in self._stores.values():
-                store.close()
-            for lease in self._leases.values():
-                lease.close()
+            with ExitStack() as resources:
+                for lease in self._leases.values():
+                    resources.callback(lease.close)
+                for store in self._stores.values():
+                    resources.callback(store.close)
 
-        await loop.run_in_executor(None, close_all)
+        try:
+            await self._exports.close()
+        finally:
+            await loop.run_in_executor(None, close_all)
         if flush_error is not None:
             raise flush_error
 
@@ -264,11 +331,16 @@ class PersistenceCoordinator:
         snapshot: Dict[str, Any],
         completion: Future[Any],
     ) -> None:
+        task = self._executor.submit(self._write, db_path, snapshot)
+        self._active_path = db_path
         self._active_completion = completion
-        self._active_task = self._executor.submit(self._write, db_path, snapshot)
-        self._active_task.add_done_callback(self._finish_active)
+        self._active_task = task
+        # A restore observes each publication write and handles compensation.
+        # Its failure belongs to that restore, while background writes need a
+        # sticky error for the next save, flush, or close to observe.
+        task.add_done_callback(partial(self._finish_active, report_on_flush=not snapshot.get("_publication_operation")))
 
-    def _finish_active(self, task: Future[Any]) -> None:
+    def _finish_active(self, task: Future[Any], *, report_on_flush: bool) -> None:
         exception = task.exception()
         with self._lock:
             completion = self._active_completion
@@ -276,12 +348,13 @@ class PersistenceCoordinator:
                 if completion is not None and not completion.done():
                     completion.set_result(task.result())
             else:
-                if self._error is None:
+                if report_on_flush and self._error is None:
                     self._error = exception
                 if completion is not None and not completion.done():
                     completion.set_exception(exception)
 
             self._active_task = None
+            self._active_path = None
             self._active_completion = None
             if self._pending_snapshot is not None:
                 path = cast(str, self._pending_path)

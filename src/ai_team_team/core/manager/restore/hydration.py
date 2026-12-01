@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import time
 from typing import Any, Dict
 
 from ...adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
@@ -140,20 +139,6 @@ class RestoreHydrationMixin:
             team._cached_depth = None
             team.manager = manager
             team.message_inbox = row["inbox"]
-            for message in team.message_inbox:
-                if message.get("type") == "audit_unknown_escalation":
-                    message.setdefault(
-                        "fingerprint",
-                        manager._unknown_alert_fingerprint(message),
-                    )
-                    message.setdefault("occurrence_count", 1)
-                    message.setdefault("first_seen", time.time())
-                    message.setdefault("last_seen", message["first_seen"])
-                    if message.get("state") == "processing":
-                        message["state"] = "pending"
-                    else:
-                        message.setdefault("state", "pending")
-                    message.pop("processing_count", None)
             team.proposals = {
                 proposal["proposal_id"]: {
                     key: value for key, value in proposal.items() if key != "proposal_id"

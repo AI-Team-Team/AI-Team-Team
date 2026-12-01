@@ -10,8 +10,12 @@ from ai_team_team.database.models import ACTIVITY_TABLES, commit_receipts
 from ai_team_team.database.persistence.records import DomainRecord, thaw, validate_update, record_digest
 from ai_team_team.database.persistence.receipts import CommitReceipt
 
+COUNTDOWN_PROJECTIONS = frozenset({
+    "sleep_plans", "notification_suppression", "tool_cooldowns", "team_position_cooldowns",
+})
 
-def write_records(session, records, *, read_compensations=()):
+
+def write_records(session, records, *, read_compensations=(), export_checkpoint=False):
     """Insert prerequisites under deferred restrictive FKs; validate before commit."""
     for proof in read_compensations:
         prepared = DomainRecord.capture("chat_personal_views", proof["prepared"])
@@ -30,6 +34,13 @@ def write_records(session, records, *, read_compensations=()):
             if dict(existing) != values:
                 raise StatePersistenceError("An append-only durable fact cannot be rewritten.")
             continue
+        if (export_checkpoint and record.table_name in COUNTDOWN_PROJECTIONS
+                and values["state_version"] <= existing["state_version"]
+                and any(existing[key] != value for key, value in values.items() if key != "state_version")):
+            # A detached copy can sample a live countdown several times
+            # between authoritative updates to its source record.
+            values["state_version"] = existing["state_version"] + 1
+            record = DomainRecord.capture(record.table_name, values)
         if existing["state_version"] > values["state_version"]:
             continue
         if existing["state_version"] == values["state_version"]:

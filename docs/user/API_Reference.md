@@ -497,9 +497,11 @@ Loading a SQLite checkpoint adopts durable mode after successful publication.
   Returns a detached copy of a durable migration request for trusted-host inspection.
 * **`await save_state(path: Optional[str] = None, full: bool = True)`**
   Queues and waits for a versioned snapshot commit, rejecting new or already-waiting saves while state restoration or shutdown owns the runtime.
+  An export to another database has independent error reporting and releases its writer lease when that destination's queue drains.
 * **`await load_state(path: str)`**
   Transactionally restores a fully validated staged registry after runtime clients or a generator handler have been rebound.
   Missing or corrupt references raise `StateRestoreError` without changing the live manager or its DocLib files.
+  An open auto-save batch with accepted but unsubmitted changes also raises `StateRestoreError`.
 * **`await flush_state()`**
   Waits for all queued incremental writes.
 * **`async with manager.suppress_auto_save()`**
@@ -516,6 +518,7 @@ Loading a SQLite checkpoint adopts durable mode after successful publication.
   Returns the ordered host-only System Memory Journal view for one historical Agent identity.
 * **`await close()`**
   Rejects new work, cancels outstanding external LLM waits and local admission work, flushes all accepted persistence changes without a timeout, and releases the exclusive database writer lease.
+  It settles accepted changes from open ordinary auto-save batches and waits for accepted exports to release their leases.
   `ATTManager` also supports `async with`.
 * **`await flush_callbacks()`**
   Waits for observational callbacks accepted so far, including worker-thread events awaiting transfer to the dispatcher.

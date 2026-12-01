@@ -8,7 +8,7 @@ from typing import Literal
 
 from ..adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
 from ..communication import ApprovalPrincipal
-from ..exceptions import RuntimeAdmissionClosedError
+from ..exceptions import RuntimeAdmissionClosedError, StateRestoreError
 from .activity.values import capture, identifier
 from .timing import wait_until
 
@@ -38,6 +38,14 @@ class FailoverService:
         self.lock = asyncio.Lock()
         self.tasks = {}
         self._pending_bindings = {}
+        self._active_requests = 0
+
+    def assert_restore_ready(self):
+        """Preparation and application own a generation; sleeping timers do not."""
+        if self._active_requests or self.lock.locked() or any(
+            not task.done() for key, task in self.tasks.items() if not key.startswith("deadline:")
+        ):
+            raise StateRestoreError("Cannot restore while a model resource operation is active.")
 
     def _binding_is_current(self, agent, binding):
         alias, client = self.manager._runtime.provider_binding(agent.llm_client)
@@ -77,7 +85,7 @@ class FailoverService:
 
     def track(self, key, coroutine):
         current = self.tasks.get(key)
-        if self.manager._closing or current is not None and not current.done():
+        if self.manager._closing or self.manager._restore_in_progress or current is not None and not current.done():
             coroutine.close()
             return
         task = asyncio.create_task(coroutine, context=contextvars.Context(), name=f"att-resource-{key}")
@@ -99,6 +107,7 @@ class FailoverService:
 
     async def request(self, agent, team, error, *, failed_binding=None):
         manager = self.manager
+        manager._activity.check_open()
         current = manager._active_tool_agent.get()
         if current is not None and current is not agent:
             raise PermissionError("A tool cannot change another person's model binding.")
@@ -110,12 +119,15 @@ class FailoverService:
         binding = failed_binding if failed_binding is not None else manager._runtime.provider_binding(agent.llm_client)
         reported_alias = getattr(error, "model_alias", None)
         required = max(1, getattr(error, "required_tokens", 1))
+        self._active_requests += 1
         try:
             if reported_alias is not None and reported_alias != binding[0]:
                 raise _ResourceBindingChanged
             return await self._request_for_binding(agent, team, binding, required)
         except _ResourceBindingChanged:
             return ResourceDecisionResult(status="UNAVAILABLE", reason="The exhausted model binding has changed.")
+        finally:
+            self._active_requests -= 1
 
     async def _request_for_binding(self, agent, team, binding, required):
         manager = self.manager
@@ -204,7 +216,8 @@ class FailoverService:
     def arm_deadline(self, row):
         clock = self.manager._activity.clock
         deadline = clock.monotonic() + max(0.0, row.values["deadline"] - clock.wall_time())
-        self.track(f"deadline:{row.values['attempt_id']}", self.expire_at(row.values["attempt_id"], deadline))
+        generation = self.manager._resources.generation
+        self.track(f"deadline:{row.values['attempt_id']}", self.expire_at(row.values["attempt_id"], deadline, generation))
 
     async def prepare(self, attempt_id):
         row = self.manager._records.index[("resource_decisions", (attempt_id,))]
@@ -222,9 +235,13 @@ class FailoverService:
             list(row.values["candidates"]), expires_at=row.values["deadline"])
         await self.resolve(attempt_id)
 
-    async def expire_at(self, attempt_id, deadline):
-        await wait_until(self.manager._activity.clock, deadline)
-        await self.finish(attempt_id, "expired")
+    async def expire_at(self, attempt_id, deadline, generation):
+        activity = self.manager._activity
+        await wait_until(activity.clock, deadline)
+        await activity.restore_finished.wait()
+        with activity.countdown_handoff():
+            if not self.manager._closing and activity.generation == generation:
+                await self.finish(attempt_id, "expired")
 
     async def finish(self, attempt_id, status):
         async with self.lock:

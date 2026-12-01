@@ -42,8 +42,12 @@ class WriterLease:
         self._file.write(f"pid={os.getpid()}\n")
         self._file.flush()
 
+    @property
+    def closed(self) -> bool:
+        return self._file.closed
+
     def close(self) -> None:
-        if self._file.closed:
+        if self.closed:
             return
         try:
             if self._lock_kind == "fcntl":

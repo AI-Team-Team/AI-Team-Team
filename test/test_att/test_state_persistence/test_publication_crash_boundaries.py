@@ -9,8 +9,11 @@ import sys
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from ai_team_team import ATTConfig, ATTManager, Agent
+from ai_team_team.database.persistence.store import reconciliation
 from test.test_att.test_agent_activity._support import idle
 from test.test_att.test_runtime_contracts._fixtures import ModelStep
 from test.test_att.test_state_integrity._support import make_manager
@@ -44,7 +47,14 @@ class PublicationCrashBoundaryTests(unittest.IsolatedAsyncioTestCase):
             ATTConfig(workspace_root=manager.config.workspace_root), persistence_mode="volatile")
         self.addAsyncCleanup(successor.close)
         successor.register_llm_client("fixture", client)
-        await successor._persistence.prepare_runtime(path)
+        with closing(sqlite3.connect(path)) as database:
+            prepared_at, = database.execute("SELECT prepared_at FROM publication_manifests").fetchone()
+        with patch.object(reconciliation, "time", SimpleNamespace(time=lambda: prepared_at - 60)):
+            await successor._persistence.prepare_runtime(path)
+        with closing(sqlite3.connect(path)) as database:
+            status, resolved_at = database.execute("SELECT status, resolved_at FROM publication_manifests").fetchone()
+        self.assertEqual(status, "rolled_back")
+        self.assertEqual(resolved_at, prepared_at)
         self.assertEqual([Path(library.root_dir, "note.txt").read_text(encoding="utf-8") for library in libraries],
                          ["live-before", "live-before"])
         self.assertFalse((managed_root / ".att-publication.json").exists())

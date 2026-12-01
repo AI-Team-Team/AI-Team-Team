@@ -206,12 +206,14 @@ class ResourceGate:
                 raise StateRestoreError("Cannot publish state while managed resource operations are active.")
             self._blocked = True
 
-    def finish_publication(self, *, committed, generation=None):
+    def install_generation(self, generation):
         with self._lock:
-            if committed:
-                self.generation = max(self.generation + 1, generation or 1)
-                for library in self.manager.libraries.values():
-                    self.bind(library)
+            self.generation = generation
+            for library in self.manager.libraries.values():
+                self.bind(library)
+
+    def finish_publication(self):
+        with self._lock:
             self._blocked = False
 
     def fence(self):

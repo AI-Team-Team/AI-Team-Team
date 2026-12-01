@@ -31,7 +31,7 @@ _CLOCK_ANCHORED_TABLES = frozenset({
     "activity_admissions", "model_requests", "model_availability", "sleep_plans",
     "executions", "tool_cooldowns", "memory_index_requests", "audit_model_requests",
     "audit_runs", "resource_decisions", "team_position_cooldowns",
-    "health_observations", "health_detector_states", "notification_suppression",
+    "health_observations", "health_detector_states", "notification_suppression", "chat_revisions",
 })
 
 
@@ -76,6 +76,7 @@ class PersonalActivityService(
         self.scheduler = None
         self.closing = False
         self.recovery_required = False
+        self._restored_actions = []
         self.restore_finished = asyncio.Event()
         self.restore_finished.set()
         self.fatal_errors = []

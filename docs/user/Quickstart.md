@@ -722,6 +722,10 @@ Use `async with ATTManager(...) as manager` when possible so normal scope exit p
 
 Passing another path to `save_state(path)` exports a snapshot without changing the current writer's `db_path`.
 
+The export uses its own queue and releases the destination's exclusive writer lease once that destination's accepted writes have finished.
+
+If a restore is rejected because an open auto-save scope still has changes, let that scope finish submitting its batch before retrying.
+
 ### Restore in a New Application Lifetime
 
 Close the previous writer before opening its database, then bind every direct-client alias and any handler required by the checkpoint before calling `load_state()`.

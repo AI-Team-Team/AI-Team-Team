@@ -225,8 +225,8 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
             raise StateRestoreError("Cannot restore while local executors or their outcome commits are live.")
 
     def reset_after_restore(self):
-        self.jobs.clear()
-        self.cursors.clear()
+        self.jobs = {}
+        self.cursors = {}
 
     def scrub_transient_results(self, owner, invocation_id):
         if invocation_id is None:

@@ -9,7 +9,7 @@ from functools import wraps
 from ai_team_team.core.activity.contracts import SourceDeliveryReceipt
 from ai_team_team.core.chat import ChatOperationResult, _command_digest
 from ai_team_team.core.exceptions import ToolArgumentError
-from ai_team_team.database.persistence.records import thaw
+from ai_team_team.database.persistence.records import DomainRecord, thaw
 from ..activity.values import capture
 
 
@@ -32,6 +32,7 @@ class ChatBase:
         self.pair_locks = {}
         self.cursors = {}
         self.read_deliveries = set()
+        self.revision_times: dict[str, tuple[DomainRecord, float]] = {}
 
     @property
     def clock(self):
@@ -98,6 +99,11 @@ class ChatBase:
                 dirty=dirty, notifications=notifications, team_memberships=team_memberships)
         finally:
             if commit_id in self.manager._records.receipts:
+                if command in {"send_team", "send_direct", "edit"}:
+                    revision = next(row for row in records if row.table_name == "chat_revisions")
+                    self.revision_times[result["message_id"]] = revision, self.clock.monotonic()
+                elif command == "withdraw":
+                    self.revision_times.pop(result["message_id"], None)
                 for notice_id in notifications:
                     self.manager._activity.schedule_notice(notice_id)
         self.manager._emit_callback("on_system_event", "chat_operation_committed", {
@@ -108,6 +114,18 @@ class ChatBase:
         if result["status"] == "DELIVERED":
             return SourceDeliveryReceipt.model_validate(values)
         return ChatOperationResult.model_validate(values)
+
+    def retained_revision_times(self, index):
+        """Keep monotonic anchors only for the same current, unwithdrawn revision."""
+        retained = {}
+        for message_id, anchor in self.revision_times.items():
+            revision, _ = anchor
+            projection = index.get(("chat_message_projections", (message_id,)))
+            if (projection is not None and projection.values["withdrawal_id"] is None
+                    and projection.values["revision_id"] == revision.values["revision_id"]
+                    and index.get(revision.identity) == revision):
+                retained[message_id] = anchor
+        return retained
 
     def pair_lock(self, left, right):
         return self.pair_locks.setdefault(tuple(sorted((left, right))), asyncio.Lock())

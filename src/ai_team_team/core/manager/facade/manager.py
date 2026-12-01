@@ -138,6 +138,7 @@ class ATTManager(
         self._formation_operation_tasks: set[asyncio.Task[Any]] = set()
         self._restore_in_progress = False
         self._restore_finalizer: Optional[asyncio.Task[Any]] = None
+        self._recovery_plan = None
         self._publication_tasks: set[asyncio.Task[Any]] = set()
         self._close_task: Optional[asyncio.Task[Any]] = None
         self._resources = ResourceGate(self)

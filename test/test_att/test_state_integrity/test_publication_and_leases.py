@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 from ai_team_team import Agent, StateRestoreError
 from ai_team_team.doc_library import DocumentLibrary
+from ai_team_team.database.persistence.lease import WriterLease
 from ai_team_team.database.persistence.publication import PublicationJournal
+from ai_team_team.core.manager.activity.values import Session
 from ai_team_team.core.manager.restore import manifest as manifests
 
 from ._support import execution, invocation_graph, make_manager
@@ -58,6 +60,71 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(database.execute("SELECT count(*) FROM publication_manifests").fetchone(), (0,))
         self.assertEqual(client.requests, [])
 
+    async def test_competing_restore_cannot_remove_another_publications_intent(self):
+        for publisher_holds_lock in (True, False):
+            with self.subTest(publisher_holds_lock=publisher_holds_lock):
+                await self.check_competing_restore(publisher_holds_lock)
+
+    async def check_competing_restore(self, publisher_holds_lock):
+        publisher, primary, _, libraries = await self.checkpoint()
+        contender, _, _ = make_manager(self, volatile=True)
+        contender_root = contender.root_ai
+        alternate = str(Path(primary).with_name("alternate.sqlite"))
+        await publisher.save_state(alternate)
+        preparing, allow_prepare = asyncio.Event(), asyncio.Event()
+        published, allow_commit = threading.Event(), threading.Event()
+        publish = publisher._publish_staged_libraries
+
+        async def prepare(manager, *args):
+            if manager is contender:
+                preparing.set()
+                await allow_prepare.wait()
+            return await manifests.prepare_manifest(manager, *args)
+
+        def pause_after_rename(*args):
+            result = publish(*args)
+            published.set()
+            if not allow_commit.wait(10):
+                raise TimeoutError("The directory publication was not released.")
+            return result
+
+        journal_path = Path(libraries[0].root_dir).parent / ".att-publication.json"
+        winning = None
+        with patch("ai_team_team.core.manager.restore.transaction.prepare_manifest", prepare):
+            competing = asyncio.create_task(contender.load_state(alternate))
+            try:
+                await asyncio.wait_for(preparing.wait(), 5)
+                if publisher_holds_lock:
+                    with patch.object(publisher, "_publish_staged_libraries", pause_after_rename):
+                        winning = asyncio.create_task(publisher.load_state(primary))
+                        self.assertTrue(await asyncio.to_thread(published.wait, 5))
+                        original = journal_path.read_bytes()
+                        allow_prepare.set()
+                        with self.assertRaisesRegex(StateRestoreError, "active writer"):
+                            await competing
+                        self.assertEqual(journal_path.read_bytes(), original)
+                        allow_commit.set()
+                        await winning
+                else:
+                    with patch.object(publisher, "_discard_library_backups", side_effect=OSError("Injected cleanup delay")):
+                        await publisher.load_state(primary)
+                    original = journal_path.read_bytes()
+                    allow_prepare.set()
+                    with self.assertRaisesRegex(StateRestoreError, "unresolved publication"):
+                        await competing
+                    self.assertEqual(journal_path.read_bytes(), original)
+                    await publisher._persistence.read(primary)
+            finally:
+                allow_prepare.set()
+                allow_commit.set()
+                await asyncio.gather(*([winning, competing] if winning is not None else [competing]), return_exceptions=True)
+        self.assertFalse(journal_path.exists())
+        self.assertIs(contender.root_ai, contender_root)
+        self.assertEqual(publisher.libraries[libraries[0].lib_id].read_text("notes.txt"), "checkpoint")
+        with WriterLease(alternate):
+            with closing(sqlite3.connect(alternate)) as database:
+                self.assertEqual(database.execute("SELECT count(*) FROM publication_manifests").fetchone(), (0,))
+
     async def test_partial_directory_publication_rolls_back_all_files(self):
         manager, path, client, libraries = await self.checkpoint()
         root = manager.root_ai
@@ -95,6 +162,70 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(path)) as database:
             self.assertEqual(database.execute("SELECT count(*) FROM recovery_incidents").fetchone(), (0,))
             self.assertEqual(database.execute("SELECT count(*) FROM agent_notifications").fetchone(), (0,))
+            self.assertEqual(database.execute("SELECT status FROM publication_manifests").fetchone(), ("rolled_back",))
+
+    async def test_activity_installation_failure_keeps_old_observers_and_deadlines(self):
+        manager, path, _, libraries = await self.checkpoint()
+        root = manager.root_ai
+        activity = manager._activity
+        generation = manager._resources.generation
+        observer = asyncio.get_running_loop().create_future()
+        timer = asyncio.create_task(asyncio.Event().wait())
+        self.addCleanup(timer.cancel)
+        session = Session(root.agent_id, "original", generation, active=False, intent="idle")
+        session.interaction_waiters.append(("original-mail", observer))
+        activity.sessions[root.agent_id] = session
+        activity.timers[root.agent_id] = timer
+        deadlines = manager._migration.cooldown_deadlines
+        deadlines["team-position"] = activity.clock.monotonic() + 50
+        results = manager.supervisor.results
+        install = activity.install_restored_state
+
+        def fail_after_install(*args):
+            install(*args)
+            raise RuntimeError("Injected activity installation fault")
+
+        with patch.object(activity, "install_restored_state", fail_after_install):
+            with self.assertRaisesRegex(StateRestoreError, "activity installation fault"):
+                await manager.load_state(path)
+        self.assert_original(manager, root, libraries)
+        self.assertIs(root._manager, manager)
+        self.assertEqual(manager._resources.generation, generation)
+        self.assertIs(activity.sessions[root.agent_id], session)
+        self.assertIs(activity.timers[root.agent_id], timer)
+        self.assertFalse(observer.done())
+        self.assertFalse(timer.done())
+        self.assertIs(manager._migration.cooldown_deadlines, deadlines)
+        self.assertIs(manager.supervisor.results, results)
+        with closing(sqlite3.connect(path)) as database:
+            self.assertEqual(database.execute("SELECT status FROM publication_manifests").fetchone(), ("rolled_back",))
+
+        await manager.load_state(path)
+        self.assertIsInstance(observer.exception(), StateRestoreError)
+        self.assertIsNone(root._manager)
+        self.assertNotIn(root.agent_id, activity.timers)
+        with self.assertRaises(asyncio.CancelledError):
+            await timer
+
+    async def test_resource_binding_failure_rolls_back_the_entire_live_installation(self):
+        manager, path, _, libraries = await self.checkpoint()
+        root = manager.root_ai
+        generation = manager._resources.generation
+        old_results = manager.supervisor.results
+        bind = manager._resources.bind
+
+        def fail_after_bind(library):
+            bind(library)
+            raise RuntimeError("Injected resource binding fault")
+
+        with patch.object(manager._resources, "bind", fail_after_bind):
+            with self.assertRaisesRegex(StateRestoreError, "resource binding fault"):
+                await manager.load_state(path)
+        self.assert_original(manager, root, libraries)
+        self.assertIs(root._manager, manager)
+        self.assertEqual(manager._resources.generation, generation)
+        self.assertIs(manager.supervisor.results, old_results)
+        with closing(sqlite3.connect(path)) as database:
             self.assertEqual(database.execute("SELECT status FROM publication_manifests").fetchone(), ("rolled_back",))
 
     async def test_commit_decision_failure_preserves_original_runtime(self):

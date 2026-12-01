@@ -73,11 +73,11 @@ class RestoreLifecycleTests(ActivityTestCase):
         entered, release = threading.Event(), threading.Event()
         original = self.manager._discard_library_backups
 
-        def cleanup(published):
+        def cleanup(published, **kwargs):
             entered.set()
             if not release.wait(10):
                 raise TimeoutError("The publication cleanup was not released.")
-            return original(published)
+            return original(published, **kwargs)
 
         with patch.object(self.manager, "_discard_library_backups", cleanup):
             loading = asyncio.create_task(self.manager.load_state(checkpoint))

@@ -29,7 +29,7 @@ async def prepare_manifest(manager, staged, managed_root, state):
     # Detached validators see the complete candidate decision, while the real
     # database receives only the prepared manifest until its final transaction.
     staged._records._merge((DomainRecord.capture("publication_manifests", {
-        **thaw(manifest.values), "status": "published", "resolved_at": time.time(),
+        **thaw(manifest.values), "status": "published", "resolved_at": manifest.values["prepared_at"],
     }),))
     annotations, events, plan = derive_recovery(staged, manifest.values["checkpoint_id"], identifier)
     staged._recovery_plan = plan
@@ -40,8 +40,8 @@ async def prepare_manifest(manager, staged, managed_root, state):
     before = await manager._persistence.capture_recovery_images(path, delta) if path else []
     manifest = DomainRecord.capture("publication_manifests", {**thaw(manifest.values), "recovery_before": before})
     manager._publication_recovery_delta = delta
-    await commit_manifest(manager, manifest)
     staged._records.restore((*[row for row in staged._records.snapshot() if row.identity != manifest.identity], manifest))
+    await commit_manifest(manager, manifest)
     return manifest
 
 
@@ -60,7 +60,9 @@ async def commit_manifest(manager, manifest, *, annotations=(), events=(), rollb
 
 async def resolve_manifest(manager, manifest, status):
     values = thaw(manifest.values)
-    values.update(status=status, resolved_at=max(time.time(), values["prepared_at"]), state_version=manifest.version + (2 if status == "rolled_back" else 1))
+    previous_time = values["resolved_at"] if values["resolved_at"] is not None else values["prepared_at"]
+    values.update(status=status, resolved_at=max(time.time(), values["prepared_at"], previous_time),
+                  state_version=manifest.version + (2 if status == "rolled_back" else 1))
     resolved = DomainRecord.capture("publication_manifests", values)
     annotations, events = getattr(manager, "_publication_annotations", ((), ()))
     await commit_manifest(manager, resolved, annotations=annotations if status == "published" else (),

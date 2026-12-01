@@ -77,24 +77,17 @@ class RestorePublicationMixin:
             raise
 
     def _rollback_published_libraries(self, published: List[Tuple[str, Optional[str]]]) -> None:
-        manager = self.manager
-        journal = getattr(manager, "_publication_journal", None)
-        if journal is not None:
-            journal.rollback()
-            return
         for final_root, backup in reversed(published):
             if os.path.exists(final_root):
                 shutil.rmtree(final_root, ignore_errors=True)
             if backup and os.path.exists(backup):
                 os.replace(backup, final_root)
 
-    def _discard_library_backups(self, published: List[Tuple[str, Optional[str]]]) -> None:
-        manager = self.manager
-        journal = getattr(manager, "_publication_journal", None)
+    def _discard_library_backups(self, published: List[Tuple[str, Optional[str]]], *, journal=None) -> None:
         if journal is not None:
             journal.finish()
             journal.release()
-            manager._publication_journal = None
+            self.manager._publication_journal = None
             return
         for _, backup in published:
             if backup:

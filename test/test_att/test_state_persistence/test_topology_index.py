@@ -97,11 +97,15 @@ class TopologyIndexTests(unittest.IsolatedAsyncioTestCase):
         expected_teams = dict(self.manager.teams)
         before = self.manager.list_entities("agent_team", end_index=999).model_dump()
 
+        def fail_after_parent_installation(*_args):
+            self.assertNotIn(self.moving.team_id, self.original_index)
+            raise RuntimeError("Injected restore publication failure.")
+
         with (
             patch.object(
-                self.manager.broker,
-                "restore",
-                side_effect=RuntimeError("Injected restore publication failure."),
+                self.manager._activity,
+                "install_restored_state",
+                side_effect=fail_after_parent_installation,
             ),
             self.assertRaisesRegex(StateRestoreError, "Injected restore publication failure"),
         ):

@@ -57,10 +57,19 @@ class PublicationJournal:
         self.database_path = None
         self.status = "prepared"
         self.lease = None
+        self._intent_written = False
+
+    @property
+    def owns_intent(self):
+        return self.lease is not None and not self.lease.closed and self._intent_written
+
+    def _require_intent(self):
+        if not self.owns_intent:
+            raise StateRestoreError("Changing a publication requires its journal and namespace lease.")
 
     def prepare(self, libraries, old_libraries):
         self.lease = WriterLease(str(self.root / ".att-publication"))
-        if self.path.exists():
+        if os.path.lexists(self.path):
             raise StateRestoreError("An unresolved publication must be reconciled before another restore.")
         for lib_id in sorted(set(libraries) | set(old_libraries)):
             final = self.root / lib_id
@@ -86,21 +95,22 @@ class PublicationJournal:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
+            self._intent_written = True
             sync_directory(self.root)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
     @classmethod
-    def open(cls, managed_root):
+    def open(cls, managed_root, *, lease=None):
         root = Path(managed_root).resolve()
         path = root / ".att-publication.json"
-        if not path.exists():
-            return None
         if path.is_symlink():
             raise StateRestoreError("Publication journal cannot be a symbolic link.")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
         except (ValueError, UnicodeError) as exc:
             raise StateRestoreError("Invalid publication journal encoding.") from exc
         if not isinstance(data, dict) or set(data) != {"publication_id", "database_path", "status", "entries"}:
@@ -134,9 +144,14 @@ class PublicationJournal:
                 raise StateRestoreError("Invalid publication staging reference.")
             if type(entry["existed"]) is not bool:
                 raise StateRestoreError("Invalid publication existence evidence.")
+        if lease is not None and lease.db_path != str(root / ".att-publication"):
+            raise StateRestoreError("The publication journal has a different namespace lease.")
+        journal.lease = lease
+        journal._intent_written = True
         return journal
 
     def publish(self, libraries):
+        self._require_intent()
         for entry in self.entries:
             final, backup = Path(entry["final"]), Path(entry["backup"])
             if backup.exists() or final.is_symlink():
@@ -153,6 +168,7 @@ class PublicationJournal:
             sync_directory(self.root)
 
     def rollback(self):
+        self._require_intent()
         for entry in reversed(self.entries):
             final, backup = Path(entry["final"]), Path(entry["backup"])
             if backup.exists():
@@ -167,17 +183,20 @@ class PublicationJournal:
 
     def mark_rollback(self):
         """Persist rollback intent before undoing a published directory decision."""
+        self._require_intent()
         if self.path.exists():
             self.status = "rollback"
             self._save()
 
     def finish(self):
+        self._require_intent()
         for entry in self.entries:
             backup = Path(entry["backup"])
             if backup.exists():
                 shutil.rmtree(backup)
         if self.path.exists():
             self.path.unlink()
+        self._intent_written = False
         sync_directory(self.root)
 
     def release(self):

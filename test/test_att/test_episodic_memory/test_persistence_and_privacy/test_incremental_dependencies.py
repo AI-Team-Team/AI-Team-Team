@@ -392,6 +392,8 @@ class IncrementalMemoryDependencyTests(unittest.IsolatedAsyncioTestCase):
         dirty["memory_segments"] = set(manager._memory.segments)
         delta = manager._capture_state_snapshot(dirty)
         await asyncio.wrap_future(manager._persistence.submit(self.db_path, delta))
+        await manager.load_state(self.db_path)
+        self.assertEqual(manager.db_path, self.db_path)
         original_events = self.rows("SELECT * FROM system_memory_events ORDER BY sequence")
         altered_event = {
             **delta["memory_events"][0],

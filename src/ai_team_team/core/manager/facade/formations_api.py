@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Iterable, Optional
 
 from ...agent import Agent
+from ...exceptions import RuntimeAdmissionClosedError
 from ...formation import TeamFormationRevisionPatch
 
 
@@ -12,9 +13,16 @@ class FormationAPI:
     @asynccontextmanager
     async def _formation_operation(self):
         task = asyncio.current_task()
+        self._resources.check_authority()
+        generation = self._resources.generation
+        if self._restore_in_progress:
+            raise RuntimeAdmissionClosedError("ATTManager is restoring and rejects team formation operations.")
         async with self._runtime_gate:
             if self._closing:
                 raise RuntimeError("ATTManager is closing and rejects team formation operations.")
+            self._resources.check_authority()
+            if self._restore_in_progress or generation != self._resources.generation:
+                raise RuntimeAdmissionClosedError("The formation admission belongs to an unavailable runtime generation.")
             self._active_formation_operations += 1
             if task is not None:
                 self._formation_operation_tasks.add(task)

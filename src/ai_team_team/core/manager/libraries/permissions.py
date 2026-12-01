@@ -1,6 +1,6 @@
 """ACL publication and affected-person notices share one authoritative receipt."""
 
-from ai_team_team.core.exceptions import ToolPermissionError
+from ai_team_team.core.exceptions import RuntimeAdmissionClosedError, ToolPermissionError
 from ..activity.lifecycle_notices import membership_notices
 from ..activity.values import identifier
 
@@ -8,8 +8,12 @@ from ..activity.values import identifier
 class LibraryPermissionMixin:
     async def change_permission(self, owner_team, lib_id, path, target_team_id, permission):
         manager = self.manager
+        manager._activity.check_open()
+        generation = manager._resources.generation
         async with self.permission_lock, manager._activity.lock:
             manager._activity.check_open()
+            if generation != manager._resources.generation:
+                raise RuntimeAdmissionClosedError("The permission change belongs to a replaced runtime generation.")
             library = manager.libraries[lib_id]
             target = manager.teams.get(target_team_id)
             def authorize():

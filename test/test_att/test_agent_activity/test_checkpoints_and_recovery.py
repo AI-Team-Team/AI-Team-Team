@@ -2,10 +2,14 @@
 
 import asyncio
 import sqlite3
+import threading
 from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
 
 from ai_team_team import ATTConfig, ATTManager, Agent, LLMResponse
 from ai_team_team.core.activity.contracts import AgentTeamScope
+from ai_team_team.database.persistence.store import DatabaseStore
 from test.test_att.test_runtime_contracts._fixtures import (
     AsyncBarrier,
     ModelStep,
@@ -161,6 +165,53 @@ class CheckpointAndRecoveryTests(ActivityTestCase):
             restored.wait_for_activity_checkpoint(activity.admission_id, intent="idle"), 10
         )
         self.assertEqual(len(client.requests), 1)
+
+    async def test_alternate_export_captures_sleep_remainder_without_sampling_primary_writer(self):
+        await self.durable()
+        self.manager.register_runtime_clock(self.clock)
+        self.steps(call("set_activity_intent", {"intent": {"kind": "sleep", "countdown": {"minutes": 5}}}))
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission, "sleep")
+        await self.manager.flush_state()
+        destination = str(Path(self.manager.db_path).with_name("sleep-export.sqlite"))
+        entered, release = threading.Event(), threading.Event()
+        queued = asyncio.Queue()
+        write = DatabaseStore.write
+        submit_export = self.manager._persistence.submit_export
+
+        def hold_export(store, snapshot, **kwargs):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("The checkpoint export was not released.")
+            return write(store, snapshot, **kwargs)
+
+        def observe(*args, **kwargs):
+            future = submit_export(*args, **kwargs)
+            queued.put_nowait(future)
+            return future
+
+        exports = []
+        with (
+            patch.object(DatabaseStore, "write", hold_export),
+            patch.object(self.manager._persistence, "submit_export", observe),
+            patch.object(self.manager._persistence, "submit", side_effect=AssertionError("Export submitted a primary write.")),
+        ):
+            try:
+                exports.append(asyncio.create_task(self.manager.save_state(destination)))
+                await asyncio.wait_for(queued.get(), 5)
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                pending = []
+                for _ in range(2):
+                    self.clock.advance(6)
+                    exports.append(asyncio.create_task(self.manager.save_state(destination)))
+                    pending.append(await asyncio.wait_for(queued.get(), 5))
+                self.assertIs(pending[0], pending[1])
+            finally:
+                release.set()
+                await asyncio.gather(*exports)
+        with closing(sqlite3.connect(destination)) as exported, closing(sqlite3.connect(self.manager.db_path)) as primary:
+            self.assertEqual(exported.execute("SELECT remaining_seconds FROM sleep_plans").fetchone(), (288.0,))
+            self.assertEqual(primary.execute("SELECT remaining_seconds FROM sleep_plans").fetchone(), (300.0,))
 
     async def test_restore_rejects_live_personal_admission_without_changing_files(self):
         await self.durable()

@@ -131,7 +131,7 @@ class RegistrationPublicationTests(ActivityTestCase):
             await self.host_registration_wait(fence)
         finally:
             if self.manager._resources.blocked:
-                self.manager._resources.finish_publication(committed=False)
+                self.manager._resources.finish_publication()
 
     async def test_cancelled_team_publication_discards_its_offregistry_stage(self):
         held, release, checked, finished = (threading.Event() for _ in range(4))

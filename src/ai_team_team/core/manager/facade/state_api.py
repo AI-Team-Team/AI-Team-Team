@@ -67,7 +67,9 @@ class StateAPI:
         if self._closed:
             return
         if self._close_task is None:
-            self._close_task = asyncio.create_task(self._lifecycle.close())
+            self._close_task = asyncio.create_task(
+                self._lifecycle.close(), context=contextvars.Context(), name="att-close",
+            )
         await settle_commit(self._close_task)
 
     async def load_state(self, path: str) -> None:
@@ -77,32 +79,22 @@ class StateAPI:
                 raise RuntimeError("ATTManager is closing and cannot restore state.")
             if self._restore_in_progress:
                 raise StateRestoreError("Another state restoration is already in progress.")
-            if self._topology.transition_pending:
-                raise StateRestoreError("Cannot restore state while a topology transition is awaiting commit.")
-            self._agent_registry.assert_restore_ready()
-            if self._messaging.read_deliveries:
-                raise StateRestoreError("Cannot restore state while a chat read delivery or its receipt cleanup is pending.")
-            if self.supervisor.active_tasks or self.supervisor.finalizers:
-                raise StateRestoreError("Cannot restore state while health-assessment admission or finalization is active.")
-            self._activity.assert_restore_ready()
-            self._executions.assert_restore_ready()
-            if self._active_formation_operations:
-                raise StateRestoreError(
-                    "Cannot restore state while a team formation operation is active."
-                )
-            if any(not task.done() for task in self._formations.tasks):
-                raise StateRestoreError(
-                    "Cannot restore state while detached team-formation work is active."
-                )
-            if not os.path.exists(path):
-                raise FileNotFoundError(f"State database file '{path}' not found.")
-            self._restore_in_progress = True
+            self._restore.assert_restore_ready()
             restoration_start = self._activity.clock.monotonic()
+            with self._resources._lock, self._snapshot_lock:
+                self._state.assert_restore_ready()
+                self._resources.begin_publication()
+                self._restore_in_progress = True
             self._restore_source_path = path
             self._restoration_start = restoration_start
             self._activity.restore_finished.clear()
+            new_source = None
             try:
-                self._resources.begin_publication()
+                await self._persistence.wait_for_export(path)
+                if not os.path.exists(path):
+                    raise FileNotFoundError(f"State database file '{path}' not found.")
+                if self._persistence.claim(path):
+                    new_source = path
                 await self._memory.suspend_for_restore()
                 # Reject corrupt references and missing host bindings before
                 # crash reconciliation is allowed to rename any directories.
@@ -112,7 +104,7 @@ class StateAPI:
                 # The accepted finalizer owns publication AND local recovery.
                 # Its observer never holds the gate needed by recovery commits.
                 publication = asyncio.create_task(
-                    self._complete_state_restore(state, path, restoration_start),
+                    self._complete_state_restore(state, new_source),
                     context=contextvars.Context(),
                     name="att-restore-finalizer",
                 )
@@ -120,47 +112,57 @@ class StateAPI:
                 self._publication_tasks.add(publication)
                 publication.add_done_callback(self._publication_tasks.discard)
             except BaseException:
-                self._finish_restore_protection()
+                await self._finish_restore_protection(new_source)
                 raise
         await settle_commit(publication)
 
-    def _finish_restore_protection(self) -> None:
-        self._restore_source_path = None
-        self.__dict__.pop("_restoration_start", None)
-        if self._resources.blocked:
-            self._resources.finish_publication(committed=False)
-        self._restore_in_progress = False
-        self._activity.restore_finished.set()
-        self._restore_finalizer = None
-        if self._memory._restore_suspended and not self._activity.recovery_required:
-            self._memory.resume_after_restore()
+    async def _finish_restore_protection(self, new_source) -> None:
+        try:
+            if new_source is not None and new_source != self.db_path:
+                await self._persistence.release_restore_source(new_source)
+        finally:
+            self._restore_source_path = None
+            self.__dict__.pop("_restoration_start", None)
+            if self._resources.blocked:
+                self._resources.finish_publication()
+            self._restore_in_progress = False
+            self._activity.restore_finished.set()
+            self._restore_finalizer = None
+            if self._memory._restore_suspended and not self._activity.recovery_required:
+                self._resume_restored_service("episodic_memory", self._memory.resume_after_restore)
 
-    async def _complete_state_restore(self, state, path, restoration_start) -> None:
+    def _resume_restored_service(self, service, resume, *args):
+        try:
+            resume(*args)
+        except Exception as error:
+            self._emit_callback("on_system_event", "recovery_resume_deferred", {
+                "service": service, "error_type": type(error).__name__,
+            })
+
+    async def _complete_state_restore(self, state, new_source) -> None:
         """Settle accepted local work before exposing the restored generation."""
         recovered = False
         try:
             async with self._runtime_gate:
                 await self._apply_state_snapshot(state)
-                self.db_path = path
-            self._executions.reset_after_restore()
-            for row in self._records.snapshot():
-                if row.table_name == "team_position_cooldowns" and row.values["accounting_mode"] == "remaining":
-                    self._migration.cooldown_deadlines[row.values["team_id"]] = restoration_start + row.values["remaining_seconds"]
             recovered = True
         finally:
-            self._finish_restore_protection()
+            await self._finish_restore_protection(new_source)
         if recovered and not self._closing:
             # These are synchronous queue handoffs, never external execution.
-            self._activity.resume_after_restore()
-            self.broker.resume_pending_requests()
-            self._governance.resume()
-            self._migration.resume()
-            self._topology.schedule_notices()
-            self.supervisor.resume_detection()
-            self.supervisor.resume_incident_delivery()
+            for service, resume in (
+                ("activity", self._activity.resume_after_restore),
+                ("communications", self.broker.resume_pending_requests),
+                ("governance", self._governance.resume),
+                ("migration", self._migration.resume),
+                ("topology_notices", self._topology.schedule_notices),
+                ("supervision_detection", self.supervisor.resume_detection),
+                ("incident_delivery", self.supervisor.resume_incident_delivery),
+            ):
+                self._resume_restored_service(service, resume)
             for team in self.teams.values():
                 if team.team_kind == "ordinary" and getattr(team, "_lifecycle_state", "active") == "active":
-                    self._formations.schedule_initial_arrivals(team)
+                    self._resume_restored_service("formation", self._formations.schedule_initial_arrivals, team)
 
     @asynccontextmanager
     async def agent_invocation(self, agent: Agent, *, allow_runtime: bool = False):

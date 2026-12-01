@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from test.governance_client import approve_pending_business, settle_governance_activity
 from test.personal_activity import probe_in_activity
@@ -818,36 +819,19 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             {"stable": True},
         )
         original_inbox = [dict(message) for message in target_root.agent_inbox]
-        original_restore = target._formations.restore
-        failed_once = False
+        install_activity = target._activity.install_restored_state
 
-        def fail_after_inbox_switch(
-            requests,
-            invitations,
-            revisions,
-            decisions,
-            drafts,
-            agent_inboxes,
-        ):
-            nonlocal failed_once
-            original_restore(
-                requests,
-                invitations,
-                revisions,
-                decisions,
-                drafts,
-                agent_inboxes,
-            )
-            if not failed_once:
-                failed_once = True
-                raise RuntimeError("Injected post-inbox restore failure.")
+        def fail_after_inbox_switch(staged, generation):
+            install_activity(staged, generation)
+            self.assertIsNot(target.root_ai, target_root)
+            self.assertTrue(target._agents_by_id[invitee.agent_id].agent_inbox)
+            raise RuntimeError("Injected post-inbox restore failure.")
 
-        target._formations.restore = fail_after_inbox_switch
         try:
-            with self.assertRaises(StateRestoreError):
-                await target.load_state(self.db_path)
+            with patch.object(target._activity, "install_restored_state", fail_after_inbox_switch):
+                with self.assertRaisesRegex(StateRestoreError, "Injected post-inbox restore failure"):
+                    await target.load_state(self.db_path)
             self.assertIs(target.root_ai, target_root)
             self.assertEqual(target_root.agent_inbox, original_inbox)
         finally:
-            target._formations.restore = original_restore
             await target.close()

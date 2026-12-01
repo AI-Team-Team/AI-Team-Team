@@ -38,6 +38,9 @@ def validate_teams(
     parent_map: Dict[str, Optional[str]] = {}
     for row in payload.teams:
         team_id = row["team_id"]
+        inbox = row.get("inbox")
+        if not isinstance(inbox, list) or any(not isinstance(message, dict) for message in inbox):
+            raise StateRestoreError(f"Team {team_id!r} has an invalid inbox.")
         if type(row.get("position_revision")) is not int or row["position_revision"] < 1:
             raise StateRestoreError("An organizational position requires a positive strict revision.")
         if row.get("lifecycle_state", "active") not in {"active", "dissolved"}:

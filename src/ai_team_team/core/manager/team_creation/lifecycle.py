@@ -1,6 +1,7 @@
 """Managed teardown of completed short-lived AgentTeams."""
 
 import asyncio
+import contextvars
 import os
 import shutil
 import uuid
@@ -109,7 +110,10 @@ class TeamLifecycleMixin:
                     dirty["deleted_agents"].update(member_ids)
                     dirty["deleted_libraries"].update(library_ids)
                     dirty["memory_events"].add(event.event_id)
-                    commit_task = asyncio.create_task(manager._commit_dirty_state(dirty))
+                    commit_task = asyncio.create_task(
+                        manager._commit_dirty_state(dirty),
+                        context=contextvars.Context(), name="att-supervisory-teardown",
+                    )
                     while True:
                         try:
                             await asyncio.shield(commit_task)

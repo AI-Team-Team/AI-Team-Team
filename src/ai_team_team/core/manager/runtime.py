@@ -79,10 +79,11 @@ class RuntimeRegistry:
             raise ValueError("Model alias must be a non-empty string.")
         if not isinstance(config, dict):
             raise ValueError("Model configuration must be a dictionary.")
-        manager.model_configs[name] = dict(config)
-        if client is not None:
-            manager.register_llm_client(name, client)
-        manager._auto_save(configs=True)
+        with manager._resources.mutation():
+            if client is not None:
+                manager.register_llm_client(name, client)
+            manager.model_configs[name] = dict(config)
+            manager._auto_save(configs=True)
 
     def register_llm_client(self, alias: str, client: Any) -> None:
         """Binds one stable alias to one runtime client identity."""
@@ -378,12 +379,13 @@ class RuntimeRegistry:
     ):
         """Registers a custom dynamic committee preset."""
         manager = self.manager
-        manager.presets[name] = {
-            "description": description,
-            "system_instructions": system_instructions,
-            "roles": roles,
-        }
-        manager._auto_save(configs=True)
+        with manager._resources.mutation():
+            manager.presets[name] = {
+                "description": description,
+                "system_instructions": system_instructions,
+                "roles": roles,
+            }
+            manager._auto_save(configs=True)
 
     def get_preset(self, name: str) -> dict:
         manager = self.manager

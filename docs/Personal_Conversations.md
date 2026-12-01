@@ -151,6 +151,12 @@ The withdrawal window defaults to ten minutes after the latest successful edit, 
 
 Any finite positive Host-configured window is supported, and a failed edit does not renew it.
 
+The active runtime measures elapsed time from an accepted send or edit with its monotonic clock.
+
+A runtime initialized from a checkpoint uses the retained send or edit event's wall time for revisions whose live timing anchor is unavailable.
+
+If the restored clock precedes that event, ATT cannot establish eligibility to withdraw.
+
 Withdrawing does not make the live source's earlier bodies searchable or readable through revision selection.
 
 Previously captured authorized previews remain inspectable through `list_chat_reminders()` while unread; this does not reopen the withdrawn source body.

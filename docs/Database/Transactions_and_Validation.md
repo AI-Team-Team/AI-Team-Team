@@ -120,6 +120,20 @@ A later full snapshot with an older captured version cannot replace C merely bec
 
 This bounds the writer's pipeline and avoids a separate queued write for every mutation.
 
+An explicit export to another database captures the accepted runtime projection and uses a separate write queue for that destination.
+
+The export queue retains one active snapshot and one coalescible pending snapshot, then releases the destination's writer lease once both have settled.
+
+SQLite operations already using a destination retain their lease until the worker finishes.
+
+While an export releases its destination, new saves to that path wait asynchronously and recheck the runtime before capturing a snapshot.
+
+The export worker closes its SQLite engine and lease outside the queue lock so ordinary writes and admissions can progress.
+
+Countdown remainders for a copy are sampled in its snapshot from the original runtime deadlines.
+
+An export error reaches the export call, and the primary writer reports its own errors through primary saves, flush, and shutdown.
+
 The amount of retained domain data can still grow with distinct accepted messages or history, and the pending delta can contain several changed entities.
 
 Coalescing is a persistence scheduling mechanism rather than a dropping policy or a constant-size guarantee for all application state.
@@ -147,6 +161,12 @@ Rejection withdraws the candidate, and a real writer failure remains observable 
 Shutdown uses this same distinction.
 
 An external request can be fenced after its bounded wait, while local accepted state must finish settlement before the writer and ownership lease close.
+
+Shutdown settles accepted ordinary changes from open auto-save scopes, including nested scopes, before disposing of the writer.
+
+It captures the latest values of buffered file paths and consumes those batches so their eventual context exits are idempotent.
+
+Operation-local provisional changes require their own domain acceptance.
 
 ## Reference and Incremental Validation
 

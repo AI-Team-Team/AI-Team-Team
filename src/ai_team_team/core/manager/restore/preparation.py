@@ -13,6 +13,11 @@ def changed_rows(before, after, key):
 async def prepare_domain_recovery(manager, staged, state, annotations, events, *, restoration_start):
     staged._activity.clock = manager._activity.clock
     await staged._activity.after_restore(restoration_start=restoration_start)
+    staged._migration.cooldown_deadlines = {
+        row.values["team_id"]: restoration_start + row.values["remaining_seconds"]
+        for row in staged._records.snapshot()
+        if row.table_name == "team_position_cooldowns" and row.values["accounting_mode"] == "remaining"
+    }
     # These services settle their own protocols; recovery does not supply votes,
     # reissue invitations, choose models, or execute an interrupted tool.
     await staged._failover.interrupt_pending()

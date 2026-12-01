@@ -22,6 +22,12 @@ Restoration acquires database ownership and the runtime admission boundary, sett
 
 This includes admitted lifecycle, countdown, formation, governance, migration, resource, audit, and unfinished read-delivery handoffs even while they wait for their domain locks.
 
+An open auto-save batch containing accepted but unsubmitted changes causes restore to fail immediately, leaving those changes in the original batch.
+
+Manager APIs that register persistent model metadata or team presets reject mutations during restoration and shutdown.
+
+A resource decision that is preparing or applying blocks restoration, while its dormant deadline can wait for the publication result.
+
 The restoration start time anchors saved countdown remainders.
 
 Read and validate all identities, lifecycle states, stable active-model bindings, ownership, source references, intervals, view projections, cases, ballots, cooldowns, quotas, and publication evidence before publication.
@@ -58,6 +64,8 @@ SQLite and several filesystem renames are coordinated recoverable operations rat
 
 The namespace writer lease serializes publishers but is not a cross-process executor coordinator for arbitrary Host filesystem edits.
 
+Rollback and cleanup require the namespace lease and the current operation's journal intent.
+
 ### Publication Across SQLite and DocLib Directories
 
 Restored state includes both SQL records and managed filesystem materialization.
@@ -68,8 +76,8 @@ Several directory renames and a SQLite transaction can fail at different moments
 2. Retain a durable manifest and namespace journal identifying the source checkpoint, target generation, affected directories, and required recovery changes.
 3. Gate managed access while materializing candidate directories, retaining the previous complete public registry projection.
 4. Accept the recovery records and publication decision, including the before-images needed if live publication must roll back.
-5. Switch the live registries synchronously without an intervening await or observer dispatch.
-6. Finalize cleanup and admit eligible timers, notices, and personal activity against the accepted generation.
+5. Switch the live registries, activity indexes, supervision results, and deadline indexes in one reversible synchronous installation.
+6. Settle the previous generation's observers and timers, finalize cleanup, and admit eligible work against the accepted generation.
 
 The journal and manifest let a later startup reconcile a process exit between these steps before granting managed mutation authority.
 
@@ -79,11 +87,23 @@ An accepted publication decision supplies evidence for choosing the complete gen
 
 Validation or staging failure preserves the original manager and files.
 
+Cancellation keeps a checkpoint's SQLite lease while any accepted read, including preflight, is still using the database.
+
+A rejected restore releases any lease and store acquired solely for its candidate after that work and any compensation settle.
+
+The restore call reports its publication errors directly, while the existing primary writer retains its own error reporting.
+
 A failure before publication completes restores the old registries, directories, timer admission, and provisional SQL changes, or retains a fail-closed resource fence if safe rollback cannot complete.
+
+The previous runtime retains its observer futures, original deadlines, and Agent bindings until the live installation succeeds.
+
+Work that was waiting before a replacement must check its captured runtime generation before submitting a save or applying an institutional change.
 
 Manifest before-images restore prior versions of existing request, quota, and other whitelisted recovery rows as well as remove new provisional additions.
 
 Crash reconciliation applies the complete inverse graph under deferred restrictive foreign-key checks.
+
+A rollback timestamp is at least as late as preparation and any previous durable decision for that publication, including when the wall clock has moved backward.
 
 A later startup reconciles prepared, published, and rollback decisions before allowing new managed mutation.
 

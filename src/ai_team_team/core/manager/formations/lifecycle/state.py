@@ -1,5 +1,8 @@
 """Shared state and validation helpers for formation lifecycles."""
 
+import math
+import time
+import uuid
 from typing import Any, Dict, Iterable, Optional
 
 from ....agent import Agent
@@ -9,6 +12,7 @@ from ....formation import (
     FormationStatusSummary,
     InvitationAttitude,
     TeamFormationInvitation,
+    TeamFormationInvitationDecision,
     TeamFormationInspection,
     TeamFormationRequest,
     TeamFormationStatus,
@@ -17,6 +21,24 @@ from ....team import AgentTeam
 
 
 class FormationStateMixin:
+    def _record_invitation_decision(self, request, actor, attitude):
+        """Give this revision's response history a causal timestamp order."""
+        prior = max(
+            (item.created_at for item in self.decisions.values()
+             if item.request_id == request.request_id and item.proposal_revision == request.proposal_revision),
+            default=None,
+        )
+        now = max(time.time(), request.updated_at)
+        if prior is not None and now <= prior:
+            now = math.nextafter(prior, math.inf)
+        decision = TeamFormationInvitationDecision(
+            decision_id=f"TFD-{uuid.uuid4().hex}", request_id=request.request_id,
+            proposal_revision=request.proposal_revision, agent_id=actor.agent_id,
+            attitude=attitude, created_at=now,
+        )
+        self.decisions[decision.decision_id] = decision
+        return decision
+
     def _stale_ready_drafts(
         self,
         request_id: str,

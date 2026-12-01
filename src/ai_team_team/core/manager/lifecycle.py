@@ -161,6 +161,11 @@ class LifecycleService:
         if manager._agent_registry.death_tasks:
             results = await asyncio.gather(*tuple(manager._agent_registry.death_tasks.values()), return_exceptions=True)
             publication_error = publication_error or next((result for result in results if isinstance(result, BaseException)), None)
+        batch_error = None
+        try:
+            manager._state.drain_auto_save_batches()
+        except BaseException as exc:
+            batch_error = exc
         # A restore finalizer reconstructs local activity indexes. Never sample
         # or close a mixture of the old indexes and newly published records.
         activity_error = None
@@ -173,7 +178,11 @@ class LifecycleService:
             await manager._activity.close()
         except BaseException as error:
             activity_error = error
-        await manager._memory.close()
+        cleanup_error = None
+        try:
+            await manager._memory.close()
+        except BaseException as exc:
+            cleanup_error = exc
         current = asyncio.current_task()
         audit_tasks = {
             task for task in manager.supervisor.active_tasks
@@ -223,7 +232,10 @@ class LifecycleService:
                 None,
             )
 
-        await manager._callbacks.close()
+        try:
+            await manager._callbacks.close()
+        except BaseException as exc:
+            cleanup_error = cleanup_error or exc
         reset_error: Optional[BaseException] = None
         try:
             await manager.broker.reset_processing_for_shutdown()
@@ -242,6 +254,8 @@ class LifecycleService:
                     agent._manager = None
         if reset_error is not None:
             raise reset_error
+        if batch_error is not None:
+            raise batch_error
         if publication_error is not None:
             raise publication_error
         if finalizer_error is not None:
@@ -252,6 +266,8 @@ class LifecycleService:
             raise activity_error
         if execution_error is not None:
             raise execution_error
+        if cleanup_error is not None:
+            raise cleanup_error
 
     @asynccontextmanager
     async def agent_invocation(self, agent: Agent, *, allow_runtime: bool = False):

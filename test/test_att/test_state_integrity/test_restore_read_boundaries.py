@@ -8,8 +8,10 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_team_team import StateRestoreError
+from ai_team_team import Agent, DatabaseOwnershipError, StateRestoreError
+from ai_team_team.database.persistence.lease import WriterLease
 from ai_team_team.database.persistence.store import DatabaseStore
+from test.test_att.test_runtime_contracts._fixtures import ScriptedModelClient
 
 from ._support import make_manager
 
@@ -119,6 +121,99 @@ class RestoreReadBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_repeated_cancel_keeps_restore_guard_until_reconciliation_finishes(self):
         await self._cancel_reconciliation_read(fail=False)
+
+    async def test_cancelled_preflight_releases_its_source_after_the_read_worker_finishes(self):
+        manager, primary, _ = make_manager(self)
+        source = str(Path(primary).with_name("candidate.sqlite").resolve())
+        await manager.save_state(source)
+        entered, release = threading.Event(), threading.Event()
+        read = manager._persistence._read
+
+        def pause_initial_read(path, reconcile=True):
+            if not reconcile:
+                entered.set()
+                if not release.wait(10):
+                    raise TimeoutError("The restore preflight was not released.")
+            return read(path, reconcile)
+
+        with patch.object(manager._persistence, "_read", pause_initial_read):
+            restore = asyncio.create_task(manager.load_state(source))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                for _ in range(3):
+                    restore.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(restore.done())
+                    self.assertTrue(manager._resources.blocked)
+                with self.assertRaises(DatabaseOwnershipError):
+                    WriterLease(source)
+                with self.assertRaisesRegex(RuntimeError, "restoring"):
+                    await manager.save_state(source)
+            finally:
+                release.set()
+                outcome, = await asyncio.gather(restore, return_exceptions=True)
+        self.assertIsInstance(outcome, asyncio.CancelledError)
+        self.assertEqual(manager.db_path, primary)
+        self.assertNotIn(source, manager._persistence._stores)
+        self.assertFalse(manager._resources.blocked)
+        with WriterLease(source):
+            pass
+        await manager.save_state(source)
+
+    async def test_rejected_source_releases_its_claim_and_can_be_adopted_after_binding(self):
+        owner, source, _ = make_manager(self)
+        unique_client = ScriptedModelClient()
+        owner.register_llm_client("checkpoint-model", unique_client)
+        owner.register_agent(Agent("Peer", "Fixture", unique_client))
+        await owner.save_state()
+        await owner.close()
+
+        manager, primary, _ = make_manager(self)
+        await manager.save_state()
+        root = manager.root_ai
+        with self.assertRaisesRegex(StateRestoreError, "checkpoint-model"):
+            await manager.load_state(source)
+        self.assertIs(manager.root_ai, root)
+        self.assertEqual(manager.db_path, primary)
+        with WriterLease(source):
+            pass
+        with self.assertRaises(DatabaseOwnershipError):
+            WriterLease(primary)
+
+        manager.register_llm_client("checkpoint-model", unique_client)
+        await manager.load_state(source)
+        self.assertEqual(manager.db_path, source)
+        self.assertIs(manager.agents["Peer"].llm_client, unique_client)
+        with self.assertRaises(DatabaseOwnershipError):
+            WriterLease(source)
+
+    async def test_failed_candidate_publication_does_not_poison_primary_writer(self):
+        manager, primary, _ = make_manager(self)
+        source = str(Path(primary).with_name("candidate.sqlite").resolve())
+        root = manager.root_ai
+        await manager.save_state()
+        await manager.save_state(source)
+        write = DatabaseStore.write
+
+        def fail_candidate(store, snapshot, **kwargs):
+            if (store.db_path == source and snapshot.get("_publication_operation")
+                    and snapshot["records"][0].values["status"] == "published"):
+                raise OSError("Injected candidate publication failure")
+            return write(store, snapshot, **kwargs)
+
+        with patch.object(DatabaseStore, "write", fail_candidate):
+            with self.assertRaisesRegex(StateRestoreError, "candidate publication failure"):
+                await manager.load_state(source)
+        self.assertIs(manager.root_ai, root)
+        self.assertEqual(manager.db_path, primary)
+        with WriterLease(source), closing(sqlite3.connect(source)) as database:
+            self.assertEqual(database.execute("SELECT status FROM publication_manifests").fetchall(), [("rolled_back",)])
+        manager.libraries[root.private_doc_library_id].write_file("Draft.md", "primary after rollback")
+        await manager.flush_state()
+        await manager.save_state()
+        await manager.close()
+        with closing(sqlite3.connect(primary)) as database:
+            self.assertEqual(database.execute("SELECT content FROM doc_lib_files").fetchall(), [("primary after rollback",)])
 
     async def test_reconciliation_failure_is_not_hidden_by_caller_cancellation(self):
         await self._cancel_reconciliation_read(fail=True)

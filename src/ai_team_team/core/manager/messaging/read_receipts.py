@@ -1,6 +1,7 @@
 """A prepared body read is not a delivered personal observation."""
 
 import asyncio
+import contextvars
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -74,7 +75,9 @@ class ReadReceiptMixin:
                 with self.manager._resources.settlement():
                     prepared = self.manager._records.index[view.identity]
                     proof = {"operation_id": operation_id, "prepared": thaw(prepared.values), "previous": thaw(view.values)}
-                    compensation = asyncio.create_task(self.manager._records.commit((previous,), allow_closing=True,
-                        read_compensations=(proof,)))
+                    compensation = asyncio.create_task(
+                        self.manager._records.commit((previous,), allow_closing=True, read_compensations=(proof,)),
+                        context=contextvars.Context(), name="att-chat-read-compensation",
+                    )
                     await settle_commit(compensation)
             raise
