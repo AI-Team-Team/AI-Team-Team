@@ -40,6 +40,8 @@ This waits for the Agent's actual idle choice; it is not a Host command to force
 
 `execute_agent_interaction(person, prompt, team=None)` instead delivers a personal instruction and observes an answer from the same activity.
 
+The answer observer is registered when the addressed instruction commits, before a continuing Agent can answer it.
+
 Cancelling an answer or checkpoint observer does not cancel the person, undo an accepted operation, or acknowledge an unread source.
 
 ### Continuing Across Several Matters
@@ -162,9 +164,13 @@ Supplied day, hour, and minute components must be positive integers; omit unused
 
 The Host's default total bounds are five minutes through two days.
 
-Early conditions may refer to an authorized team source, a registered Agent, or an execution owned by the sleeping person.
+Early conditions may refer to a current AgentTeam membership, an active ordinary Agent, or an execution owned by the sleeping person.
 
-An ordinary reminder wakes sleep early only when it matches an admitted condition and is otherwise eligible for presentation.
+An ordinary reminder wakes sleep early only when its trusted source type and ID match an admitted condition and the reminder is eligible for presentation.
+
+Initial team instructions follow the same rule as ordinary mail from the new AgentTeam, and each recipient's admission is independent.
+
+Unattributed mail remains available in the personal inbox, and the finite countdown still applies when an early-wake source becomes unavailable.
 
 Protected membership, position, permission, health, and interruption notices bypass personal suppression.
 

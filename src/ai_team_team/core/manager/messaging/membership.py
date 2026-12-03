@@ -9,11 +9,13 @@ from .membership_staging import MembershipChange
 
 class MembershipMixin:
     @asynccontextmanager
-    async def membership_transaction(self, team, *, actor=None):
+    async def membership_transaction(self, team, *, actor=None, authority_check=None):
         """Adapt existing consent/administration workflows to receipt publication."""
         from .base import identity
         actor = actor or self.manager._active_tool_agent.get() or self.manager.root_ai
         async with team.state_lock:
+            if authority_check is not None:
+                authority_check()
             operation_id = identity("MEMBERSHIP")
             change = MembershipChange(self.manager, team)
             try:
@@ -27,7 +29,7 @@ class MembershipMixin:
                 await change.prepare()
                 await self.replace_members(team, change.members, actor=actor, locked=True,
                     dirty=dirty, operation_id=operation_id, registrations=change.registrations,
-                    proposals=change.proposals, mail_specs=change.mail_specs)
+                    proposals=change.proposals, mail_specs=change.mail_specs, authority_check=authority_check)
             finally:
                 await change.release()
 
@@ -42,14 +44,18 @@ class MembershipMixin:
                     view_kind="frozen", departure_cutoff=closed[view.values["interval_id"]]))
         return frozen
 
-    async def replace_members(self, team, members, *, actor=None, locked=False, dirty=None, operation_id=None, mail_specs=(), registrations=None, proposals=None):
+    async def replace_members(self, team, members, *, actor=None, locked=False, dirty=None, operation_id=None,
+                              mail_specs=(), registrations=None, proposals=None, authority_check=None):
         """Internal accepted-consent adapter; callers retain their domain authority checks."""
         if locked:
-            return await self._replace_members_locked(team, members, actor=actor, dirty=dirty, operation_id=operation_id, mail_specs=mail_specs, registrations=registrations, proposals=proposals)
+            return await self._replace_members_locked(team, members, actor=actor, dirty=dirty, operation_id=operation_id, mail_specs=mail_specs,
+                registrations=registrations, proposals=proposals, authority_check=authority_check)
         async with team.state_lock:
-            return await self._replace_members_locked(team, members, actor=actor, dirty=dirty, operation_id=operation_id, mail_specs=mail_specs, registrations=registrations, proposals=proposals)
+            return await self._replace_members_locked(team, members, actor=actor, dirty=dirty, operation_id=operation_id, mail_specs=mail_specs,
+                registrations=registrations, proposals=proposals, authority_check=authority_check)
 
-    async def _replace_members_locked(self, team, members, *, actor=None, dirty=None, operation_id=None, mail_specs=(), registrations=None, proposals=None):
+    async def _replace_members_locked(self, team, members, *, actor=None, dirty=None, operation_id=None,
+                                      mail_specs=(), registrations=None, proposals=None, authority_check=None):
         manager = self.manager
         registrations = registrations or {}
         staged_agents = {owner: item.agent for owner, item in registrations.items()}
@@ -73,6 +79,8 @@ class MembershipMixin:
             await gates.enter_async_context(manager._activity.lock)
             manager._activity.check_open()
             actor = self.actor(actor)
+            if authority_check is not None:
+                authority_check()
             for identifier in identifiers:
                 if identifier not in registrations:
                     manager._activity.require_agent(identifier)
@@ -126,7 +134,8 @@ class MembershipMixin:
                 notice_ids = (*protected_ids, *notice_ids)
                 return await manager._records.commit((*records, *arrivals), dirty=dirty, notifications=notice_ids,
                     operation_id=operation_id, team_memberships={team.team_id: identifiers},
-                    agent_registrations=registrations, team_proposals={team.team_id: proposals} if proposals is not None else None)
+                    agent_registrations=registrations, team_proposals={team.team_id: proposals} if proposals is not None else None,
+                    authority_check=authority_check)
             finally:
                 if operation_id not in manager._records.receipts:
                     for event_id in event_ids:

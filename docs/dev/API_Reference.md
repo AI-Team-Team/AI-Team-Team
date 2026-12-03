@@ -97,6 +97,8 @@ Master orchestrator managing the overall ATT topology, dynamic presets, tool reg
 Existing Agent inputs return a persistent `TeamFormationRequest`; accepted identities are revalidated before the staged commit, and membership stores only the team/Agent relationship.
 `bootstrap_agent_team()` is the explicit audited host-only provisioned-topology bypass and is not registered as a tool.
 
+`await create_agent_team_async()` waits for the authoritative creation or invitation receipt through the same transaction used by the Agent creation tools.
+
 Formation consent is revision-scoped.
 
 `revise_team_formation()` commits material snapshots and resets retained invitations.
@@ -157,6 +159,7 @@ Per-callback observation tasks isolate self-cancellation from the ordered dispat
     The reserved `att_manager` reference is installed automatically and cannot be overwritten.
     Custom tools bind their Host dependencies explicitly rather than requesting injection through a parameter name.
   * `create_agent_team(...) -> AgentTeam | TeamFormationRequest`
+  * `await create_agent_team_async(creator, **options) -> AgentTeam | TeamFormationRequest`
     Validates all-new creation before mutation or opens a consent request without creating team entities when existing identities participate.
   * `bootstrap_agent_team(...) -> AgentTeam`
     Performs explicit trusted-host topology provisioning, preserves every Agent-owned field, and emits a durable administrative audit event.

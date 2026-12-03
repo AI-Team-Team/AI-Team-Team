@@ -10,6 +10,17 @@ from ai_team_team.library_paths import PathSpellingError
 
 
 class LibraryAccessMixin:
+    def is_publicly_discoverable(self, library: DocumentLibrary) -> bool:
+        if library.library_kind != "team" or not library.is_public_visible:
+            return False
+        owner = self.manager.teams.get(library.owner_team_id)
+        return owner is not None and owner.team_kind == "ordinary" and not getattr(owner, "_publication_pending", False)
+
+    def public_libraries(self) -> tuple[DocumentLibrary, ...]:
+        """Read the same published directory for display and captured provenance."""
+        with self.manager._snapshot_lock:
+            return tuple(library for library in self.manager.libraries.values() if self.is_publicly_discoverable(library))
+
     def check_library_access(
         self, team_id: str, lib_id: str, path: str, required_permission: str
     ) -> bool:

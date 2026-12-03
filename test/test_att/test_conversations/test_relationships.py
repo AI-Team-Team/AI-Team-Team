@@ -1,13 +1,43 @@
 """History is retained independently from current pair-owned delivery authority."""
 
 import asyncio
+from pathlib import Path
 from unittest.mock import patch
 
 from ai_team_team import ToolBusinessError
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
 from ._support import ChatTestCase
 
 
 class RelationshipTests(ChatTestCase):
+    async def test_friendship_mail_and_request_publish_at_the_same_receipt(self):
+        barrier = AsyncBarrier()
+        commit = self.manager._records.commit
+
+        async def hold(rows, **kwargs):
+            if any(row.table_name == "friendship_requests" for row in rows):
+                await barrier.pause()
+            return await commit(rows, **kwargs)
+
+        export = str(Path(self.path).with_name("other-checkpoint.sqlite"))
+        with patch.object(self.manager._records, "commit", hold):
+            sending = asyncio.create_task(self.manager.request_friendship(self.other.agent_id, actor=self.root))
+            try:
+                await barrier.wait_entered()
+                self.assertFalse(self.manager.list_agent_inbox(self.other.agent_id))
+                self.assertFalse(self.manager.list_friendship_requests(actor=self.other))
+                await self.manager.save_state(export)
+                state = await self.manager._persistence.read(export)
+                self.assertFalse(state["agent_inboxes"].get(self.other.agent_id))
+                self.assertNotIn("friendship_requests", {row.table_name for row in state["records"]})
+            finally:
+                barrier.release()
+                result = await sending
+        (mail,) = self.manager.list_agent_inbox(self.other.agent_id)
+        self.assertEqual(mail.payload["request_id"], result.request_id)
+        await self.manager.mark_agent_inbox_read(self.other.agent_id, [mail.message_id])
+        self.assertEqual(self.manager.list_friendship_requests(actor=self.other)[0].status, "pending")
+
     async def friendship(self):
         request = await self.manager.request_friendship(self.other.agent_id, actor=self.root)
         await self.manager.respond_friendship(request.request_id, "accept", actor=self.other)

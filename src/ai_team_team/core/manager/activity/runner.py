@@ -429,6 +429,7 @@ class RunnerMixin(ForegroundToolMixin):
                         session.sleep_deadline,
                     ) = previous
                     session.pending_intent = None
+                    session.pending_sleep_bounds = None
                     session.pending_scope = None
                 raise
             self.finish_boundary(session)
@@ -443,6 +444,7 @@ class RunnerMixin(ForegroundToolMixin):
         if session.pending_scope is not None:
             session.scope = session.pending_scope
         session.pending_intent = None
+        session.pending_sleep_bounds = None
         session.pending_scope = None
         if not self.closing:
             if session.intent == "sleep":

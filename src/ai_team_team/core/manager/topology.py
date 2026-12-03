@@ -230,7 +230,8 @@ class TopologyService:
         """Render actual organizational forests without an invented Root edge."""
         with self.lock:
             active = {key: team for key, team in self.manager.teams.items()
-                if team.team_kind == "ordinary" and getattr(team, "_lifecycle_state", "active") == "active"}
+                if team.team_kind == "ordinary" and getattr(team, "_lifecycle_state", "active") == "active"
+                and not getattr(team, "_publication_pending", False)}
             lines = ["Organizational forest"]
             def traverse(team, indent):
                 lines.append(f"{indent}- {team.team_id} (Purpose: {team.team_purpose} | Progress: {team.team_progress}) [Depth {team.depth}]")

@@ -69,9 +69,10 @@ class FormationCreationMixin:
             return self.manager._topology.resolve_parent(ApprovalPrincipal(kind="agent", principal_id=request.parent_agent_id))
         if request.parent_team_id is None:
             return None
-        parent = self.manager.teams.get(request.parent_team_id)
-        if parent is None:
-            raise ValueError("The intended parent AgentTeam no longer exists.")
+        from ....communication import ApprovalPrincipal
+        parent = self.manager._topology.resolve_parent(
+            ApprovalPrincipal(kind="agent_team", principal_id=request.parent_team_id)
+        )
         self.manager._team_creation.validate_creation_depth(parent)
         return parent
 
@@ -237,7 +238,7 @@ class FormationCreationMixin:
             if creation_committed and team is not None:
                 team._publication_pending = False
                 team._creation_publication = None
-                self.schedule_initial_arrivals(team)
+                manager._team_creation.finish_creation(team)
 
         manager._emit_callback(
             "on_system_event",

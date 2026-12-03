@@ -1,14 +1,67 @@
 """Incident authority is revalidated after waiting for an unrelated commit."""
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from ai_team_team.core.health import HealthSubject
 from test.test_att.test_agent_activity._support import ActivityTestCase
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
 from ._lock_support import ObservedLock
 
 
 class IncidentAuthorityPublicationTests(ActivityTestCase):
+    async def test_incident_delivery_stages_the_journal_with_its_notice(self):
+        manager = self.manager
+        team = manager.create_agent_team(self.root, parent=self.root)
+        incident = await manager.supervisor.record_incident(HealthSubject(kind="agent_team", subject_id=team.team_id),
+            "exact-outbox", {"kind": "host"}, occurrence_id="needs-attention", delivery_mode="queue")
+        barrier = AsyncBarrier()
+        commit = manager._records.commit
+
+        async def hold(records, **kwargs):
+            if (kwargs.get("operation_id") or "").startswith("HEALTH-NOTICE-"):
+                await barrier.pause()
+            return await commit(records, **kwargs)
+
+        with patch.object(manager._records, "commit", hold):
+            delivery = asyncio.create_task(manager.supervisor.deliver_incident(incident, "queue"))
+            try:
+                await barrier.wait_entered()
+                self.assertFalse(any(event.event_type == "health_incident" for event in manager._memory.events.values()))
+                path = str(Path(self.workspace.name, "pending-health.sqlite"))
+                await manager.save_state(path)
+                snapshot = await manager._persistence.read(path)
+                self.assertFalse(any(event["event_type"] == "health_incident" for event in snapshot["memory_events"]))
+                self.assertFalse(self.records("agent_notifications"))
+            finally:
+                barrier.release()
+                await delivery
+        (notice,) = self.records("agent_notifications")
+        self.assertIn(notice.values["system_event_id"], manager._memory.events)
+        self.assertFalse(self.records("activity_admissions"))
+
+    async def test_one_deceased_recipient_does_not_strand_the_rest_of_its_parent_team(self):
+        manager = self.manager
+        parent = manager.create_agent_team(self.root)
+        child = manager.create_agent_team(self.root, parent=parent)
+        dead = parent.members[0]
+        incident = await manager.supervisor.record_incident(HealthSubject(kind="agent_team", subject_id=child.team_id),
+            "changing-recipients", {"kind": "host"}, occurrence_id="needs-attention", delivery_mode="queue")
+        activity = ObservedLock(manager._activity.lock)
+        with patch.object(manager._activity, "lock", activity), patch.object(manager._activity, "schedule_notice"):
+            async with activity:
+                death = asyncio.create_task(manager.mark_agent_dead(dead.agent_id, confirm=True))
+                async with asyncio.timeout(5):
+                    while dead.agent_id not in manager._agent_registry.death_tasks:
+                        await asyncio.sleep(0)
+                await activity.wait_for_attempt(manager._agent_registry.death_tasks[dead.agent_id])
+                delivery = asyncio.create_task(manager.supervisor.deliver_incident(incident, "queue"))
+                await activity.wait_for_attempt(delivery)
+            await asyncio.gather(death, delivery)
+        notices = [row for row in self.records("agent_notifications") if row.values["classification"] == "health"]
+        self.assertEqual({row.values["agent_id"] for row in notices}, {person.agent_id for person in parent.members})
+        self.assertEqual(len(notices), 2)
     async def assert_parent_change_fences(self, action, *, durable):
         if durable:
             self.manager = self.make_manager(self.root, durable=True)

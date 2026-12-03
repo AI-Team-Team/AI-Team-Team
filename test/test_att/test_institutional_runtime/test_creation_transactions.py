@@ -6,11 +6,108 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from ai_team_team import Agent, StatePersistenceError, TeamFormationRequest, TeamFormationRevisionPatch
 from test.test_att.test_agent_activity._support import ActivityTestCase
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
 from ._lock_support import ObservedLock
 
 
 class CreationTransactionTests(ActivityTestCase):
+    async def test_awaited_host_creation_keeps_provisional_files_and_team_out_of_export(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        await self.manager.save_state()
+        barrier = AsyncBarrier()
+        commit = self.manager._records.commit
+
+        async def hold(records, **kwargs):
+            if (kwargs.get("operation_id") or "").startswith("TEAM-CREATION-"):
+                await barrier.pause()
+            return await commit(records, **kwargs)
+
+        with patch.object(self.manager._records, "commit", hold):
+            creation = asyncio.create_task(self.manager.create_agent_team_async(
+                self.root, initial_docs={"brief.txt": "Accepted when the team is committed."}))
+            try:
+                await barrier.wait_entered()
+                staged = next(iter(self.manager.teams.values()))
+                self.assertNotIn(staged.team_id, self.manager.render_topology_tree())
+                self.assertFalse(creation.done())
+                exported = str(Path(self.workspace.name, "during-creation.sqlite"))
+                await self.manager.save_state(exported)
+                state = await self.manager._persistence.read(exported)
+                self.assertFalse(state["teams"])
+                self.assertEqual(len(state["agents"]), 1)
+                self.assertFalse(any(event["agent_id"] in {person.agent_id for person in staged.members}
+                    for event in state["memory_events"]))
+            finally:
+                barrier.release()
+                team = await creation
+
+        state = await self.manager._persistence.read(self.manager.db_path)
+        self.assertEqual([row["team_id"] for row in state["teams"]], [team.team_id])
+        self.assertEqual(len(state["agents"]), 4)
+        self.assertIn(team.team_id, self.manager.render_topology_tree())
+        self.assertEqual(Path(team.doc_library.root_dir, "brief.txt").read_text(), "Accepted when the team is committed.")
+
+    async def test_awaited_proposal_publishes_invitations_without_new_membership(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        invitee = self.manager.register_agent(Agent("Peer", "Researcher", self.client))
+        await self.manager.save_state()
+        with patch.object(self.manager._activity, "schedule_notice"):
+            accepted = await self.manager.create_agent_team_async(self.root, existing_members=[invitee],
+                member_configs={"NewA": {"model": "fixture"}, "NewB": {"model": "fixture"}})
+        self.assertIsInstance(accepted, TeamFormationRequest)
+        self.assertEqual(accepted.status.value, "collecting_responses")
+        self.assertFalse(self.manager.teams)
+        state = await self.manager._persistence.read(self.manager.db_path)
+        self.assertEqual([row["request_id"] for row in state["formation_requests"]], [accepted.request_id])
+        self.assertEqual(state["agent_inboxes"][invitee.agent_id][0]["payload"]["request_id"], accepted.request_id)
+        self.assertFalse(state["teams"])
+
+    async def test_conflicting_empty_creation_specs_cannot_reach_a_checkpoint(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        invitee = manager.register_agent(Agent("Peer", "Researcher", self.client))
+        await manager.save_state()
+        roles = [("NewA", "Researcher"), ("NewB", "Reviewer")]
+        configs = {name: {"model": "fixture"} for name in ("NewA", "NewB")}
+        with patch.object(manager._activity, "schedule_notice"):
+            for role_specs, member_configs in ((roles, {}), ([], configs)):
+                with self.subTest(roles=role_specs, member_configs=member_configs):
+                    with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+                        await manager.create_agent_team_async(self.root, existing_members=[invitee],
+                            roles_and_presets=role_specs, member_configs=member_configs)
+            self.assertFalse(manager.list_agent_inbox(invitee.agent_id))
+            self.assertFalse(manager._formations.requests)
+            request = await manager.create_agent_team_async(self.root, existing_members=[invitee], roles_and_presets=roles)
+            with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+                await manager.revise_team_formation(request.request_id, actor=self.root, base_revision=1,
+                    changes=TeamFormationRevisionPatch(member_configs={}))
+            await manager.load_state(manager.db_path)
+        restored = manager.get_team_formation(request.request_id)
+        self.assertEqual(restored, request)
+        self.assertEqual(len(manager.list_team_formation_revisions(request.request_id)), 1)
+        self.assertEqual(len(manager.list_agent_inbox(invitee.agent_id)), 1)
+
+    async def test_awaited_creation_with_failed_submission_withdraws_team_files_and_proposal(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        invitee = self.manager.register_agent(Agent("Peer", "Researcher", self.client))
+        await self.manager.save_state()
+        before = set(self.manager._agents_by_id), set(self.manager.libraries), set(self.manager._memory.events)
+        directories = set(Path(self.workspace.name, ".att_doc_libs").iterdir())
+        with patch.object(self.manager._persistence, "submit", side_effect=StatePersistenceError("Rejected receipt")):
+            for existing in (None, [invitee]):
+                with self.subTest(existing=bool(existing)), self.assertRaisesRegex(StatePersistenceError, "Rejected receipt"):
+                    await self.manager.create_agent_team_async(self.root, existing_members=existing,
+                        initial_docs={"brief.txt": "Withdrawn on rejection."},
+                        member_configs={name: {"model": "fixture"} for name in ("A", "B", "C")})
+        self.assertEqual((set(self.manager._agents_by_id), set(self.manager.libraries), set(self.manager._memory.events)), before)
+        self.assertEqual(set(Path(self.workspace.name, ".att_doc_libs").iterdir()), directories)
+        self.assertFalse(self.manager._memory.provisional_events)
+        self.assertFalse(self.manager.teams or self.manager._formations.requests)
+        self.assertFalse(self.manager._inbox._staged_mail_ids)
+        self.assertFalse(self.manager.list_agent_inbox(invitee.agent_id))
+
     def parent_and_proposal(self, *, agent_creator=False, task=None):
         parent = self.manager.bootstrap_agent_team(self.root, existing_members=[self.root],
             member_configs={"Parent1": {}, "Parent2": {}, "Parent3": {}})

@@ -1,6 +1,7 @@
 import asyncio
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from ai_team_team import (
     ATTConfig,
@@ -10,6 +11,7 @@ from ai_team_team import (
     ParentApprovalCommunicationConfig,
 )
 from test.governance_client import PersonalGovernanceClient, settle_governance_activity
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
 
 
 class GovernanceCaseTests(unittest.IsolatedAsyncioTestCase):
@@ -92,6 +94,31 @@ class GovernanceCaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.manager._governance.cases[item.case_id].ballots), 1)
         self.assertNotIn(removed.agent_id, current.voter_agent_ids)
         self.assertFalse(current.ballots)
+
+    async def test_two_membership_changes_while_renewal_waits_keep_the_current_electorate(self):
+        team, request, original = await self.setup_case()
+        barrier = AsyncBarrier()
+        acquire = self.manager._activity.lock.acquire
+
+        async def delay_renewal():
+            if asyncio.current_task().get_name().startswith("att-governance-renew:"):
+                await barrier.pause()
+            return await acquire()
+
+        added = [self.manager.register_agent(Agent(name, "Member", self.client)) for name in ("First", "Second")]
+        with patch.object(self.manager._activity.lock, "acquire", delay_renewal):
+            try:
+                await self.manager._messaging.replace_members(team, [*team.members, added[0]], actor=self.root)
+                await barrier.wait_entered()
+                await self.manager._messaging.replace_members(team, [*team.members, added[1]], actor=self.root)
+            finally:
+                barrier.release()
+            await self.settle()
+        renewed = self.manager._governance.latest("communication", request.request_id, original.principal)
+        self.assertNotEqual(renewed.case_id, original.case_id)
+        self.assertTrue(self.manager._governance.electorate_valid(renewed))
+        self.assertTrue({person.agent_id for person in added}.issubset(renewed.voter_agent_ids))
+        self.assertEqual(self.manager._governance.cases[original.case_id].status, "SUPERSEDED")
 
     async def test_tie_creates_new_round_without_deleting_history(self):
         team, request, item = await self.setup_case(parent_size=5)

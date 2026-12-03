@@ -443,7 +443,11 @@ Loading a SQLite checkpoint adopts durable mode after successful publication.
   Custom tool dependencies require explicit Host binding, such as the [closure example](../Tool_System.md#6-host-runtime-dependencies-tools_context); a `context` parameter alone does not inject resources.
 * **`create_agent_team(...) -> AgentTeam | TeamFormationRequest`**
   Creates an all-new AgentTeam immediately when only new-Agent specifications are present.
+  Select one of `member_configs` and `roles_and_presets` when supplying an explicit new-member configuration.
   Supplying `existing_members`, `existing_member_ids`, or `initiator_joins=True` creates persistent invitations instead; only accepted Agents may enter the final membership, and joining changes no Agent-owned field.
+* **`await create_agent_team_async(creator, **options) -> AgentTeam | TeamFormationRequest`**
+  Takes the same creation options as keyword arguments and waits for the new team or invitation proposal to commit.
+  With SQLite persistence, a successful return confirms that operation is durable.
 * **`bootstrap_agent_team(creator, **kwargs) -> AgentTeam`**
   Performs explicitly trusted host topology initialization without interactive consent and emits a `trusted_team_bootstrap` audit event.
   This administrative API is never available to Agent tools and should not replace ordinary formation.
@@ -821,7 +825,8 @@ Neither the global directory nor the full topology is automatically injected int
 ### Spawning & Communication
 
 * **`dispatch_subagent(task: str, team_purpose: str, member_configs: Optional[dict] = None, existing_member_ids: Optional[List[str]] = None, system_instructions: str = "", is_public_visible: bool = False, initial_documents: Optional[dict] = None, initiator_joins: bool = False, unanimous_acceptance_action: str = "require_confirmation", late_join_policy: str = "disabled") -> str`**
-  Returns creation references immediately for an all-new child, or `PENDING_RESPONSES` with an exact-consent request for existing identities; initial instructions are addressed mail, not synchronously awaited child work or a completion certificate.
+  Returns `CREATED` for an accepted all-new child or `PENDING_RESPONSES` for an accepted exact-consent proposal.
+  Initial instructions arrive as ordinary addressed mail after acceptance.
 * **`list_agent_inbox(unread_only: bool = True) -> str`** / **`mark_agent_inbox_read(message_ids: Optional[List[str]] = None) -> str`**
   Lists or acknowledges persistent notifications for the current invocation-scoped Agent identity.
 * **`open_agent_mail(message_id: str) -> JSON`**
@@ -832,7 +837,7 @@ Neither the global directory nor the full topology is automatically injected int
 * **`list_governance_requests(pending_only: bool = True) -> JSON`**
   Lists the current Agent's eligible cases, including outstanding requests whose emails have already been marked read.
 * **`propose_team_formation(proposal, organizational_parent="none") -> JSON`**
-  Publishes the initiator's validated design directly without a mandatory draft.
+  Publishes the initiator's validated design directly and returns after the team or invitation proposal commits.
 * **`prepare_team_formation_draft(objective, candidate, request_id=None, organizational_parent="none") -> JSON`** / **`inspect_team_formation_draft(draft_id) -> JSON`** / **`publish_team_formation_draft(draft_id) -> JSON`**
   Validate, inspect, and explicitly publish the current person's own optional artifact; parent choices are `none`, `self`, or `current_team`.
 * **`inspect_team_formation(request_id: str) -> str`** / **`revise_team_formation(request_id: str, base_revision: int, changes: TeamFormationRevisionPatch) -> str`**
@@ -935,7 +940,7 @@ See [Managed Link Availability](../Gated_Reading.md#managed-link-availability) f
 * **`update_library_metadata(lib_id: str, description: Optional[str] = None, is_public: Optional[bool] = None) -> str`**
   Updates description or visibility of a library owned by the caller's team.
 * **`list_public_libraries() -> str`**
-  Lists all document libraries registered as publicly visible.
+  Lists publicly visible DocLibs whose owning AgentTeams have been accepted.
 * **`grant_library_permission(lib_id: str, path: str, target_team_id: str, permission: str) -> str`**
   Grants access (`"READ"` or `"WRITE"`) to a target team for a path segment in the library.
 * **`revoke_library_permission(lib_id: str, path: str, target_team_id: str) -> str`**

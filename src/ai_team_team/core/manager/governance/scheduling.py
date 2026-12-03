@@ -69,9 +69,11 @@ class GovernanceSchedulingMixin:
         self.track(f"resolve:{item.case_id}", self.resolve(item.case_id))
 
     def memberships_changed(self, team_ids):
+        self.manager._failover.memberships_changed(team_ids)
         for item in tuple(self.cases.values()):
             if (item.principal.kind == "agent_team" and item.principal.principal_id in team_ids
-                    and self.business_pending(item) and not self.electorate_valid(item)):
+                    and self.business_pending(item) and not self.electorate_valid(item)
+                    and self.latest(item.business_kind, item.business_id, item.principal) is item):
                 self.track(f"renew:{item.business_kind}:{item.business_id}:{item.principal.key}",
                     self.create_case(item.principal, item.business_kind, item.business_id, item.prompt,
                         candidates=item.candidates, metadata=item.metadata, expires_at=item.expires_at))
@@ -103,6 +105,10 @@ class GovernanceSchedulingMixin:
 
     def resume(self):
         for item in self.cases.values():
+            if (item.business_kind != "failover" and item.principal.kind == "agent_team"
+                    and self.business_pending(item) and not self.electorate_valid(item)):
+                self.memberships_changed({item.principal.principal_id})
+                continue
             if item.status in {"APPROVED", "DENIED"} and item.business_kind != "failover":
                 self.schedule_resolution(item)
             elif item.status == "PENDING" and item.business_kind != "failover":

@@ -145,7 +145,13 @@ class ViewMixin:
             for preview in self.reminder_items(actor, respect_suppression=True, live_only=True):
                 reminders.setdefault(preview.message_id, []).append(preview)
         for (source, is_team), items in sorted(groups.items()):
-            lines.append(f"{'AgentTeam' if is_team else 'Direct chat'} {source}: {len(items)} unread messages (previews do not mark read).")
+            if is_team:
+                label = f"AgentTeam {source}"
+            else:
+                pair = index[("direct_relationships", (source,))]
+                other = "b" if self.side(pair, actor.agent_id) == "a" else "a"
+                label = f"Direct chat with Agent {pair.values[f'agent_{other}_id']}"
+            lines.append(f"{label}: {len(items)} unread messages (previews do not mark read).")
             references.append({"source_kind": "chat_summary", "conversation_id": source,
                                "unread_count": len(items), "message_ids": [item.message_id for item in items[:self.manager.config.conversations.summary_preview_limit]]})
             setting = "team_details" if is_team else "direct_details"

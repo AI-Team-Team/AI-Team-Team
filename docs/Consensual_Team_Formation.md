@@ -18,6 +18,12 @@ The governing invariant is:
 Calling `manager.create_agent_team(...)` with only new-Agent specifications still returns an `AgentTeam` immediately.
 Supplying an existing Agent or `initiator_joins=True` returns a `TeamFormationRequest` without creating an AgentTeam, new Agents, DocLibs, membership rows, or team directories.
 
+Use `await manager.create_agent_team_async(...)` when the Host needs the new team or invitation proposal to be accepted before the call returns.
+
+The awaitable entry point and the Agent tools follow the same creation and consent rules, and in SQLite mode they wait for their own durable commit receipt.
+
+An all-new team returns an accepted `AgentTeam`, while a proposal involving existing people returns an accepted `TeamFormationRequest`.
+
 The trusted host-only `manager.bootstrap_agent_team(...)` API is the explicit exception for provisioned topology initialization.
 It bypasses interactive consent, emits a `trusted_team_bootstrap` audit event, and is never registered as an Agent-callable tool.
 
@@ -29,6 +35,12 @@ Formation invitations and results are delivered to the Agent identity because th
 The runtime presents eligible invitation notifications as bounded references at personal checkpoints.
 
 Agents can inspect the referenced mail explicitly with `open_agent_mail`; notification presentation, mail read receipts, and invitation attitudes remain independent.
+
+Formation results such as creation, removal of an invitation, and abandonment commit with their addressed ordinary mail.
+
+Retained or archived Agents keep these messages in their existing inbox and can read them after reactivation.
+
+The commit order resolves concurrent death and delivery, preserving each message accepted during the recipient's lifetime.
 
 Audit-scoped supervisory Agents are registered for the lifetime of their managed supervisory AgentTeam, but they do not receive ordinary business tools or invitations; their identities are removed after the audit while audit evidence remains durable.
 
@@ -82,6 +94,10 @@ A stale response, creation, abandonment, or late-join decision returns `STALE_RE
 Only the original initiating Agent may revise an open proposal.
 A material change creates one immutable `TeamFormationRevision`, increments the revision exactly once, recomputes both the normalized content fingerprint and revision-bound fingerprint, resets all retained invitations to `no_response`, notifies retained and added invitees, and notifies removed invitees that their invitation ended.
 All fields that define the resulting AgentTeam are material; initiator and creator provenance cannot be revised.
+
+Supply either `member_configs` or `roles_and_presets` for new members, including when a supplied collection is empty.
+
+To switch between the two forms in a revision, set the previous field to `None` in the same revision.
 
 A no-op revision returns `UNCHANGED` without a write, notification, revision increment, or consent reset.
 Decisions remain append-only history bound to the revision on which they were expressed, including an explicit `None` decision recorded as `no_response`.
@@ -144,8 +160,7 @@ The proposal chooses one unanimous-acceptance behavior:
 
 When a proposal has no external invitees, includes the initiator, selects `auto_create`, and already satisfies every live team-creation constraint, ATT schedules the same validated formation commit immediately because no invitation response exists to trigger it.
 
-Abandonment is terminal and notifies every invitee.
-It creates no team entities or files.
+Abandonment is terminal and sends ordinary outcome mail to each living invitee, including retained and archived invitees.
 
 ## Late Joining
 
@@ -167,6 +182,8 @@ An initiator may explicitly join its proposed AgentTeam.
 ATT commits formation without synchronously nesting another invocation inside the formation tool call.
 
 If the proposal includes initial instructions, ATT retains addressed mail and admits eligible personal activity after creation without waiting for child business work.
+
+Each recipient follows the ordinary mail and wake rules independently, and an eligible initial notice can start activity in the new team's scope while that person remains a member.
 
 Creation references certify only creation, not business completion.
 
@@ -198,6 +215,10 @@ The same receipt boundary applies to revisions, invitation responses, abandonmen
 Persistence schema 17 stores Agent inbox messages, current formation projections, immutable revision snapshots, append-only invitation decisions, detached drafts, timestamps, completion policy, late-join policy, and the resulting team reference.
 
 Restore validates complete contiguous revision history, exact fingerprints and material fields, creator provenance, decision-to-revision membership, draft publication provenance, and every related identity reference in detached staging; malformed data raises `StateRestoreError` without changing the current manager or its Agent inboxes and DocLibs.
+
+Historical revisions and terminal formations preserve the original model alias as evidence.
+
+Current proposals that can create a team and ready candidates require a usable binding, which ATT checks again when accepting creation.
 
 Personal inbox delivery, opening, and read receipts remain independent of all four formation attitudes.
 

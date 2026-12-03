@@ -45,7 +45,7 @@ class GovernanceCaseMixin:
         metadata=None,
         expires_at=None,
     ):
-        async with self.lock, self.stage() as candidate:
+        async with self.lock, self.manager._activity.lock, self.stage() as candidate:
             if self.manager._closing or self.manager._restore_in_progress:
                 raise RuntimeAdmissionClosedError(
                     "ATTManager cannot accept governance cases during shutdown or restore."
@@ -56,8 +56,6 @@ class GovernanceCaseMixin:
             if principal.kind == "agent_team" and set(bindings) != set(voter_ids):
                 return None
             if not voter_ids or len(voter_ids) != len(set(voter_ids)):
-                return None
-            if set(voter_ids) != {agent.agent_id for agent in self.electorate(principal)}:
                 return None
             previous = self.latest(business_kind, business_id, principal)
             # A closed business request cannot be revived by another discussion.
@@ -118,17 +116,18 @@ class GovernanceCaseMixin:
             dirty["agent_inboxes"].update(voter_ids)
             operation_id = f"CASE-{item.case_id}"
             notice_ids = ()
+            def validate_admission():
+                if not self.electorate_valid(item) or not self.business_pending(item):
+                    raise _CaseAdmissionChanged
+
             try:
-                async with self.manager._activity.lock:
-                    if not self.electorate_valid(item) or not self.business_pending(item):
-                        raise _CaseAdmissionChanged
-                    records, notice_ids = self.manager._activity.mail_records(set(voter_ids))
-                    if business_kind == "failover":
-                        from ..activity.values import capture
-                        records.append(capture(self.manager, "resource_decisions", attempt_id=business_id,
-                            decision_case_id=item.case_id))
-                    await self.manager._records.commit(records, dirty=dirty, notifications=notice_ids,
-                        operation_id=operation_id, governance_state=candidate)
+                records, notice_ids = self.manager._activity.mail_records(set(voter_ids))
+                if business_kind == "failover":
+                    from ..activity.values import capture
+                    records.append(capture(self.manager, "resource_decisions", attempt_id=business_id,
+                        decision_case_id=item.case_id))
+                await self.manager._records.commit(records, dirty=dirty, notifications=notice_ids,
+                    operation_id=operation_id, governance_state=candidate, authority_check=validate_admission)
             except BaseException as error:
                 if operation_id not in self.manager._records.receipts:
                     self.cases.pop(item.case_id, None)

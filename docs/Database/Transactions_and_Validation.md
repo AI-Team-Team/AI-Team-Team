@@ -84,6 +84,10 @@ The unrelated save must contain the last accepted membership projection, while t
 
 Rolling back the candidate then removes only its own unaccepted state.
 
+This boundary also commits friendship requests with their invitation mail, and formation outcomes with their addressed mail for living recipients.
+
+An independent export during these operations includes the previously accepted inbox, relationship, and formation state.
+
 ## Bounded Writer and Exact Acceptance
 
 The coordinator retains one executing delta and one coalescible pending delta instead of an unbounded list of completion Futures.

@@ -1,6 +1,7 @@
 """Fairness and scope checkpoints are not personal answers."""
 
 import asyncio
+from unittest.mock import patch
 
 from ai_team_team import LLMResponse
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
@@ -9,6 +10,39 @@ from ._support import ActivityTestCase, call, idle
 
 
 class InteractionAnswerBoundaryTests(ActivityTestCase):
+    async def test_answer_can_arrive_before_the_scoped_activation_task(self):
+        first, handoff, stop = AsyncBarrier(), AsyncBarrier(), AsyncBarrier()
+        self.client.steps.extend((ModelStep(LLMResponse(text="Prior work"), first),
+            ModelStep(LLMResponse(text="Answer to the accepted instruction")), ModelStep(idle(), stop)))
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await first.wait_entered()
+        activity = self.manager._activity
+        acquire = activity.lock.acquire
+
+        async def delay_activation():
+            if asyncio.current_task().get_name().startswith("att-interact-"):
+                await handoff.pause()
+            return await acquire()
+
+        with patch.object(activity.lock, "acquire", delay_activation):
+            observer = asyncio.create_task(self.manager.execute_agent_interaction(self.root, "Answer independently."))
+            try:
+                await handoff.wait_entered()
+                first.release()
+                await stop.wait_entered()
+                result = await asyncio.wait_for(asyncio.shield(observer), 5)
+                self.assertEqual(result.answer, "Answer to the accepted instruction")
+            finally:
+                first.release()
+                stop.release()
+                handoff.release()
+                if not observer.done():
+                    observer.cancel()
+                    await asyncio.gather(observer, return_exceptions=True)
+        await self.wait(admission)
+        await self.settle()
+        self.assertEqual(len(self.records("activity_admissions")), 1)
+
     async def test_technical_yields_do_not_complete_a_tool_only_interaction(self):
         def noop() -> str:
             return "Tool observation, not the personal answer"

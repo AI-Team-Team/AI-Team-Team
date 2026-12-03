@@ -39,36 +39,16 @@ class ControlMixin:
             if isinstance(intent, SleepIntent):
                 config = self.manager.config.activity
                 try:
-                    intent.check_bounds(
-                        CountdownBounds(
-                            minimum_minutes=config.minimum_sleep_minutes,
-                            maximum_minutes=config.maximum_sleep_minutes,
-                        )
+                    bounds = CountdownBounds(
+                        minimum_minutes=config.minimum_sleep_minutes,
+                        maximum_minutes=config.maximum_sleep_minutes,
                     )
+                    intent.check_bounds(bounds)
                 except ValueError as error:
                     raise ToolArgumentError(str(error)) from error
                 for condition in intent.early_conditions:
-                    if condition.kind == "message":
-                        registry = (
-                            self.manager._agents_by_id
-                            if condition.source_kind == "agent"
-                            else self.manager.teams
-                        )
-                        if condition.source_id not in registry:
-                            raise ToolArgumentError("A sleep condition refers to a missing source.")
-                        if condition.source_kind == "agent_team":
-                            self.validate_scope(
-                                session.agent_id,
-                                {"kind": "agent_team", "team_id": condition.source_id},
-                            )
-                    else:
-                        row = self.manager._records.index.get(
-                            ("executions", (condition.execution_id,))
-                        )
-                        if row is None or row.values["agent_id"] != session.agent_id:
-                            raise ToolPermissionError(
-                                "A sleep condition must identify an owned execution."
-                            )
+                    self.validate_sleep_condition(session.agent_id, condition)
+                session.pending_sleep_bounds = bounds
             session.pending_intent = intent
             return {"status": "PENDING_BOUNDARY", "intent": intent.kind}
 

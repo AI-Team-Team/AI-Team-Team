@@ -184,7 +184,11 @@ def validate_formations(
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has an inconsistent current revision snapshot."
             )
-        _validate_request_configuration(manager, payload, request)
+        _validate_request_configuration(
+            manager, payload, request, require_binding=request.status in {
+                TeamFormationStatus.COLLECTING_RESPONSES, TeamFormationStatus.READY_FOR_CONFIRMATION,
+            },
+        )
         all_accepted = all(
             item.attitude is InvitationAttitude.ACCEPTED for item in actual_invitees
         )
@@ -478,7 +482,7 @@ def _validate_revision_snapshot(
             raise StateRestoreError("A formation revision references a missing Agent creator.")
     elif historical.creator_id not in team_ids:
         raise StateRestoreError("A formation revision references a missing AgentTeam creator.")
-    _validate_request_configuration(manager, payload, historical)
+    _validate_request_configuration(manager, payload, historical, require_binding=False)
     return historical
 
 
@@ -571,6 +575,7 @@ def _validate_drafts(
                 manager,
                 payload,
                 candidate,
+                require_binding=draft.status is FormationDraftStatus.READY,
             )
             if draft.request_id is not None and draft.status is FormationDraftStatus.READY:
                 current = request_map[draft.request_id]
@@ -667,6 +672,8 @@ def _validate_draft_candidate_configuration(
     manager: Any,
     payload: Any,
     candidate: Any,
+    *,
+    require_binding: bool,
 ) -> None:
     request = TeamFormationRequest(
         request_id="__draft_validation__",
@@ -692,19 +699,21 @@ def _validate_draft_candidate_configuration(
         created_at=0.0,
         updated_at=0.0,
     )
-    _validate_request_configuration(manager, payload, request)
+    _validate_request_configuration(manager, payload, request, require_binding=require_binding)
 
 
 def _validate_request_configuration(
     manager: Any,
     payload: Any,
     request: TeamFormationRequest,
+    *,
+    require_binding: bool,
 ) -> None:
     if request.member_configs is not None and request.roles_and_presets is not None:
         raise StateRestoreError(
             f"Formation {request.request_id!r} has conflicting new-Agent specifications."
         )
-    available_aliases = set(manager.llm_clients) | set(payload.model_configs) | {"default"}
+    aliases = set()
     for role, config in (request.member_configs or {}).items():
         if not isinstance(role, str) or not role:
             raise StateRestoreError(
@@ -716,12 +725,10 @@ def _validate_request_configuration(
                 f"Formation {request.request_id!r} has unknown member fields: {sorted(unknown)}."
             )
         alias = config.get("model")
-        if alias is not None and (
-            not isinstance(alias, str) or not alias or alias not in available_aliases
-        ):
-            raise StateRestoreError(
-                f"Formation {request.request_id!r} has an unavailable model alias."
-            )
+        if alias is not None:
+            if not isinstance(alias, str) or not alias.strip():
+                raise StateRestoreError(f"Formation {request.request_id!r} has an invalid model alias.")
+            aliases.add(alias)
         for field in ("role_description", "system_instructions"):
             if field in config and not isinstance(config[field], str):
                 raise StateRestoreError(
@@ -737,12 +744,16 @@ def _validate_request_configuration(
             not isinstance(role, str)
             or not role
             or not isinstance(alias, str)
-            or not alias
-            or alias not in available_aliases
+            or not alias.strip()
         ):
             raise StateRestoreError(
-                f"Formation {request.request_id!r} has unavailable role model data."
+                f"Formation {request.request_id!r} has invalid role model data."
             )
+        aliases.add(alias)
+    if require_binding and (missing := aliases - manager._team_creation.bound_creation_aliases(payload.model_configs)):
+        raise StateRestoreError(
+            f"Formation {request.request_id!r} has unavailable model aliases: " + ", ".join(sorted(missing))
+        )
     initial_paths = []
     for path, content in (request.initial_docs or {}).items():
         if not isinstance(path, str) or not isinstance(content, str):

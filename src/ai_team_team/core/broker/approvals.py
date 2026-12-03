@@ -148,6 +148,7 @@ class BrokerApprovalMixin:
                 return
             operation_id = f"APPROVAL-{case.case_id}"
             successor, agreement = None, None
+            needs_renewal = False
             with self.stage() as candidate:
                 request = original.model_copy(deep=True)
                 self.communication_requests[request_id] = request
@@ -187,6 +188,7 @@ class BrokerApprovalMixin:
                                 self.ballots[request_id] = [ballot for ballot in self.ballots.get(request_id, ())
                                     if ballot.principal != item.principal]
                                 self.communication_approvals[item.key] = item
+                                needs_renewal = True
                         if all(item.status is CommunicationApprovalStatus.APPROVED for item in self.approvals_for_request(request_id)):
                             request.status = CommunicationRequestStatus.APPROVED
                             request.decision_reason, request.resolved_at = "All required principals explicitly approved.", time.time()
@@ -200,6 +202,10 @@ class BrokerApprovalMixin:
                             self.cancel_obsolete_cases(request_id)
                         if successor is not None:
                             self._schedule_initial_approvals(successor)
+                        elif needs_renewal and request.status in {
+                            CommunicationRequestStatus.PENDING, CommunicationRequestStatus.PROCESSING,
+                        }:
+                            self._schedule_initial_approvals(request)
             manager._emit_callback("on_system_event", "communication_approval_updated",
                 {"request_id": request_id, "principal": principal.model_dump(mode="json"), "status": outcome.status})
             if agreement is not None:

@@ -6,10 +6,34 @@ import os
 import shutil
 import uuid
 
+from ...exceptions import ToolPermissionError
 from ...team import AgentTeam
 
 
 class TeamLifecycleMixin:
+    async def update_team_metadata(self, team, *, purpose, progress=None, actor=None):
+        manager = self.manager
+
+        def validate():
+            try:
+                manager._topology.require_available(team)
+            except ValueError as error:
+                raise ToolPermissionError(str(error)) from error
+            current = manager._active_tool_agent.get()
+            if current is not None and (current is not actor or manager._active_team.get() is not team):
+                raise ToolPermissionError("Team metadata requires the captured AgentTeam scope.")
+            if actor is not None and (actor not in team.members or manager._activity.require_agent(actor.agent_id) is not actor):
+                raise ToolPermissionError("Team metadata requires a current active team member.")
+
+        async with team.state_lock, manager._activity.lock:
+            validate()
+            old_purpose = team.team_purpose
+            dirty = manager._new_dirty_state()
+            dirty["teams"].add(team.team_id)
+            metadata = {team.team_id: (purpose, team.team_progress if progress is None else progress)}
+            await manager._records.commit((), dirty=dirty, team_metadata=metadata, authority_check=validate)
+            return old_purpose
+
     async def dissolve_supervisory_team(
         self, team: AgentTeam, *, persist: bool = True
     ) -> None:

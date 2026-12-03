@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import Mock
 
+from ai_team_team import Agent
 from ai_team_team.core.activity.contracts import AgentTeamScope
 from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle
 from ai_team_team.core.manager.activity.values import capture
@@ -10,6 +11,40 @@ from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelSt
 
 
 class SleepScopeTests(ActivityTestCase):
+    def sleep_waiting_for(self, person):
+        return call("set_activity_intent", {"intent": {"kind": "sleep", "countdown": {"minutes": 5},
+            "early_conditions": [{"kind": "message", "source_kind": "agent", "source_id": person.agent_id}]}})
+
+    async def test_sleep_matches_only_the_named_message_source(self):
+        self.manager.register_runtime_clock(self.clock)
+        named = self.manager.register_agent(Agent("Named", "Peer", self.client))
+        other = self.manager.register_agent(Agent("Other", "Peer", self.client))
+        self.steps(self.sleep_waiting_for(named), idle())
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission, "sleep")
+
+        await self.manager.deliver_agent_mail(self.root.agent_id, message_type="ordinary",
+            payload={"sender_agent_id": named.agent_id})
+        await self.manager.send_direct_message(self.root.agent_id, "Unrelated sender.", actor=other)
+        await self.settle()
+        self.assertEqual(self.manager.inspect_agent_activity(self.root.agent_id).intent, "sleep")
+        self.assertEqual(len(self.client.requests), 1)
+
+        await self.manager.send_direct_message(self.root.agent_id, "Matching sender.", actor=named)
+        await self.settle()
+        self.assertEqual(self.records("sleep_plans")[0].values["status"], "cancelled")
+        self.assertEqual(self.manager.inspect_agent_activity(self.root.agent_id).intent, "idle")
+        self.assertEqual(len(self.client.requests), 2)
+
+    async def test_sleep_rejects_an_inactive_message_source(self):
+        peer = self.manager.register_agent(Agent("Retained", "Peer", self.client))
+        await self.manager.retire_agent(peer.agent_id, policy="archive")
+        self.steps(self.sleep_waiting_for(peer), idle())
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+        self.assertFalse(self.records("sleep_plans"))
+        self.assertIn("requires an active ordinary Agent source", str(self.client.requests[-1].prompt))
+
     async def test_protected_arrival_during_the_sleep_response_is_not_lost_at_the_boundary(self):
         self.manager.register_runtime_clock(self.clock)
         barrier = AsyncBarrier()

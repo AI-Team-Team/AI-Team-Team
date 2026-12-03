@@ -10,26 +10,40 @@ from .models import MembershipProposalArguments
 
 
 def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
-    async def add_team_member(team_id: str, role_name: str, model_name: str, role_description: str, system_instructions: str) -> str:
-        """Administratively adds a new member to a child team. Arguments: team_id (str), role_name (str), model_name (str), role_description (str), system_instructions (str)"""
+    def parent_authority(team_id):
         if not att_manager:
             raise ToolBusinessError("ATTManager is not available in tools context.")
-        if team_id not in att_manager.teams:
+        child = att_manager.teams.get(team_id)
+        if child is None:
             raise ToolBusinessError(f"Team {team_id!r} was not found.")
-            
-        child = att_manager.teams[team_id]
-        
-        actual_team = _resolve_actual_team(caller_node, att_manager)
-                    
-        if not actual_team:
+        parent = _resolve_actual_team(caller_node, att_manager)
+        actor = _resolve_actual_agent(caller_node, att_manager)
+        if parent is None:
             raise ToolPermissionError("The active AgentTeam could not be resolved.")
-            
-        parent = child.parent_team or att_manager.find_parent_team(child)
-        if not parent or parent.team_id != actual_team.team_id:
-            raise ToolPermissionError(
-                f"AgentTeam {actual_team.team_id!r} is not the parent of child {team_id!r}."
-            )
-            
+        position_revision = child._position_revision
+
+        def validate():
+            try:
+                att_manager._topology.require_available(parent)
+                att_manager._topology.require_available(child)
+            except ValueError as error:
+                raise ToolPermissionError(str(error)) from error
+            if child.parent_team is not parent:
+                raise ToolPermissionError(f"AgentTeam {parent.team_id!r} is not the parent of child {team_id!r}.")
+            if child._position_revision != position_revision:
+                raise ToolPermissionError("The child's position changed before membership acceptance.")
+            if (att_manager._active_tool_agent.get() is not None and att_manager._active_team.get() is not parent
+                    or actor is not None and (att_manager._agents_by_id.get(actor.agent_id) is not actor
+                        or actor.lifecycle_state != "active" or actor not in parent.members)):
+                raise ToolPermissionError("Parent administration requires a current active parent-team member.")
+
+        validate()
+        return child, actor, validate
+
+    async def add_team_member(team_id: str, role_name: str, model_name: str, role_description: str, system_instructions: str) -> str:
+        """Administratively adds a new member to a child team."""
+        child, actor, validate = parent_authority(team_id)
+
         from ..core import Agent
         client = None
         if model_name and model_name != "default":
@@ -53,7 +67,7 @@ def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
             from ..core import ManagerDefaultClientAdapter
             client = ManagerDefaultClientAdapter(att_manager)
             
-        async with att_manager._messaging.membership_transaction(child) as change:
+        async with att_manager._messaging.membership_transaction(child, actor=actor, authority_check=validate) as change:
             new_agent = Agent(
                 name=att_manager.unique_agent_name(
                     f"Dynamic_{role_name}", child
@@ -70,32 +84,18 @@ def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
         return f"Successfully added new member '{new_agent.name}' (Role: {role_name}) to team '{team_id}'."
 
     async def remove_team_member(team_id: str, agent_name: str) -> str:
-        """Administratively removes a member from a child team. Arguments: team_id (str), agent_name (str)"""
-        if not att_manager:
-            raise ToolBusinessError("ATTManager is not available in tools context.")
-        if team_id not in att_manager.teams:
-            raise ToolBusinessError(f"Team {team_id!r} was not found.")
-            
-        child = att_manager.teams[team_id]
-        
-        actual_team = _resolve_actual_team(caller_node, att_manager)
-                    
-        if not actual_team:
-            raise ToolPermissionError("The active AgentTeam could not be resolved.")
-            
-        parent = child.parent_team or att_manager.find_parent_team(child)
-        if not parent or parent.team_id != actual_team.team_id:
-            raise ToolPermissionError(
-                f"AgentTeam {actual_team.team_id!r} is not the parent of child {team_id!r}."
-            )
-            
-        async with att_manager._messaging.membership_transaction(child) as change:
+        """Administratively removes a member from a child team."""
+        child, actor, validate_parent = parent_authority(team_id)
+
+        def validate():
+            validate_parent()
             min_size = att_manager.config.min_subagent_team_size
             if len(child.members) <= min_size:
                 raise ToolBusinessError(
                     f"AgentTeam {team_id!r} must maintain at least {min_size} members."
                 )
 
+        async with att_manager._messaging.membership_transaction(child, actor=actor, authority_check=validate) as change:
             target_agent = None
             for m in child.members:
                 if m.name == agent_name:

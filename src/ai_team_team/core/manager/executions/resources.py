@@ -134,7 +134,7 @@ def builtin_resources(manager, owner, scope, name, arguments):
                         continue
     elif name == "list_public_libraries":
         sources.extend({"kind": "public_library", "lib_id": library.lib_id}
-            for library in manager.libraries.values() if library.library_kind == "team" and library.is_public_visible)
+            for library in manager._library_service.public_libraries())
     elif name == "read_background_task_result":
         execution_id = arguments["execution_id"]
         manager._executions.owned(execution_id, owner)

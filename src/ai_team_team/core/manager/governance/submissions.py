@@ -20,7 +20,9 @@ class GovernanceSubmissionMixin:
         return bool(attempt and attempt.values["status"] == "pending"
             and item.principal.principal_id == (attempt.values["principal_agent_id"] or attempt.values["principal_team_id"])
             and item.principal.kind == ("agent" if attempt.values["principal_agent_id"] else "agent_team")
-            and item.expires_at == attempt.values["deadline"] and self.manager._activity.clock.wall_time() < item.expires_at)
+            and item.expires_at == attempt.values["deadline"] and self.manager._activity.clock.wall_time() < item.expires_at
+            and attempt.values["agent_id"] not in item.voter_agent_ids
+            and self.manager._failover.has_parent_authority(attempt, item.principal))
 
     @staticmethod
     def tally(item, *, resolved_at=None):

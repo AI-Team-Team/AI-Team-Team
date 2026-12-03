@@ -218,6 +218,10 @@ Parent failover is a separate durable resource attempt with a total `parent_fail
 
 An AgentTeam parent requires a valid eligible-alias ballot from every frozen member and a strict majority for one alias.
 
+A new eligible electorate decides in a fresh case, while the preceding ballots remain attached to their original case.
+
+If the requester joins the deciding parent team, this ends the attempt with its existing vote history preserved.
+
 An Agent parent uses its own personal inbox and activity, never an implicit representative.
 
 The request returns `PENDING` while choices are outstanding and does not hold the initiating Agent's model lock waiting for parent work.
@@ -225,6 +229,8 @@ The request returns `PENDING` while choices are outstanding and does not hold th
 Timeout, shared-Agent conflicts, missing majority, invalid aliases, changed topology, stale model bindings, or unavailable quota fail closed without falling back to auto.
 
 Restore expires interrupted attempts instead of replaying them.
+
+Retained death commits cancellation of outstanding resource attempts for which the person was the requester or the Agent parent.
 
 An expired execution authority does not delete mail, accepted choices, or personal memory.
 

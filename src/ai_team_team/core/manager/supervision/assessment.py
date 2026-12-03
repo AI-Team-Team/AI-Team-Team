@@ -136,12 +136,16 @@ class HealthAssessmentMixin:
             for row in tuple(manager._records.snapshot()):
                 if row.table_name == "audit_runs" and row.values["status"] in {"prepared", "running"}:
                     result = self.unknown_for_run(row, "The previous process ended before this assessment finished.")
-                    identities = [thaw(item.values["identity_snapshot"]) for item in manager._records.snapshot()
-                        if item.table_name == "audit_participants" and item.values["audit_id"] == row.values["audit_id"]]
+                    audit_id = row.values["audit_id"]
+                    retained = manager._records.snapshot()
+                    identities = [thaw(item.values["identity_snapshot"]) for item in retained
+                        if item.table_name == "audit_participants" and item.values["audit_id"] == audit_id]
+                    findings = [thaw(item.values) for item in retained
+                        if item.table_name == "audit_findings" and item.values["audit_id"] == audit_id]
                     await manager._records.commit((capture(manager, "audit_runs", audit_id=row.values["audit_id"], status="interrupted"),
                         capture(manager, "audit_evidence", audit_id=row.values["audit_id"],
                             evidence_references=thaw(row.values["template"]["evidence"]),
-                            findings={"result": result.model_dump(mode="json"), "members": [], "failure_kind": "interrupted"},
+                            findings={"result": result.model_dump(mode="json"), "members": findings, "failure_kind": "interrupted"},
                             result="unknown", identity_snapshots=identities, created_at=manager._activity.clock.wall_time())), allow_closing=True)
                     self.results[row.values["audit_id"]] = result
                     subject = HealthSubject.from_record(row.values)

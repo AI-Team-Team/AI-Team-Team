@@ -1,12 +1,14 @@
 """Resource exclusion never certifies that a custom operation has no source."""
 
+import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_team_team import ResourceClaim
+from ai_team_team import ResourceClaim, StatePersistenceError
 from ai_team_team.core.activity.contracts import AgentTeamScope
 from ai_team_team.core.health import HealthSubject
 from ai_team_team.database.persistence.records import thaw
+from ai_team_team.tool.libraries import build_library_tools
 from test.test_att.test_agent_activity._support import call, idle
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
 
@@ -90,6 +92,56 @@ class SourceProvenanceTests(BackgroundTestCase):
         library.is_public_visible = False
         with self.assertRaises(PermissionError):
             await self.manager.read_background_task_result(handle.execution_id, actor=root)
+
+    async def test_public_library_list_and_provenance_wait_for_owning_team_receipt(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        accepted = await manager.create_agent_team_async(self.root, is_public_visible=True)
+        accepted_library_id = accepted.doc_library.lib_id
+        list_public = build_library_tools(manager, self.root)["list_public_libraries"].func
+        original = manager._activity.commit_inbox_delta
+
+        for reject in (True, False):
+            with self.subTest(reject=reject):
+                barrier = AsyncBarrier()
+
+                async def hold(dirty, **kwargs):
+                    if (kwargs.get("operation_id") or "").startswith("TEAM-CREATION-"):
+                        await barrier.pause()
+                        if reject:
+                            raise StatePersistenceError("Rejected creation receipt")
+                    return await original(dirty, **kwargs)
+
+                with patch.object(manager._activity, "commit_inbox_delta", hold):
+                    creation = asyncio.create_task(manager.create_agent_team_async(self.root, is_public_visible=True))
+                    try:
+                        await barrier.wait_entered()
+                        staged = next(team for team in manager.teams.values() if team is not accepted)
+                        library_id = staged.doc_library.lib_id
+                        self.assertNotIn(library_id, await list_public())
+                        handle = await self.start("list_public_libraries")
+                        await self.finish(handle)
+                        record = manager._records.index[("executions", (handle.execution_id,))]
+                        self.assertEqual(thaw(record.values["source_references"]), [
+                            {"kind": "public_library", "lib_id": accepted_library_id},
+                        ])
+                        result = await manager.read_background_task_result(handle.execution_id, actor=self.root)
+                        self.assertIn(accepted_library_id, result.content)
+                        self.assertNotIn(library_id, result.content)
+                    finally:
+                        barrier.release()
+                        if reject:
+                            with self.assertRaisesRegex(StatePersistenceError, "Rejected creation receipt"):
+                                await creation
+                        else:
+                            await creation
+
+                handle = await self.start("list_public_libraries")
+                await self.finish(handle)
+                record = manager._records.index[("executions", (handle.execution_id,))]
+                self.assertEqual(any(source["lib_id"] == library_id for source in record.values["source_references"]),
+                    not reject)
+                self.assertEqual(library_id in await list_public(), not reject)
 
     async def test_retained_incident_uses_original_observer_role_even_from_a_personal_read(self):
         team = self.team("IncidentSubject", size=4)

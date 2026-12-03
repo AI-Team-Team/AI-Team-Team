@@ -126,7 +126,7 @@ class DurableRecordService:
                 and row.values["leave_event_id"] is None))
         return dependency_closure(merge_records(prerequisites, captured), candidate)
 
-    async def commit(self, records, *, operation_id=None, notifications=(), dirty=None, allow_closing=False, agent_contexts=None, team_memberships=None, team_lifecycles=None, agent_registrations=None, team_proposals=None, team_parents=None, agent_models=None, broker_state=None, team_inboxes=None, governance_state=None, migration_state=None, read_compensations=(), authority_check=None, record_factory=None, bind_acceptance_time=None, agent_lifecycles=None, permission_changes=None):
+    async def commit(self, records, *, operation_id=None, notifications=(), dirty=None, allow_closing=False, agent_contexts=None, team_memberships=None, team_lifecycles=None, agent_registrations=None, team_proposals=None, team_parents=None, agent_models=None, broker_state=None, team_inboxes=None, governance_state=None, migration_state=None, read_compensations=(), authority_check=None, record_factory=None, bind_acceptance_time=None, agent_lifecycles=None, permission_changes=None, team_metadata=None):
         """Commit a domain delta without flushing unrelated queued changes.
 
         Notification dispatch contains IDs and transition metadata only. A
@@ -150,6 +150,8 @@ class DurableRecordService:
             raise ValueError("Membership publication requires an authoritative team delta.")
         if team_lifecycles and (dirty is None or not set(team_lifecycles).issubset(dirty["teams"])):
             raise ValueError("Lifecycle publication requires an authoritative team delta.")
+        if team_metadata and (dirty is None or not set(team_metadata).issubset(dirty["teams"])):
+            raise ValueError("Metadata publication requires an authoritative team delta.")
         if agent_models and (dirty is None or not set(agent_models).issubset(dirty["agents"])):
             raise ValueError("Model publication requires an authoritative Agent delta.")
         if team_parents and (dirty is None or not set(team_parents).issubset(dirty["teams"])):
@@ -285,6 +287,8 @@ class DurableRecordService:
                     dirty["team_memberships"] = team_memberships
                 if team_lifecycles:
                     dirty["team_lifecycles"] = team_lifecycles
+                if team_metadata:
+                    dirty["team_metadata"] = team_metadata
                 if team_proposals:
                     dirty["team_proposals"] = team_proposals
                 if team_parents:
@@ -387,13 +391,13 @@ class DurableRecordService:
                     return await self._settle_publication(future, receipt, records, operation_id, notifications,
                         validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication,
                         time_template if manager.db_path else None, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes,
-                        frozenset(dirty["memory_events"]), agent_inbox_reads)
+                        frozenset(dirty["memory_events"]), agent_inbox_reads, team_metadata)
                 finally:
                     with manager._snapshot_lock:
                         self.publishing_proposals.difference_update(team_proposals or ())
 
     async def _settle_publication(self, future, receipt, records, operation_id, notifications,
-            validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication, time_template, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes, memory_event_ids, agent_inbox_reads):
+            validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication, time_template, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes, memory_event_ids, agent_inbox_reads, team_metadata):
         manager = self.manager
         accepted = None
 
@@ -462,6 +466,9 @@ class DurableRecordService:
                                 manager.teams[team_id].members = [manager._agents_by_id[owner] for owner in member_ids]
                             for team_id, lifecycle in (team_lifecycles or {}).items():
                                 manager.teams[team_id]._lifecycle_state = lifecycle
+                            for team_id, (purpose, progress) in (team_metadata or {}).items():
+                                team = manager.teams[team_id]
+                                team.team_purpose, team.team_progress = purpose, progress
                             if agent_lifecycles:
                                 from .agent_lifecycle.publication import publish_changes
                                 publish_changes(manager, agent_lifecycles, lifecycle_aliases)
@@ -472,7 +479,7 @@ class DurableRecordService:
                         manager._resources._lock.release()
 
                 publication = None
-                if permission_changes or agent_lifecycles or team_memberships or team_lifecycles or registrations or team_proposals or team_parents or agent_models or broker_state is not None or team_inboxes or governance_state is not None or migration_state is not None or formation_publication is not None:
+                if permission_changes or agent_lifecycles or team_memberships or team_lifecycles or team_metadata or registrations or team_proposals or team_parents or agent_models or broker_state is not None or team_inboxes or governance_state is not None or migration_state is not None or formation_publication is not None:
                     publication = asyncio.create_task(asyncio.to_thread(publish))
                 else:
                     with manager._snapshot_lock:

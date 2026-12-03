@@ -10,7 +10,7 @@ class ActivityRecoveryMixin:
         return {
             name: getattr(self, name)
             for name in (
-                "sessions", "admissions", "checkpoints", "waiters", "timers",
+                "sessions", "admissions", "checkpoints", "waiters", "unadmitted_interactions", "timers",
                 "suppression_timers", "countdown_sampler", "cooldown_deadlines",
                 "suppression_deadlines", "_restored_actions", "recovery_required",
                 "_clock_frozen",
@@ -25,6 +25,7 @@ class ActivityRecoveryMixin:
         self.admissions = {}
         self.checkpoints = {}
         self.waiters = {}
+        self.unadmitted_interactions = {}
         self.timers = {}
         self.suppression_timers = {}
         self.countdown_sampler = None
@@ -40,6 +41,10 @@ class ActivityRecoveryMixin:
             for _mail_id, future in tuple(session.interaction_waiters):
                 if not future.done():
                     future.set_exception(StateRestoreError("Restore replaced the observed activity generation."))
+        for waiters in previous["unadmitted_interactions"].values():
+            for _mail_id, future in waiters:
+                if not future.done():
+                    future.set_exception(StateRestoreError("Restore replaced the observed activity generation."))
         for waiters in previous["waiters"].values():
             for future, _intent in waiters:
                 if not future.done():
@@ -53,6 +58,11 @@ class ActivityRecoveryMixin:
         from ai_team_team.core.exceptions import StateRestoreError
 
         self.recovery_required = True
+        for waiters in self.unadmitted_interactions.values():
+            for _mail_id, future in waiters:
+                if not future.done():
+                    future.set_exception(StateRestoreError("Restore replaced the observed activity generation."))
+        self.unadmitted_interactions.clear()
         for session in self.sessions.values():
             for _mail_id, future in tuple(session.interaction_waiters):
                 if not future.done():

@@ -339,7 +339,7 @@ Creation provenance and organizational parent are separate.
 The default `parent=None` creates an independent AgentTeam; pass an Agent or AgentTeam explicitly when that parent is intended.
 
 ```python
-team = manager.create_agent_team(
+team = await manager.create_agent_team_async(
     creator=root_agent,
     parent=None,
     member_count=3,
@@ -357,6 +357,8 @@ result = await manager.execute_agent_interaction(
 print(result.answer)
 print(result.agent_id, result.team_id, result.invocation_id)
 ```
+
+The awaited creation returns after the team commits.
 
 The result observes that person's answer, not a team transcript or a task-completion certificate.
 

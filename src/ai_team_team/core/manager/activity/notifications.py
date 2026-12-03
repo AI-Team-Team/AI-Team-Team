@@ -3,9 +3,10 @@
 import asyncio
 import contextvars
 
-from ai_team_team.core.activity.contracts import SourceDeliveryReceipt
+from ai_team_team.core.activity.contracts import AgentTeamScope, SourceDeliveryReceipt
 from ai_team_team.core.membership import MEMBERSHIP_VOTE_MAIL, MEMBERSHIP_VOTE_MAIL_INSTRUCTIONS
 
+from ..formations.notifications import FORMATION_OUTCOME_MAIL, TEAM_INITIAL_INSTRUCTION, initial_instruction_mail_id
 from .values import Session, capture, identifier
 
 
@@ -29,34 +30,17 @@ class NotificationMixin:
         classification = classifications.get(event.event_type)
         if classification is None or self.manager._memory.events.get(event.event_id) is not event:
             raise PermissionError("A protected notice requires a registered trusted system event.")
-        owner = event.agent_id
-        self.require_agent(owner)
+        self.require_agent(event.agent_id)
         async with self.lock:
             self.check_open()
+            self.require_agent(event.agent_id)
             notice_id = f"NOTICE-{event.event_id}"
             if ("agent_notifications", (notice_id,)) not in self.manager._records.index:
-                marker = self.manager._records.index.get(("agent_activities", (owner,)))
-                generation = marker.values["arrival_generation"] + 1 if marker else 1
-                session = self.sessions.get(owner) or Session(
-                    owner, identifier("ADMISSION"), self.generation, active=False, intent="idle"
-                )
-                notice = capture(
-                    self.manager,
-                    "agent_notifications",
-                    notification_id=notice_id,
-                    agent_id=owner,
-                    source_kind="system_event",
-                    system_event_id=event.event_id,
-                    classification=classification,
-                    deduplication_key=f"system:{event.event_id}",
-                    arrival_generation=generation,
-                    created_at=self.clock.wall_time(),
-                )
                 dirty = self.manager._new_dirty_state()
                 dirty["memory_events"].add(event.event_id)
                 try:
                     await self.manager._records.commit(
-                        (notice, self.marker(session, arrival_generation=generation)),
+                        self.system_notice_records(event, classification),
                         dirty=dirty,
                         notifications=(notice_id,),
                     )
@@ -66,6 +50,27 @@ class NotificationMixin:
             elif schedule:
                 self.schedule_notice(notice_id)
             return notice_id
+
+    def system_notice_records(self, event, classification):
+        owner = event.agent_id
+        marker = self.manager._records.index.get(("agent_activities", (owner,)))
+        generation = marker.values["arrival_generation"] + 1 if marker else 1
+        session = self.sessions.get(owner) or Session(
+            owner, identifier("ADMISSION"), self.generation, active=False, intent="idle"
+        )
+        notice = capture(
+            self.manager,
+            "agent_notifications",
+            notification_id=f"NOTICE-{event.event_id}",
+            agent_id=owner,
+            source_kind="system_event",
+            system_event_id=event.event_id,
+            classification=classification,
+            deduplication_key=f"system:{event.event_id}",
+            arrival_generation=generation,
+            created_at=self.clock.wall_time(),
+        )
+        return notice, self.marker(session, arrival_generation=generation)
 
     def pending_notices(self, agent_id):
         records = self.manager._records.snapshot()
@@ -89,14 +94,31 @@ class NotificationMixin:
             ),
         )
 
+    def _notice_mail(self, notice):
+        mail_id = notice.values["mail_id"]
+        if mail_id is None:
+            return None
+        owner = self.manager._agents_by_id.get(notice.values["agent_id"])
+        if owner is None:
+            return None
+        with owner.inbox_lock:
+            return next((mail for mail in owner.agent_inbox if mail["message_id"] == mail_id), None)
+
+    @staticmethod
+    def _initial_instruction_team(mail):
+        if mail is not None and mail["message_type"] == TEAM_INITIAL_INSTRUCTION:
+            team_id = mail["payload"].get("team_id")
+            if (isinstance(team_id, str) and team_id.strip()
+                    and mail["message_id"] == initial_instruction_mail_id(team_id, mail["agent_id"])):
+                return team_id
+        return None
+
     def notice_pending(self, notice, *, presented=None):
-        if notice.values["mail_id"]:
-            owner = self.manager._agents_by_id.get(notice.values["agent_id"])
-            mail = next((item for item in owner.agent_inbox if item["message_id"] == notice.values["mail_id"]), None) if owner else None
-            if mail is not None and mail["message_type"] == "governance_choice_request":
-                case_id = mail["payload"].get("case_id")
-                if not self.manager._governance.is_outstanding(notice.values["agent_id"], case_id):
-                    return False
+        mail = self._notice_mail(notice)
+        if mail is not None and mail["message_type"] == "governance_choice_request":
+            case_id = mail["payload"].get("case_id")
+            if not self.manager._governance.is_outstanding(notice.values["agent_id"], case_id):
+                return False
         if presented is None:
             presented = {
                 row.values["notification_id"]
@@ -111,26 +133,34 @@ class NotificationMixin:
                 and self.manager._messaging.can_present(notice) and not self.suppressed(notice))
 
     def notice_can_wake(self, notice):
-        if not self.notice_pending(notice):
-            return False
+        return self.notice_pending(notice) and self._pending_notice_can_wake(notice)
+
+    def _pending_notice_can_wake(self, notice):
         if notice.values["system_event_id"]:
             event = self.manager._memory.events.get(notice.values["system_event_id"])
             if event is not None and event.event_type == "health_incident" and event.payload.get("delivery_mode") == "queue":
                 return False
-        session = self.sessions.get(notice.values["agent_id"])
+        agent_id = notice.values["agent_id"]
+        team_id = self._initial_instruction_team(self._notice_mail(notice))
+        if team_id is not None:
+            try:
+                self.validate_scope(agent_id, AgentTeamScope(team_id=team_id))
+            except PermissionError:
+                return False
+        session = self.sessions.get(agent_id)
         return session is None or session.intent != "sleep" or self.matches_sleep(session, notice)
 
     def suppressed(self, notice):
         return self.suppressed_except(notice)
 
     def notice_source(self, notice):
-        if notice.values["mail_id"]:
-            owner = self.manager._agents_by_id.get(notice.values["agent_id"])
-            mail = next((item for item in owner.agent_inbox if item["message_id"] == notice.values["mail_id"]), None) if owner else None
-            if mail is not None and mail["message_type"] == "peer_message_arrived":
-                message = self.manager.broker.peer_messages.get(mail["payload"].get("message_id"))
-                if message is not None and mail["message_id"] == f"PEER-{message.message_id}-{notice.values['agent_id']}":
-                    return "agent_team", message.sender_team_id
+        mail = self._notice_mail(notice)
+        if (team_id := self._initial_instruction_team(mail)) is not None:
+            return "agent_team", team_id
+        if mail is not None and mail["message_type"] == "peer_message_arrived":
+            message = self.manager.broker.peer_messages.get(mail["payload"].get("message_id"))
+            if message is not None and mail["message_id"] == f"PEER-{message.message_id}-{notice.values['agent_id']}":
+                return "agent_team", message.sender_team_id
         if notice.values["chat_message_id"]:
             message = self.manager._records.index[
                 ("chat_messages", (notice.values["chat_message_id"],))
@@ -145,7 +175,7 @@ class NotificationMixin:
             return "execution", notice.values["execution_id"]
         return "agent", None
 
-    def mail_records(self, agent_ids, *, staged_agents=None, initial_records=()):
+    def mail_records(self, agent_ids, *, staged_agents=None, initial_records=(), formation_outcomes=False):
         """Add ordinary mail to a candidate, retaining one arrival marker per owner."""
         records = {row.identity: row for row in initial_records}
         identifiers = []
@@ -158,17 +188,39 @@ class NotificationMixin:
         }
         known.update(row.values["mail_id"] for row in records.values() if row.table_name == "agent_notifications")
         for agent_id in sorted(agent_ids):
+            messages = None
+            agent = manager._agents_by_id.get(agent_id)
             if agent_id in staged_agents:
                 agent = staged_agents[agent_id]
                 if (agent is None or agent.agent_id != agent_id or agent.lifecycle_state != "active"
                         or manager.supervisor.is_supervisory_agent(agent_id)):
                     raise PermissionError("Staged mail requires its exact active ordinary identity.")
+            elif formation_outcomes and agent is not None and (
+                agent.lifecycle_state != "active" or manager._topology.is_agent_pending(agent_id)
+            ):
+                # Capture only this operation's staged outcome mail. A
+                # retirement or death receipt cannot interleave under the
+                # activity lock that owns this candidate.
+                messages = [
+                    mail for mail in manager._inbox.messages(agent, unread_only=False, include_staged=True)
+                    if not manager._inbox.is_published(mail.message_id)
+                ]
+                if any(mail.message_type not in FORMATION_OUTCOME_MAIL for mail in messages):
+                    raise PermissionError("Only formation outcome mail may be committed to an unavailable Agent.")
+                if agent.lifecycle_state == "dead":
+                    withdrawn = {mail.message_id for mail in messages}
+                    with agent.inbox_lock:
+                        agent.agent_inbox[:] = [mail for mail in agent.agent_inbox if mail["message_id"] not in withdrawn]
+                    manager._inbox.finish_staged(withdrawn)
+                    continue
             else:
                 agent = self.require_agent(agent_id)
             marker_key = ("agent_activities", (agent_id,))
             previous = records.get(marker_key) or manager._records.index.get(marker_key)
             generation = previous.values["arrival_generation"] if previous else 0
-            for mail in manager._inbox.messages(agent, unread_only=False, include_staged=True):
+            if messages is None:
+                messages = manager._inbox.messages(agent, unread_only=False, include_staged=True)
+            for mail in messages:
                 if mail.message_id in known:
                     continue
                 generation += 1
@@ -202,7 +254,8 @@ class NotificationMixin:
                 if (team := self.manager.teams.get(team_id)) is not None
                 and getattr(team, "_publication_pending", False)
                 for owner in getattr(team, "_provisional_agent_ids", ())}
-            records, notice_ids = self.mail_records(dirty["agent_inboxes"], staged_agents=staged_agents)
+            records, notice_ids = self.mail_records(dirty["agent_inboxes"], staged_agents=staged_agents,
+                formation_outcomes=self.manager._formations.current_candidate() is not None)
             team_ids = {
                 team_id
                 for team_id in dirty["teams"]
@@ -231,13 +284,9 @@ class NotificationMixin:
                 await self.manager._records.commit(records, dirty=dirty, notifications=notice_ids, operation_id=operation_id,
                     authority_check=validate_authority if pending_teams or authority_check is not None else None)
             finally:
-                committed = [
-                    notice_id
-                    for notice_id in notice_ids
-                    if ("agent_notifications", (notice_id,)) in self.manager._records.index
-                ]
-                for notice_id in committed:
-                    self.schedule_notice(notice_id)
+                for notice_id in notice_ids:
+                    if ("agent_notifications", (notice_id,)) in self.manager._records.index:
+                        self.schedule_notice(notice_id)
 
     def schedule_notice(self, notice_id):
         notice = self.manager._records.index[("agent_notifications", (notice_id,))]
@@ -268,16 +317,21 @@ class NotificationMixin:
                     # A scheduled notice can be presented by an existing
                     # invocation before this task obtains the admission lock.
                     # Recheck all current arrivals so a newer one is not lost.
-                    if not self.activating[agent_id] and not any(
-                        self.notice_can_wake(notice) for notice in self.pending_notices(agent_id)
-                    ):
-                        return
+                    scope = None
+                    if not self.activating[agent_id]:
+                        eligible = [
+                            notice for notice in self.pending_notices(agent_id) if self._pending_notice_can_wake(notice)
+                        ]
+                        if not eligible:
+                            return
+                        for notice in eligible:
+                            team_id = self._initial_instruction_team(self._notice_mail(notice))
+                            if team_id is not None:
+                                scope = AgentTeamScope(team_id=team_id)
+                                break
                     previous = self.sessions.get(agent_id)
-                    scope = (
-                        self.wake_scope(previous)
-                        if previous is not None and previous.intent in {"continuing", "sleep"}
-                        else None
-                    )
+                    if scope is None and previous is not None and previous.intent in {"continuing", "sleep"}:
+                        scope = self.wake_scope(previous)
                     await self._activate_locked(agent_id, scope=scope)
             except asyncio.CancelledError:
                 raise

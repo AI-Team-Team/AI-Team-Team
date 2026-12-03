@@ -86,3 +86,10 @@ def create_shared_memberships(
         existing_member_ids=[shared.agent_id],
     )
     return by_object, by_id
+
+
+async def create_with_receipt(manager: ATTManager, creator: Agent, invitee: Agent) -> None:
+    team_or_proposal = await manager.create_agent_team_async(
+        creator, existing_member_ids=[invitee.agent_id], member_count=3,
+    )
+    assert_type(team_or_proposal, AgentTeam | TeamFormationRequest)

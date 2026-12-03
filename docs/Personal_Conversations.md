@@ -109,6 +109,10 @@ Use the message-listing tools for authorized message metadata and `list_chat_rem
 
 Disabling team or direct details preserves eligible unread counts, while personal deletion, suppression, and frozen-history boundaries continue to filter presentation.
 
+Direct-chat summaries include the other person's Agent ID for use with `list_direct_messages(agent_id=...)` even when message details are hidden.
+
+Sending or editing establishes the author's view of that revision, and the author can explicitly mark their own view unread.
+
 Neither displaying a count nor inspecting a preview marks a message read.
 
 ## Delivery and Idempotency
@@ -242,6 +246,10 @@ Only the recipient may explicitly lift that recipient's direct-delivery refusal;
 Friend requests carry metadata and require explicit acceptance; crossed requests alone do not establish friendship.
 
 The recipient can accept, reject, or ignore a request; only its sender can cancel it.
+
+An ordinary invitation email and its friendship request become visible together after acceptance of the same operation.
+
+The invitee's read receipt and their explicit response remain separate.
 
 Rejecting a friendship request sets the recipient's direct-delivery refusal, preventing further sends and edits from that sender until the recipient explicitly lifts it.
 

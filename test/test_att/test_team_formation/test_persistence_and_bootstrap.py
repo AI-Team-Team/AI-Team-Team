@@ -54,6 +54,57 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             await self.manager.close()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
+    async def test_historical_formation_aliases_restore_without_the_old_client(self):
+        obsolete = EchoClient()
+        self.manager.register_llm_client("obsolete", obsolete)
+        invitee = self.manager.register_agent(Agent("Invitee", "Reader", self.client))
+        old_configs = {role: {"model": "obsolete"} for role in ("One", "Two")}
+        with patch.object(self.manager._activity, "schedule_notice"):
+            abandoned = await self.manager.create_agent_team_async(self.root, existing_members=[invitee], member_configs=old_configs)
+            revised = await self.manager.create_agent_team_async(self.root, existing_members=[invitee], member_configs=old_configs)
+            await self.manager.abandon_team_formation(abandoned.request_id, actor=self.root, proposal_revision=1)
+            await self.manager.revise_team_formation(revised.request_id, actor=self.root, base_revision=1,
+                changes=TeamFormationRevisionPatch(member_configs={role: {"model": "echo"} for role in old_configs}))
+        await self.manager.save_state()
+        await self.manager.close()
+        restored = ATTManager(Agent("Temporary", "Temporary", self.client), ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile")
+        restored.register_llm_client("echo", self.client)
+        async with restored:
+            await restored.load_state(self.db_path)
+            self.assertEqual(restored.get_team_formation(abandoned.request_id).status.value, "abandoned")
+            history = restored.list_team_formation_revisions(revised.request_id)
+            self.assertEqual(history[0].proposal_snapshot["member_configs"], old_configs)
+            self.assertEqual(history[1].proposal_snapshot["member_configs"]["One"]["model"], "echo")
+
+    async def test_live_proposal_requires_an_actual_binding_at_admission_and_restore(self):
+        manager = self.manager
+        manager.register_model("generated", {})
+        invitee = manager.register_agent(Agent("Invitee", "Reader", self.client))
+        options = {"existing_members": [invitee], "member_configs": {role: {"model": "generated"} for role in ("One", "Two")}}
+        with self.assertRaisesRegex(ValueError, "no usable runtime binding: generated"):
+            await manager.create_agent_team_async(self.root, **options)
+        self.assertFalse(manager._formations.requests)
+
+        async def generator(*_args, **_kwargs):
+            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+
+        manager.register_generator_handler(generator)
+        with patch.object(manager._activity, "schedule_notice"):
+            request = await manager.create_agent_team_async(self.root, **options)
+        await manager.save_state()
+        await manager.close()
+        restored = ATTManager(Agent("Temporary", "Temporary", self.client), ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile")
+        restored.register_llm_client("echo", self.client)
+        async with restored:
+            with self.assertRaisesRegex(StateRestoreError, "unavailable model aliases: generated"):
+                await restored.load_state(self.db_path)
+            self.assertFalse(restored._formations.requests)
+            restored.register_generator_handler(generator)
+            await restored.load_state(self.db_path)
+            self.assertEqual(restored.get_team_formation(request.request_id), request)
+
     async def test_request_attitudes_and_agent_inboxes_restore(self):
         first = Agent("First", "Researcher", self.client)
         second = Agent("Second", "Reviewer", self.client)

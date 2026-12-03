@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from ai_team_team.core.activity.contracts import PersonalScope
+from ai_team_team.core.activity.contracts import CountdownBounds, PersonalScope
 from ai_team_team.core.exceptions import LLMGenerationError
 from ai_team_team.database.models import ACTIVITY_TABLES
 from ai_team_team.database.persistence.records import DomainRecord, thaw
@@ -54,6 +54,7 @@ class Session:
     frame_notices: tuple = ()
     last_request_id: str | None = None
     pending_intent: Any = None
+    pending_sleep_bounds: CountdownBounds | None = None
     pending_scope: Any = None
     answer: str = ""
     failure: BaseException | None = None

@@ -321,20 +321,23 @@ class FormationProposalMixin:
             formation_revisions={request_id},
             agent_inboxes=inbox_ids,
         )
-        if _emit_event:
-            manager._emit_callback(
+        self.announce_proposal(request, emit=_emit_event, schedule=_schedule_auto_create)
+        return request.model_copy(deep=True)
+
+    def announce_proposal(self, request, *, emit=True, schedule=True):
+        if emit:
+            self.manager._emit_callback(
                 "on_system_event",
                 "team_formation_proposed",
                 {
-                    "request_id": request_id,
-                    "initiator_agent_id": initiator.agent_id,
-                    "invitee_count": len(invitations),
+                    "request_id": request.request_id,
+                    "initiator_agent_id": request.initiator_agent_id,
+                    "invitee_count": len(request.invitee_agent_ids),
                 },
             )
         if (
-            _schedule_auto_create
-            and not invitations
-            and completion is UnanimousAcceptanceAction.AUTO_CREATE
+            schedule
+            and not request.invitee_agent_ids
+            and request.unanimous_acceptance_action is UnanimousAcceptanceAction.AUTO_CREATE
         ):
             self._schedule_empty_auto_creation(request)
-        return request.model_copy(deep=True)

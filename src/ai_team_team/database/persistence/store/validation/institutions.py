@@ -94,6 +94,9 @@ def validate_institutions(rows, sources, get, source, require, *, allow_unrefere
                 attempt["principal_agent_id"], attempt["principal_team_id"], complete=attempt["status"] == "applied")
             require(decision["candidates"] == attempt["candidates"] and decision["expires_at"] == attempt["deadline"],
                 "resource attempt changed its captured candidates or independent deadline")
+            if attempt["status"] in {"pending", "applied"}:
+                require(attempt["agent_id"] not in decision["voter_agent_ids"],
+                    "resource request includes its requester as a deciding voter")
         else:
             decision = None
         if attempt["status"] == "applied":

@@ -85,7 +85,8 @@ class WriteMixin:
                 interval_id = interval.values["interval_id"]
             views.append(capture(self.manager, "chat_personal_views", view_id=identity("VIEW"), agent_id=owner,
                 message_id=message_id, interval_id=interval_id, revision_id=revision.values["revision_id"],
-                view_kind="live", unread_override=0, deleted=0))
+                view_kind="live", unread_override=0, deleted=0,
+                **({"read_at": published_at, "read_revision_number": 1} if owner == actor.agent_id else {})))
         notices, notice_ids = self.arrivals(actor, views, revision, stream)
         records = [event, cursor, message, revision, *views, *notices,
             capture(self.manager, "chat_message_projections", message_id=message_id, revision_id=revision.values["revision_id"])]
@@ -182,8 +183,12 @@ class WriteMixin:
                     committed_at=max(published_at, old_revision.values["committed_at"]))
                 records.extend((revision, capture(self.manager, "chat_message_projections", message_id=message_id,
                     revision_id=revision.values["revision_id"])))
-                next_views = [capture(self.manager, "chat_personal_views", view_id=view.values["view_id"],
-                    revision_id=revision.values["revision_id"], unread_override=1) for view in views]
+                next_views = []
+                for view in views:
+                    read_state = ({"read_at": revision.values["committed_at"], "read_revision_number": version}
+                                  if view.values["agent_id"] == actor.agent_id else {"unread_override": 1})
+                    next_views.append(capture(self.manager, "chat_personal_views", view_id=view.values["view_id"],
+                        revision_id=revision.values["revision_id"], **read_state))
                 arrivals, notices = self.arrivals(actor, next_views, revision, stream)
                 records.extend((*next_views, *arrivals))
             return await self.finish(actor, command, operation, records,

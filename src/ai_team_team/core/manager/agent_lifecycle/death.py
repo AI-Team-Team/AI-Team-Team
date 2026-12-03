@@ -73,6 +73,8 @@ async def _transition(manager, owner):
                 for team in teams:
                     await locks.enter_async_context(team.state_lock)
                 await locks.enter_async_context(agent.lifecycle_lock)
+                await locks.enter_async_context(manager._failover.lock)
+                await locks.enter_async_context(manager._governance.lock)
                 await locks.enter_async_context(manager._topology.transition_lock)
                 await locks.enter_async_context(manager._activity.lock)
                 if any(agent in team.members and team not in teams for team in manager.teams.values()):
@@ -84,6 +86,7 @@ async def _transition(manager, owner):
                 manager._activity.check_open()
                 if manager._agents_by_id.get(owner) is not agent or manager._resources.generation != generation:
                     raise StateRestoreError("The Agent lifecycle belongs to an obsolete runtime generation.")
+                cases = await locks.enter_async_context(manager._governance.stage())
                 with manager._topology.reserve_agent_parent(agent):
                     event = manager._memory.record_event("agent_lifecycle_changed", agent=agent,
                         payload={"lifecycle_state": "dead"}, persist=False, inherit_context=False, staged=True)
@@ -122,6 +125,13 @@ async def _transition(manager, owner):
                     dirty["memory_events"].add(event.event_id)
                     dirty["teams"].update((*memberships, *changes))
                     dirty["_relationships_supplied"] = True
+                    attempts = [
+                        row for row in manager._records.snapshot()
+                        if row.table_name == "resource_decisions" and row.values["status"] == "pending"
+                        and owner in (row.values["agent_id"], row.values["principal_agent_id"])
+                    ]
+                    records.extend(manager._failover.finish_records(attempts, "cancelled", dirty,
+                        reason="Retained death ended this resource attempt's requester or Agent parent authority."))
                     from ..activity.lifecycle_notices import membership_notices
                     affected = {member.agent_id for team in teams for member in team.members if member is not agent}
                     notices, notice_ids, notice_events = membership_notices(manager, affected,
@@ -131,10 +141,12 @@ async def _transition(manager, owner):
                     try:
                         await manager._records.commit((*records, *notices), dirty=dirty, operation_id=operation,
                             agent_lifecycles={owner: "dead"}, team_memberships=memberships, team_parents=changes,
-                            notifications=notice_ids)
+                            governance_state=cases if dirty["governance_cases"] else None, notifications=notice_ids)
                     finally:
                         committed = operation in manager._records.receipts
                         if committed:
+                            for attempt in attempts:
+                                manager._failover.stop_attempt_tasks(attempt.values["attempt_id"])
                             for notice_id in notice_ids:
                                 manager._activity.schedule_notice(notice_id)
                         else:

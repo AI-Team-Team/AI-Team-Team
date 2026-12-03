@@ -182,6 +182,7 @@ class FormationPublicationMixin:
 
     def prepare_publication(self, dirty):
         candidate = self.current_candidate()
-        if candidate is None or dirty is None or not any(dirty[f"formation_{name}"] for name in REGISTRIES):
+        if (candidate is None or dirty is None or
+                not (dirty.get("_creation_teams") or any(dirty[f"formation_{name}"] for name in REGISTRIES))):
             return None
         return FormationPublication(self, candidate, dirty)

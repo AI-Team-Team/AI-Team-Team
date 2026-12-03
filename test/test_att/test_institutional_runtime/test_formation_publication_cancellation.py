@@ -160,20 +160,18 @@ class FormationPublicationCancellationTests(ActivityTestCase):
         with patch.object(self.manager._activity, "schedule_notice"):
             publication = await self.manager.publish_team_formation_draft(draft.draft_id, actor=self.root)
 
-            async def cancelled_response(*args, **kwargs):
-                receipt = await original(*args, **kwargs)
-                if kwargs.get("operation_id") == f"FORMATION-CREATE-{publication.request_id}":
-                    raise asyncio.CancelledError
-                return receipt
+        async def cancelled_response(*args, **kwargs):
+            receipt = await original(*args, **kwargs)
+            if kwargs.get("operation_id") == f"FORMATION-CREATE-{publication.request_id}":
+                raise asyncio.CancelledError
+            return receipt
 
-            with patch.object(self.manager._records, "commit", cancelled_response):
-                with self.assertRaises(asyncio.CancelledError):
-                    await self.manager.create_team_from_formation(publication.request_id, actor=self.root, proposal_revision=1)
-            while self.manager._formations.tasks:
-                await asyncio.gather(*tuple(self.manager._formations.tasks))
-                await asyncio.sleep(0)
-            await self.settle()
+        with patch.object(self.manager._records, "commit", cancelled_response):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.manager.create_team_from_formation(publication.request_id, actor=self.root, proposal_revision=1)
+        await self.settle()
         team = next(iter(self.manager.teams.values()))
         self.assertFalse(team._publication_pending)
-        self.assertEqual({row.values["agent_id"] for row in self.records("activity_admissions")},
+        self.assertEqual({row.values["agent_id"] for row in self.records("activity_admissions")
+            if row.values["scope_team_id"] == team.team_id},
             {person.agent_id for person in team.members})

@@ -4,9 +4,10 @@ import asyncio
 import contextvars
 import time
 
-from ....formation import TeamFormationRequest
+from ....activity.contracts import AgentTeamScope
 from ....exceptions import RuntimeAdmissionClosedError
-from ....team import AgentTeam
+from ....formation import TeamFormationRequest
+from ..notifications import TEAM_INITIAL_INSTRUCTION, initial_instruction_mail_id
 
 
 class FormationTaskMixin:
@@ -107,37 +108,39 @@ class FormationTaskMixin:
     def prepare_initial_instructions(self, team, text):
         """Capture addressed input, not a required business work-item lifecycle."""
         for member in team.members:
-            self.manager._inbox.notify(member.agent_id, "team_initial_instruction",
-                {"team_id": team.team_id, "text": text}, message_id=f"INITIAL-{team.team_id}-{member.agent_id}")
+            self.manager._inbox.notify(member.agent_id, TEAM_INITIAL_INSTRUCTION,
+                {"team_id": team.team_id, "text": text}, message_id=initial_instruction_mail_id(team.team_id, member.agent_id))
 
     def schedule_initial_arrivals(self, team):
-        if not any(any(mail["message_type"] == "team_initial_instruction" and mail["payload"].get("team_id") == team.team_id
-                       for mail in member.agent_inbox) for member in team.members):
-            return
+        """Reconcile the synchronous creation outbox through ordinary notice admission."""
+        manager = self.manager
+        activity = manager._activity
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             return
 
-        async def admit():
-            from ....activity.contracts import AgentTeamScope
-            for member in tuple(team.members):
-                if self.manager._closing or getattr(team, "_lifecycle_state", "active") != "active":
+        async def reconcile(agent_id, notice_id):
+            async with activity.lock:
+                if manager._closing or manager._restore_in_progress or manager.teams.get(team.team_id) is not team:
                     return
-                if not any(mail["message_type"] == "team_initial_instruction"
-                           and mail["payload"].get("team_id") == team.team_id for mail in member.agent_inbox):
-                    continue
-                async with self.manager._activity.lock:
-                    if self.manager._closing or self.manager._restore_in_progress:
-                        return
-                    records, notices = self.manager._activity.mail_records({member.agent_id})
-                    if records:
-                        dirty = self.manager._new_dirty_state()
-                        dirty["agent_inboxes"].add(member.agent_id)
-                        await self.manager._records.commit(records, dirty=dirty, notifications=notices)
-                    pending = self.manager._activity.pending_notices(member.agent_id)
-                    if pending and member in team.members and not self.manager._closing and not self.manager._restore_in_progress:
-                        await self.manager._activity._activate_locked(member.agent_id,
-                            scope=AgentTeamScope(team_id=team.team_id))
+                try:
+                    activity.validate_scope(agent_id, AgentTeamScope(team_id=team.team_id))
+                except PermissionError:
+                    return
+                try:
+                    await activity.reconcile_mail(agent_id)
+                finally:
+                    if ("agent_notifications", (notice_id,)) in manager._records.index:
+                        activity.schedule_notice(notice_id)
 
-        self._track_task(admit())
+        for member in tuple(team.members):
+            mail_id = initial_instruction_mail_id(team.team_id, member.agent_id)
+            notice_id = f"NOTICE-{mail_id}"
+            if ("agent_notifications", (notice_id,)) in manager._records.index:
+                activity.schedule_notice(notice_id)
+                continue
+            with member.inbox_lock:
+                has_mail = any(mail["message_id"] == mail_id for mail in member.agent_inbox)
+            if has_mail:
+                self._track_task(reconcile(member.agent_id, notice_id))

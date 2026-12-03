@@ -168,40 +168,55 @@ class HealthIncidentMixin:
     async def deliver_incident(self, incident, mode):
         if mode == "none":
             return
+        manager = self.manager
         subject = HealthSubject.from_record(incident.values)
-        handler = self.incident_handler(subject)
-        if handler is None:
-            self.manager._emit_callback("on_system_event", "root_health_incident",
-                {"incident_id": incident.values["incident_id"], "subject": subject.model_dump(mode="json")})
-            return
-        owners = [agent.agent_id for agent in self.manager._governance.electorate(handler)]
-        for owner in owners:
-            async with self.incident_lock:
-                current = self.manager._records.index[incident.identity]
-                evidence = thaw(current.values["evidence"])
-                notices = evidence.setdefault("notices", {})
-                previous = notices.get(owner)
-                if previous and previous["occurrence_count"] == current.values["occurrence_count"]:
-                    event = self.manager._memory.events[previous["event_id"]]
-                else:
-                    event = self.manager._memory.record_event("health_incident", agent=self.manager._agents_by_id[owner],
-                        payload={"incident_id": current.values["incident_id"], "occurrence_count": current.values["occurrence_count"],
-                                 "delivery_mode": mode, "handler": handler.model_dump(mode="json"),
-                                 "subject": subject.model_dump(mode="json")},
-                        persist=False, inherit_context=False)
-                    notices[owner] = {"event_id": event.event_id, "occurrence_count": current.values["occurrence_count"], "mode": mode}
-                    dirty = self.manager._new_dirty_state()
-                    dirty["memory_events"].add(event.event_id)
-                    operation_id = f"HEALTH-NOTICE-{current.values['incident_id']}-{owner}-{current.values['occurrence_count']}"
-                    try:
-                        await self.manager._records.commit((capture(self.manager, "health_incidents",
-                            incident_id=current.values["incident_id"], evidence=evidence),), dirty=dirty,
-                            operation_id=operation_id, allow_closing=True)
-                    finally:
-                        if operation_id not in self.manager._records.receipts:
-                            self.manager._memory.discard_unpersisted_event(event.event_id)
-            if not self.manager._closing:
-                await self.manager._activity.deliver_system_event(event, schedule=mode == "wake")
+        async with self.incident_lock, manager._activity.lock:
+            current = manager._records.index[incident.identity]
+            count = current.values["occurrence_count"]
+            if count != incident.values["occurrence_count"] or current.values["status"] == "acknowledged":
+                return
+            incident_id = current.values["incident_id"]
+            handler = self.incident_handler(subject)
+            if handler is None:
+                manager._emit_callback("on_system_event", "root_health_incident",
+                    {"incident_id": incident_id, "subject": subject.model_dump(mode="json")})
+                return
+            evidence = thaw(current.values["evidence"])
+            notices = evidence.setdefault("notices", {})
+            records, notice_ids, wake_ids, staged = [], [], [], []
+            dirty = manager._new_dirty_state()
+            operation_id = identifier("HEALTH-NOTICE")
+            try:
+                for agent in manager._governance.electorate(handler):
+                    owner = agent.agent_id
+                    previous = notices.get(owner)
+                    if previous and previous["occurrence_count"] == count:
+                        event = manager._memory.events[previous["event_id"]]
+                    else:
+                        event = manager._memory.record_event("health_incident", agent=agent,
+                            payload={"incident_id": incident_id, "occurrence_count": count, "delivery_mode": mode,
+                                     "handler": handler.model_dump(mode="json"), "subject": subject.model_dump(mode="json")},
+                            persist=False, inherit_context=False, staged=True)
+                        staged.append(event.event_id)
+                        notices[owner] = {"event_id": event.event_id, "occurrence_count": count, "mode": mode}
+                    notice_id = f"NOTICE-{event.event_id}"
+                    if ("agent_notifications", (notice_id,)) not in manager._records.index:
+                        records.extend(manager._activity.system_notice_records(event, "health"))
+                        notice_ids.append(notice_id)
+                        dirty["memory_events"].add(event.event_id)
+                    if notices[owner]["mode"] == "wake":
+                        wake_ids.append(notice_id)
+                if records:
+                    records.append(capture(manager, "health_incidents", incident_id=incident_id, evidence=evidence))
+                    await manager._records.commit(records, dirty=dirty, notifications=notice_ids,
+                        operation_id=operation_id, allow_closing=True)
+            finally:
+                if operation_id not in manager._records.receipts:
+                    for event_id in staged:
+                        manager._memory.discard_unpersisted_event(event_id)
+                for notice_id in wake_ids:
+                    if ("agent_notifications", (notice_id,)) in manager._records.index:
+                        manager._activity.schedule_notice(notice_id)
 
     def resume_incident_delivery(self):
         """Recover the receipt-owned alert outbox without rerunning its assessment."""

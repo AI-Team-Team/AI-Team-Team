@@ -303,7 +303,11 @@ class StateCoordinator:
             operation_id = f"FORMATION-{uuid.uuid4().hex}"
         if not self.manager._dirty_state_has_changes(dirty):
             return
-        if dirty["agent_inboxes"] and hasattr(self.manager, "_activity"):
+        staged_creation = any(
+            getattr(self.manager.teams.get(team_id), "_publication_pending", False)
+            for team_id in dirty["teams"]
+        )
+        if dirty["agent_inboxes"] or staged_creation:
             await self.manager._activity.commit_inbox_delta(dirty, operation_id=operation_id, authority_check=authority_check)
             return
         if operation_id is not None or authority_check is not None:

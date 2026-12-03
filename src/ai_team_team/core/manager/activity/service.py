@@ -62,6 +62,7 @@ class PersonalActivityService(
         self.admissions = {}
         self.checkpoints = {}
         self.waiters = {}
+        self.unadmitted_interactions = {}
         self.workers = set()
         self.suspended_workers = {}
         self.dispatch_tasks = set()
@@ -114,6 +115,9 @@ class PersonalActivityService(
         current = self.sessions.get(owner)
         if current is not None:
             sessions[id(current)] = current
+        for _mail_id, future in self.unadmitted_interactions.pop(owner, ()):
+            if not future.done():
+                future.set_exception(asyncio.CancelledError("The owner's retained death ended personal activity."))
         for session in sessions.values():
             session.active = False
             session.failure = asyncio.CancelledError("The owner's retained death ended personal activity.")
@@ -274,6 +278,8 @@ class PersonalActivityService(
             # Observers address accepted personal instructions, not a single
             # admission that may stop before that instruction is presented.
             session.interaction_waiters = previous.interaction_waiters
+        else:
+            session.interaction_waiters = self.unadmitted_interactions.get(agent_id, [])
         records = [
             capture(
                 self.manager,
@@ -316,6 +322,7 @@ class PersonalActivityService(
             if ("activity_admissions", (session.admission_id,)) in self.manager._records.index:
                 self.sessions[agent_id] = session
                 self.admissions[session.admission_id] = session
+                self.unadmitted_interactions.pop(agent_id, None)
                 timer = self.timers.pop(agent_id, None)
                 if timer is not None and timer is not asyncio.current_task():
                     timer.cancel()
@@ -435,18 +442,27 @@ class PersonalActivityService(
             )
         scope = self.validate_scope(agent.agent_id, scope if scope is not None else PersonalScope())
         future = asyncio.get_running_loop().create_future()
-        session, waiter = None, None
+        waiters, waiter = None, None
 
         def accepted(receipt):
+            nonlocal waiters, waiter
+            # Mail acceptance still holds the same lock used to build model
+            # frames. Attach the observer before anyone can present this ID.
+            if not future.done():
+                current = self.sessions.get(agent.agent_id)
+                waiters = (current.interaction_waiters if current is not None
+                           else self.unadmitted_interactions.setdefault(agent.agent_id, []))
+                waiter = receipt.message_id, future
+                waiters.append(waiter)
+
             async def admit():
-                nonlocal session, waiter
                 try:
-                    admission = await self.activate(agent.agent_id, scope=scope)
-                    session = self.admissions[admission.admission_id]
-                    if not future.done():
-                        waiter = receipt.message_id, future
-                        session.interaction_waiters.append(waiter)
-                        if session.failure is not None:
+                    async with self.lock:
+                        if future.done() and not future.cancelled() and future.exception() is None:
+                            return
+                        admission = await self._activate_locked(agent.agent_id, scope=scope)
+                        session = self.admissions[admission.admission_id]
+                        if session.failure is not None and not future.done():
                             future.set_exception(session.failure)
                 except asyncio.CancelledError:
                     future.cancel()
@@ -490,7 +506,9 @@ class PersonalActivityService(
             if not future.cancelled():
                 future.exception()
             if waiter is not None:
-                session.interaction_waiters.remove(waiter)
+                waiters.remove(waiter)
+                if not waiters and self.unadmitted_interactions.get(agent.agent_id) is waiters:
+                    self.unadmitted_interactions.pop(agent.agent_id)
 
     def enqueue(self, session):
         if self.closing or session.queued or session.running or not session.active:
@@ -610,6 +628,10 @@ class PersonalActivityService(
             if session.intent == "sleep":
                 await self.sample_sleep(session)
             for _mail_id, future in tuple(session.interaction_waiters):
+                if not future.done():
+                    future.set_exception(RuntimeError("ATTManager closed before a personal response."))
+        for waiters in self.unadmitted_interactions.values():
+            for _mail_id, future in waiters:
                 if not future.done():
                     future.set_exception(RuntimeError("ATTManager closed before a personal response."))
         for values in self.waiters.values():

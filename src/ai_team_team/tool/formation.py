@@ -39,10 +39,12 @@ def build_formation_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]
         existing = values.pop("existing_member_ids")
         values["roles_and_presets"] = [tuple(pair) for pair in values["roles_and_presets"]] if values["roles_and_presets"] is not None else None
         try:
-            result = att_manager.create_agent_team(creator=team or current, parent=parent,
+            result = await att_manager.create_agent_team_async(creator=team or current, parent=parent,
                 initiating_agent=current, existing_member_ids=existing, **values)
         except TeamCreationLimitError as error:
             raise ToolBusinessError(str(error)) from error
+        except PermissionError as error:
+            raise ToolPermissionError(str(error)) from error
         except (TypeError, ValueError) as error:
             raise ToolArgumentError(str(error)) from error
         if hasattr(result, "request_id"):

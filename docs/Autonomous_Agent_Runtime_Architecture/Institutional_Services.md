@@ -60,6 +60,8 @@ Revalidation prevents a ballot collected under the former electorate from silent
 
 An institution can solicit a fresh case and retain the preceding case and choices as history.
 
+When several membership changes arrive before renewal, the renewed case captures the current membership intervals at its own acceptance boundary.
+
 Complete participation applies to these strict approval cases.
 
 Membership proposals have their separately documented threshold and settlement rules, and ordinary business judgments remain participant-authored work.
@@ -202,6 +204,10 @@ The attempt continues to own its deadline independently of that invocation's ret
 
 If the required parent is the same person or its frozen electorate creates a shared-Agent conflict, the request fails closed.
 
+If the requester joins a deciding parent team while an attempt is pending, ATT cancels that attempt and retains its ballots as history.
+
+Retained death commits cancellation of the affected pending resource attempts and closes their outstanding cases with the lifecycle transition.
+
 Removing a required voter or substituting another person would change the configured authority.
 
 An accepted alias choice therefore also rechecks the exhausted provider binding, actual parent, eligible electorate, deadline, and current atomic budget before changing the resource.
@@ -215,6 +221,10 @@ They inspect admitted evidence and submit findings under the audit contract, whi
 After evidence is accepted, the temporary team and its people are removed and the audit-specific historical records remain.
 
 A resulting incident records technical attention with a stable occurrence generation.
+
+Incident delivery commits notice records and their Journal evidence together for the eligible handlers.
+
+Recovery keeps an interrupted assessment unknown while preserving any structured findings already accepted for it.
 
 An authorized handler can claim and acknowledge that generation explicitly.
 

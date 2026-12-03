@@ -246,6 +246,37 @@ class TestSupervisoryTeamLifecycle(ActivityTestCase):
         self.assertEqual(result.status, AuditStatus.HEALTHY)
         self.assertEqual(len(self.records("audit_findings")), 3)
 
+    async def test_recovery_keeps_partial_findings_in_the_interrupted_assessment_summary(self):
+        manager = self.manager
+        remaining = asyncio.Event()
+
+        class PartialHealthClient(HealthModelClient):
+            async def generate(inner, prompt, system_instruction=None, tools=None, **kwargs):
+                team = manager._active_team.get()
+                if team is not None and team.team_kind == "supervisory" and team.members[0].agent_id not in system_instruction:
+                    await remaining.wait()
+                return await super().generate(prompt, system_instruction=system_instruction, tools=tools, **kwargs)
+
+        client = PartialHealthClient()
+        manager.register_llm_client("partial-audit", client)
+        self.root.llm_client = client
+        audit = await self.admit()
+        path = os.path.join(self.workspace.name, "partial-assessment.sqlite")
+        try:
+            async with asyncio.timeout(10):
+                while not self.records("audit_findings"):
+                    await asyncio.sleep(0)
+            await manager.save_state(path)
+        finally:
+            remaining.set()
+            await manager.wait_for_health_assessment(audit.audit_id)
+        await manager.load_state(path)
+        self.assert_no_auditors()
+        (summary,) = self.records("audit_evidence")
+        self.assertEqual(summary.values["result"], "unknown")
+        (finding,) = self.records("audit_findings")
+        self.assertEqual(summary.values["findings"]["members"], (finding.values,))
+
     async def test_failed_factory_teardown_restores_registered_people_and_directories(self):
         team = self.manager._team_creation.create_supervisory_team()
         roots = [self.manager.libraries[owner].root_dir for owner in [f"DL-{team.team_id}", *[person.private_doc_library_id for person in team.members]]]

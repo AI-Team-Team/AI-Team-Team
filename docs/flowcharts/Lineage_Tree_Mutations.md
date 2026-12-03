@@ -8,10 +8,10 @@ Creator provenance and membership never manufacture an organizational edge.
 
 ```mermaid
 flowchart TD
-    Invoke["create_agent_team, launch_att or dispatch_subagent"] --> Parent["Validate explicit parent, depth, models and documents"]
+    Invoke["Awaited Host creation, direct proposal or dispatch_subagent"] --> Parent["Validate explicit parent, depth, models and documents"]
     Parent --> Existing{"Existing identities or initiator membership?"}
     Existing -- "No" --> Stage["Stage fresh identities, Private DocLibs and Team DocLib"]
-    Existing -- "Yes" --> Proposal["Persist exact proposal revision and invitations"]
+    Existing -- "Yes" --> Proposal["Commit exact proposal revision with invitations and return request"]
     Proposal --> Mail["Address stable people through personal inboxes"]
     Mail --> Choice["Accepted, declined, explicitly ignored or no response"]
     Choice --> Revise{"Initiator revises material content?"}
@@ -20,11 +20,11 @@ flowchart TD
     Revise -- "No" --> Eligible{"Accepted subset satisfies live minimum and rules?"}
     Eligible -- "Not yet" --> Mail
     Eligible -- "Yes" --> Create{"Explicit confirmation or configured unanimous auto-create?"}
-    Create -- "Abandon" --> Abandon["Persist abandonment and notify every invitee"]
+    Create -- "Abandon" --> Abandon["Commit abandonment and outcome mail for living invitees"]
     Create -- "Create" --> Stage
     Stage --> Receipt["Commit staged membership and publication"]
-    Receipt --> Live["AT exists; return reference immediately"]
-    Live --> Initial["Optional initial task becomes addressed personal mail"]
+    Receipt --> Live["AT exists; return accepted team reference"]
+    Live --> Initial["Schedule eligible recipients of committed initial mail"]
     Live --> Late{"Explicit late acceptance and live policy permit joining?"}
     Late -- "Yes, including required confirmation" --> Join["Update relationship only"]
     Join --> Live

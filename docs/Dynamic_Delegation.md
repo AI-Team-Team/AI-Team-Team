@@ -103,7 +103,7 @@ Identity prompts describe only tools that are actually available, so configurati
 
 The [personal activity guide](Personal_Activity.md) explains admission and scope boundaries, while [background execution](Background_Tasks.md) retains the same owner without synchronously waiting for child business work.
 
-* **`dispatch_subagent(...) -> JSON`**: Creates a child of the current AT or opens its persistent exact-revision consent request, then returns its reference immediately without waiting for child business work.
+* **`dispatch_subagent(...) -> JSON`** Creates a child of the current AT or opens its exact-revision consent request and returns the corresponding reference after the operation commits.
   `propose_team_formation` instead offers `organizational_parent="none"`, `"self"`, or `"current_team"`, with independence as its default.
   An initial task becomes addressed initial mail, not a synchronous discussion or fabricated completion.
 * **Formation and Agent inbox tools**: `list_agent_inbox`, `mark_agent_inbox_read`, `inspect_team_formation`, `prepare_team_formation_draft`, `inspect_team_formation_draft`, `publish_team_formation_draft`, `revise_team_formation`, `respond_team_invitation`, `create_team_from_formation`, `abandon_team_formation`, and `decide_team_formation_late_join` operate from the invocation-scoped Agent identity.
@@ -146,6 +146,10 @@ The [personal activity guide](Personal_Activity.md) explains admission and scope
 `create_agent_team()` validates the creator, team size, new-member configuration, existing active Agent references, duplicate identities, model aliases, initial document paths and bodies, and mutually exclusive fields before any mutation.
 Existing Agent inputs open invitations; they do not enter the creation transaction until they accept.
 
+`await manager.create_agent_team_async(...)`, `dispatch_subagent`, and `propose_team_formation` wait for the exact accepted team or proposal before returning its reference.
+
+Accepted initial instructions are addressed to the new team's members and can start eligible work independently of the caller.
+
 Every consent-bearing proposal starts at revision `1`.
 Material changes create immutable revision history, reset retained invitation attitudes, and require renewed consent; stale callers cannot respond or create from an older revision.
 An optional validated candidate can be prepared by the initiator during current activity and explicitly published, but is never a compulsory draft or detached synthesis job.
@@ -157,6 +161,8 @@ The topology lock then revalidates and commits registry and parent/child state w
 
 A failure at validation, construction, or publication restores registries, pointers, dirty state, and filesystem directories; callbacks, logging, and auto-save begin only after commit.
 A successful commit adds only `team_id ↔ agent_id` relationships for existing Agents and introduces no framework-level team role.
+
+Parent-side member administration rechecks the child's captured position and the caller's current authority when the membership change commits.
 
 Synchronous delegation admission applies to work that actually waits for an Agent invocation.
 Existing-Agent formation is asynchronous and does not reserve a dependency merely because an invitation exists; the general wait-for graph still rejects any later synchronous direct or transitive cycle.

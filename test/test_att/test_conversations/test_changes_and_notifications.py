@@ -17,6 +17,25 @@ class ChangeAndNoticeTests(ChatTestCase):
         self.manager.register_runtime_clock(self.clock)
         self.manager.register_token_counter("fixture", len)
 
+    async def test_counts_only_direct_summary_identifies_the_addressable_peer(self):
+        sent = await self.manager.send_direct_message(self.other.agent_id, "# A private title\nSecret body", actor=self.root)
+        await self.manager.set_chat_details(actor=self.other, direct_details=False)
+        frame = self.manager._messaging.frame_summaries(self.other)
+        self.assertIn(f"Direct chat with Agent {self.root.agent_id}: 1 unread messages", frame)
+        for hidden in ("private title", "Secret body", sent.message_id):
+            self.assertNotIn(hidden, frame)
+        page = self.manager.list_direct_messages(self.root.agent_id, actor=self.other, unread_only=True)
+        self.assertEqual([row.message_id for row in page.items], [sent.message_id])
+
+    async def test_writing_a_message_marks_the_authors_revision_seen(self):
+        sent = await self.manager.send_direct_message(self.other.agent_id, "First version", actor=self.root)
+        await self.manager.edit_chat_message(sent.message_id, "Second version", actor=self.root)
+        self.assertEqual(self.manager.list_direct_messages(self.other.agent_id, actor=self.root).unread_count, 0)
+        self.assertEqual(self.manager.list_direct_messages(self.root.agent_id, actor=self.other).unread_count, 1)
+        await self.manager.control_chat_message("mark_message_unread", sent.message_id, actor=self.root)
+        await self.manager.edit_chat_message(sent.message_id, "Third version", actor=self.root)
+        self.assertEqual(self.manager.list_direct_messages(self.other.agent_id, actor=self.root).unread_count, 1)
+
     async def test_window_can_exceed_ten_minutes_and_history_uses_its_applied_value(self):
         self.manager.config.conversations.withdrawal_window_seconds = 1200
         item = await self.manager.send_direct_message(self.other.agent_id, "Window source", actor=self.root)

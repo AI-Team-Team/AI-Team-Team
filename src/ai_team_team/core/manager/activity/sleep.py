@@ -3,7 +3,16 @@
 import asyncio
 import contextvars
 
+from ai_team_team.core.exceptions import ToolArgumentError, ToolPermissionError
+
 from .values import ModelUnavailable, capture, identifier
+
+
+_SLEEP_SOURCE_FIELDS = {
+    "agent": "source_agent_id",
+    "agent_team": "source_team_id",
+    "execution": "execution_id",
+}
 
 
 class SleepMixin:
@@ -52,9 +61,35 @@ class SleepMixin:
             self.require_agent(session.agent_id)
             return PersonalScope()
 
+    def validate_sleep_condition(self, owner, condition):
+        if condition.kind == "execution":
+            row = self.manager._records.index.get(("executions", (condition.execution_id,)))
+            if row is None or row.values["agent_id"] != owner:
+                raise ToolPermissionError("A sleep condition must identify an owned execution.")
+            return
+        source_id = condition.source_id
+        if condition.source_kind == "agent":
+            registry = self.manager._agents_by_id
+            if source_id not in registry:
+                raise ToolArgumentError("A sleep condition refers to a missing source.")
+            try:
+                if self.manager.supervisor.is_supervisory_agent(source_id):
+                    raise PermissionError
+                self.require_agent(source_id)
+            except PermissionError as error:
+                raise ToolPermissionError("A sleep condition requires an active ordinary Agent source.") from error
+        else:
+            if source_id not in self.manager.teams:
+                raise ToolArgumentError("A sleep condition refers to a missing source.")
+            try:
+                self.validate_scope(owner, {"kind": "agent_team", "team_id": source_id})
+            except PermissionError as error:
+                raise ToolPermissionError("A sleep condition requires a current AgentTeam membership.") from error
+
     def sleep_records(self, session, intent):
         session.sleep_id = identifier("SLEEP")
         duration = intent.countdown.total_seconds
+        bounds = session.pending_sleep_bounds
         session.sleep_deadline = self.clock.monotonic() + duration
         records = [
             capture(
@@ -65,30 +100,32 @@ class SleepMixin:
                 latest_wake_seconds=duration,
                 remaining_seconds=duration,
                 sampled_at=self.clock.wall_time(),
-                minimum_seconds=self.manager.config.activity.minimum_sleep_minutes * 60,
-                maximum_seconds=self.manager.config.activity.maximum_sleep_minutes * 60,
+                minimum_seconds=bounds.minimum_minutes * 60,
+                maximum_seconds=bounds.maximum_minutes * 60,
                 status="active",
             )
         ]
         for condition in intent.early_conditions:
+            try:
+                self.validate_sleep_condition(session.agent_id, condition)
+            except (ToolArgumentError, ToolPermissionError):
+                # A source may disappear while a sibling tool settles. Keep
+                # the admitted finite sleep without this early condition.
+                continue
+            kind, source_id = (
+                (condition.source_kind, condition.source_id) if condition.kind == "message"
+                else ("execution", condition.execution_id)
+            )
             records.append(
                 capture(
                     self.manager,
                     "sleep_conditions",
                     condition_id=identifier("CONDITION"),
                     sleep_id=session.sleep_id,
-                    source_kind=condition.source_kind
-                    if condition.kind == "message"
-                    else "execution",
-                    source_agent_id=condition.source_id
-                    if condition.kind == "message" and condition.source_kind == "agent"
-                    else None,
-                    source_team_id=condition.source_id
-                    if condition.kind == "message" and condition.source_kind == "agent_team"
-                    else None,
-                    execution_id=condition.execution_id if condition.kind == "execution" else None,
+                    source_kind=kind,
                     admitted_generation=session.generation,
                     invalidated=0,
+                    **{_SLEEP_SOURCE_FIELDS[kind]: source_id},
                 )
             )
         return records
@@ -97,19 +134,17 @@ class SleepMixin:
         if notice.values["classification"] != "ordinary":
             return True
         source_kind, source_id = self.notice_source(notice)
-        for row in self.manager._records.snapshot():
-            if (
-                row.table_name == "sleep_conditions"
-                and row.values["sleep_id"] == session.sleep_id
-                and not row.values["invalidated"]
-            ):
-                if row.values["source_kind"] == source_kind and source_id in {
-                    row.values["source_agent_id"],
-                    row.values["source_team_id"],
-                    row.values["execution_id"],
-                }:
-                    return True
-        return False
+        field = _SLEEP_SOURCE_FIELDS.get(source_kind)
+        if field is None or not source_id:
+            return False
+        return any(
+            row.table_name == "sleep_conditions"
+            and row.values["sleep_id"] == session.sleep_id
+            and not row.values["invalidated"]
+            and row.values["source_kind"] == source_kind
+            and row.values[field] == source_id
+            for row in self.manager._records.snapshot()
+        )
 
     def arm_timer(self, session, delay, *, recovery=False):
         if self.sessions.get(session.agent_id) is not session or session.generation != self.generation:

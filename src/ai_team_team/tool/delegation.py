@@ -107,7 +107,7 @@ def build_delegation_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
             member_count = min_size
 
         try:
-            child = att_manager.create_agent_team(
+            child = await att_manager.create_agent_team_async(
                 creator=actual_team,
                 parent=actual_team,
                 member_count=member_count,
@@ -143,6 +143,8 @@ def build_delegation_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
             raise
         except TeamCreationLimitError as error:
             raise ToolBusinessError(str(error)) from error
+        except PermissionError as error:
+            raise ToolPermissionError(str(error)) from error
         except (ValueError, TypeError) as error:
             raise ToolArgumentError(str(error)) from error
 
@@ -167,12 +169,8 @@ def build_delegation_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
         actual_team = _resolve_actual_team(caller_node, att_manager)
         if not actual_team:
             raise ToolPermissionError("The active AgentTeam could not be resolved.")
-        
-        async with actual_team.state_lock:
-            with att_manager._topology_lock:
-                old_purpose = actual_team.team_purpose
-                actual_team.team_purpose = new_purpose
-        att_manager._auto_save(teams={actual_team.team_id})
+        old_purpose = await att_manager._team_creation.update_team_metadata(
+            actual_team, purpose=new_purpose, actor=_resolve_actual_agent(caller_node, att_manager))
         return f"Successfully updated team purpose from '{old_purpose}' to '{new_purpose}'."
 
     async def update_team_status(purpose: str, progress: str) -> str:
@@ -180,12 +178,8 @@ def build_delegation_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
         actual_team = _resolve_actual_team(caller_node, att_manager)
         if not actual_team:
             raise ToolPermissionError("The active AgentTeam could not be resolved.")
-        
-        async with actual_team.state_lock:
-            with att_manager._topology_lock:
-                actual_team.team_purpose = purpose
-                actual_team.team_progress = progress
-        att_manager._auto_save(teams={actual_team.team_id})
+        await att_manager._team_creation.update_team_metadata(
+            actual_team, purpose=purpose, progress=progress, actor=_resolve_actual_agent(caller_node, att_manager))
         return f"Successfully updated team purpose to '{purpose}' and progress to '{progress}'."
 
     return {

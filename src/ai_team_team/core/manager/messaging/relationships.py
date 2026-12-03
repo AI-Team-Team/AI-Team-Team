@@ -184,16 +184,17 @@ class RelationshipMixin:
             result["generation"] = values["generation"]
             try:
                 for owner, message_type, payload in mail_specs:
-                    mail_ids.append((owner, self.manager._inbox.notify(owner, message_type, payload)))
+                    mail_ids.append((self.manager._agents_by_id[owner],
+                        self.manager._inbox.notify(owner, message_type, payload, staged=True)))
                 if mail_ids:
                     dirty = self.manager._new_dirty_state()
-                    dirty["agent_inboxes"].update(owner for owner, _ in mail_ids)
+                    dirty["agent_inboxes"].update(recipient.agent_id for recipient, _ in mail_ids)
                     arrivals, notices = self.manager._activity.mail_records(dirty["agent_inboxes"])
                     records.extend(arrivals)
                 return await self.finish(actor, command, operation, records, result, dirty=dirty, notifications=notices)
             finally:
                 if operation[2] not in self.manager._records.receipts:
-                    for owner, mail_id in mail_ids:
-                        person = self.manager._agents_by_id[owner]
+                    for person, mail_id in mail_ids:
                         with person.inbox_lock:
                             person.agent_inbox[:] = [item for item in person.agent_inbox if item["message_id"] != mail_id]
+                self.manager._inbox.finish_staged(mail_id for _, mail_id in mail_ids)

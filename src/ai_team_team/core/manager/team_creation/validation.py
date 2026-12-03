@@ -109,7 +109,7 @@ class TeamCreationValidationMixin:
             raise TypeError("is_public_visible must be a boolean.")
         if member_configs is not None and not isinstance(member_configs, dict):
             raise TypeError("member_configs must be a dictionary.")
-        if member_configs and roles_and_presets:
+        if member_configs is not None and roles_and_presets is not None:
             raise ValueError("member_configs and roles_and_presets are mutually exclusive.")
         existing = self._resolve_existing_team_members(
             existing_members,
@@ -135,17 +135,7 @@ class TeamCreationValidationMixin:
             raise ValueError(
                 f"An AgentTeam requires at least {manager.config.min_subagent_team_size} members."
             )
-        available_models = set(manager.llm_clients) | set(manager.model_configs)
-        if roles_and_models is not None:
-            if not isinstance(roles_and_models, dict):
-                raise TypeError("roles_and_models must be a dictionary.")
-            for role, alias in roles_and_models.items():
-                if not isinstance(role, str) or not role:
-                    raise ValueError("roles_and_models keys must be non-empty strings.")
-                if not isinstance(alias, str) or not alias:
-                    raise ValueError("roles_and_models aliases must be non-empty strings.")
-                if alias != "default" and alias not in available_models:
-                    raise ValueError(f"Model {alias!r} is not registered.")
+        self.validate_creation_models(roles_and_models, member_configs)
         if roles_and_presets is not None:
             if not isinstance(roles_and_presets, list) or any(
                 not isinstance(item, tuple)
@@ -156,6 +146,41 @@ class TeamCreationValidationMixin:
                 raise TypeError(
                     "roles_and_presets must contain non-empty (name, role) string tuples."
                 )
+        if initial_docs is not None:
+            if not isinstance(initial_docs, dict):
+                raise TypeError("initial_docs must be a dictionary.")
+            paths = []
+            for path, content in initial_docs.items():
+                if not isinstance(path, str) or not path.strip():
+                    raise ValueError("Initial document paths must be non-empty strings.")
+                try:
+                    paths.append(normalize_path(path, allow_root=False))
+                except PermissionError as exc:
+                    raise ValueError(f"Invalid initial document path {path!r}.") from exc
+                if not isinstance(content, str):
+                    raise TypeError(f"Initial document content for {path!r} must be a string.")
+            file_namespace(paths)
+
+    def bound_creation_aliases(self, model_configs=None):
+        """Return aliases with providers, including the ordinary root-backed default."""
+        manager = self.manager
+        aliases = set(manager.llm_clients) | {"default"}
+        if manager.generator_handler is not None:
+            aliases.update(manager.model_configs if model_configs is None else model_configs)
+        return aliases
+
+    def validate_creation_models(self, roles_and_models, member_configs):
+        available_models = self.bound_creation_aliases()
+        aliases = set()
+        if roles_and_models is not None:
+            if not isinstance(roles_and_models, dict):
+                raise TypeError("roles_and_models must be a dictionary.")
+            for role, alias in roles_and_models.items():
+                if not isinstance(role, str) or not role:
+                    raise ValueError("roles_and_models keys must be non-empty strings.")
+                if not isinstance(alias, str) or not alias.strip():
+                    raise ValueError("roles_and_models aliases must be non-empty strings.")
+                aliases.add(alias)
         for role, config in (member_configs or {}).items():
             if not isinstance(role, str) or not role:
                 raise ValueError("Member role names must be non-empty strings.")
@@ -177,25 +202,17 @@ class TeamCreationValidationMixin:
                     f"Unknown member configuration fields for {role!r}: {sorted(unknown)}."
                 )
             alias = config.get("model")
-            if alias and alias != "default" and alias not in available_models:
-                raise ValueError(f"Model {alias!r} is not registered.")
+            if alias is not None:
+                if not isinstance(alias, str) or not alias.strip():
+                    raise ValueError(f"Model alias for {role!r} must be non-empty text.")
+                aliases.add(alias)
             for field in {"role_description", "system_instructions"}:
                 if field in config and not isinstance(config[field], str):
                     raise TypeError(f"{field} for {role!r} must be a string.")
-        if initial_docs is not None:
-            if not isinstance(initial_docs, dict):
-                raise TypeError("initial_docs must be a dictionary.")
-            paths = []
-            for path, content in initial_docs.items():
-                if not isinstance(path, str) or not path.strip():
-                    raise ValueError("Initial document paths must be non-empty strings.")
-                try:
-                    paths.append(normalize_path(path, allow_root=False))
-                except PermissionError as exc:
-                    raise ValueError(f"Invalid initial document path {path!r}.") from exc
-                if not isinstance(content, str):
-                    raise TypeError(f"Initial document content for {path!r} must be a string.")
-            file_namespace(paths)
+        if missing := aliases - available_models:
+            if len(missing) == 1 and (alias := next(iter(missing))) not in self.manager.model_configs:
+                raise ValueError(f"Model {alias!r} is not registered.")
+            raise ValueError("Model aliases have no usable runtime binding: " + ", ".join(sorted(missing)))
 
     def _validate_team_creation_commit(self, stage: Dict[str, Any]) -> None:
         """Revalidates all live references immediately before publication."""
@@ -258,6 +275,8 @@ class TeamCreationValidationMixin:
                 )
         if len(team.members) < manager.config.min_subagent_team_size:
             raise ValueError("The founding membership no longer meets the minimum team size.")
+        if missing := stage.get("model_aliases", set()) - self.bound_creation_aliases():
+            raise ValueError("Model aliases have no usable runtime binding: " + ", ".join(sorted(missing)))
         for agent in stage["existing_agents"]:
             if (
                 manager._agents_by_id.get(agent.agent_id) is not agent

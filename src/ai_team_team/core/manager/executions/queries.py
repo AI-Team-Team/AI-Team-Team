@@ -64,7 +64,7 @@ class QueryMixin:
             if library is None:
                 return False
             if source["kind"] == "public_library":
-                if library.library_kind != "team" or not library.is_public_visible:
+                if not self.manager._library_service.is_publicly_discoverable(library):
                     return False
                 continue
             if library.library_kind == "agent_private":

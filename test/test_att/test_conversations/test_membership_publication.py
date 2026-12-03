@@ -4,12 +4,43 @@ import asyncio
 import threading
 from unittest.mock import patch
 
-from ai_team_team import Agent
+from ai_team_team import Agent, ToolPermissionError
+from ai_team_team.tool.membership import build_membership_tools
+from test.test_att.test_institutional_runtime._lock_support import ObservedLock
 from test.test_att.test_runtime_contracts._fixtures import AgentIdentitySnapshot
 from ._support import ChatTestCase
 
 
 class MembershipPublicationTests(ChatTestCase):
+    async def test_waiting_parent_administration_loses_authority_after_detachment(self):
+        actor = self.other
+        parent = self.team()
+        child = self.manager.create_agent_team(self.root, parent=parent)
+        members = list(child.members)
+        agents_before = set(self.manager._agents_by_id)
+        lock = ObservedLock(child.state_lock)
+
+        async def add():
+            actor_token = self.manager._active_tool_agent.set(actor)
+            team_token = self.manager._active_team.set(parent)
+            try:
+                func = build_membership_tools(self.manager, actor)["add_team_member"].func
+                return await func(child.team_id, "Extra", "fixture", "", "")
+            finally:
+                self.manager._active_team.reset(team_token)
+                self.manager._active_tool_agent.reset(actor_token)
+
+        with patch.object(child, "_state_lock", lock):
+            async with lock:
+                change = asyncio.create_task(add())
+                await lock.wait_for_attempt(change)
+                detached = await self.manager.negotiate_and_execute_migration(child, None, "Become independent.")
+                self.assertEqual(detached.status, "EXECUTED")
+            with self.assertRaisesRegex(ToolPermissionError, "not the parent of child"):
+                await change
+        self.assertEqual(child.members, members)
+        self.assertEqual(set(self.manager._agents_by_id), agents_before)
+
     async def test_a_queued_invocation_cannot_block_its_owners_chat_lifecycle_gate(self):
         entered = asyncio.Event()
 

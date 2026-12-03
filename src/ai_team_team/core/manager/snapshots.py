@@ -362,6 +362,7 @@ class SnapshotBuilder:
             elif isinstance(team.creator, AgentTeam):
                 creator_type = "team"
                 creator_id = team.creator.team_id
+            purpose, progress = dirty.get("team_metadata", {}).get(team_id, (team.team_purpose, team.team_progress))
             serialized_teams[team_id] = {
                 "team_id": team.team_id,
                 "state_version": max(1, manager._state_version),
@@ -370,8 +371,8 @@ class SnapshotBuilder:
                 "lifecycle_state": dirty.get("team_lifecycles", {}).get(team.team_id, getattr(team, "_lifecycle_state", "active")),
                 "team_kind": team.team_kind,
                 "preset_name": team.preset_name,
-                "team_purpose": team.team_purpose,
-                "team_progress": team.team_progress,
+                "team_purpose": purpose,
+                "team_progress": progress,
                 "depth": team.depth,
                 "chapter_num": team.chapter_num,
                 "parent_team_id": dirty.get("team_parents", {}).get(team_id, {}).get("parent_team_id", team.parent_team.team_id if team.parent_team else None),

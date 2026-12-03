@@ -7,8 +7,10 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 from ...agent import Agent
+from ...exceptions import ToolPermissionError
 from ...team import AgentTeam
 from ...formation import TeamFormationRequest
+from ..activity.values import identifier
 from .publication import TeamCreationPublication
 
 
@@ -41,7 +43,7 @@ class TeamCreationTransactionMixin:
         self,
         creator: Any,
         member_count: int = 3,
-        roles_and_presets: List[Tuple[str, str]] = None,
+        roles_and_presets: Optional[List[Tuple[str, str]]] = None,
         preset_name: str = "custom",
         system_instructions: str = "",
         team_purpose: str = "Unspecified team purpose",
@@ -57,6 +59,8 @@ class TeamCreationTransactionMixin:
         late_join_policy: str = "disabled",
         task: Optional[str] = None,
         parent: Any = None,
+        *,
+        _defer_proposal_effects: bool = False,
     ) -> Union[AgentTeam, TeamFormationRequest]:
         """Creates an all-new team or opens consent for any existing identity."""
         if existing_members or existing_member_ids or initiator_joins:
@@ -79,6 +83,8 @@ class TeamCreationTransactionMixin:
                 late_join_policy=late_join_policy,
                 task=task,
                 parent=parent,
+                _emit_event=not _defer_proposal_effects,
+                _schedule_auto_create=not _defer_proposal_effects,
             )
         return self.create_immediate(
             creator=creator,
@@ -94,6 +100,53 @@ class TeamCreationTransactionMixin:
             parent=parent,
             task=task,
         )
+
+    async def create_committed(self, creator, **options) -> AgentTeam | TeamFormationRequest:
+        """Create through the same provisional publication used by accepted formations."""
+        manager = self.manager
+        formations = manager._formations
+        actor = manager._active_tool_agent.get()
+        team_scope = manager._active_team.get() if actor is not None else None
+
+        def validate_invocation():
+            if actor is None:
+                return
+            formations._require_active_agent(actor)
+            if (not manager.config.enable_dynamic_delegation or creator is not (team_scope or actor)
+                    or options.get("initiating_agent") not in (None, actor)):
+                raise ToolPermissionError("Team creation requires the current Agent and enabled delegation.")
+            if team_scope is not None:
+                manager._topology.require_available(team_scope)
+                if actor not in team_scope.members:
+                    raise ToolPermissionError("Team creation requires current creator-team membership.")
+
+        async with manager._formation_operation(), formations.stage() as candidate:
+            validate_invocation()
+            result = self.create_agent_team(creator, **options, _defer_proposal_effects=True)
+            publication = result._creation_publication if isinstance(result, AgentTeam) else None
+            operation_id = identifier("TEAM-CREATION")
+
+            def validate_authority():
+                validate_invocation()
+                if isinstance(result, TeamFormationRequest):
+                    formations._require_proposal_authority(result)
+                    self._resolve_existing_team_members(None, result.invitee_agent_ids)
+                    self.validate_creation_models(result.roles_and_models, result.member_configs)
+
+            try:
+                await manager._commit_dirty_state(candidate.dirty, operation_id=operation_id,
+                    authority_check=validate_authority)
+            finally:
+                if operation_id in manager._records.receipts:
+                    if isinstance(result, AgentTeam):
+                        self.finish_creation(result)
+                    else:
+                        formations.announce_proposal(result)
+                elif publication is not None:
+                    publication.rollback()
+                    for event_id in candidate.dirty["memory_events"]:
+                        manager._memory.discard_unpersisted_event(event_id)
+        return result
 
     def bootstrap_agent_team(self, creator: Any, **kwargs: Any) -> AgentTeam:
         """Trusted host-only topology bootstrap that bypasses interactive consent explicitly."""
@@ -147,7 +200,7 @@ class TeamCreationTransactionMixin:
         self,
         creator: Any,
         member_count: int = 3,
-        roles_and_presets: List[Tuple[str, str]] = None,
+        roles_and_presets: Optional[List[Tuple[str, str]]] = None,
         preset_name: str = "custom",
         system_instructions: str = "",
         team_purpose: str = "Unspecified team purpose",
@@ -245,6 +298,9 @@ class TeamCreationTransactionMixin:
                 staging_root=staging_root,
                 team_kind=team_kind,
             )
+            stage["model_aliases"] = frozenset((roles_and_models or {}).values()) | {
+                values["model"] for values in (member_configs or {}).values() if values.get("model") is not None
+            }
             with manager._resources.topology_mutation(), manager._snapshot_lock:
                 manager._validate_team_creation_commit(stage)
                 publication = TeamCreationPublication(manager, stage)
@@ -275,7 +331,7 @@ class TeamCreationTransactionMixin:
                             for agent in stage["new_agents"]:
                                 event = manager._memory.record_event(
                                     "agent_registered", agent=agent, payload={"lifecycle_state": "active"},
-                                    persist=False, inherit_context=False,
+                                    persist=False, inherit_context=False, staged=team._publication_pending,
                                 )
                                 registration_event_ids.add(event.event_id)
                         manager._auto_save(
@@ -308,15 +364,11 @@ class TeamCreationTransactionMixin:
         finally:
             shutil.rmtree(staging_root, ignore_errors=True)
 
-        manager.logger.info(
-            "Successfully spawned AgentTeam %s with %s members.",
-            team.team_id,
-            len(team.members),
-        )
-        if team_kind == "supervisory":
-            # Audit-scoped identities never enter state snapshots. The audit
-            # completion event records their IDs and work before teardown.
-            return team
-        if task and not team._publication_pending:
-            manager._formations.schedule_initial_arrivals(team)
+        if not team._publication_pending:
+            self.finish_creation(team)
+            if task and team.team_kind == "ordinary":
+                manager._formations.schedule_initial_arrivals(team)
         return team
+
+    def finish_creation(self, team):
+        self.manager.logger.info("Successfully spawned AgentTeam %s with %s members.", team.team_id, len(team.members))

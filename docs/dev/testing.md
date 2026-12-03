@@ -63,6 +63,8 @@ Run the same quality checks locally with:
 
 The [verification ledger](verification/Verification_Coverage.md) maps independently reviewable requirements to exact test selectors.
 
+The creation, inbox, and governance regressions use controlled lock or receipt boundaries to exercise concurrent exports, lifecycle changes, and changes of electorate.
+
 Mapping a selector does not establish that it ran or passed; the acceptance reports record those facts separately for their actual source digest and environment.
 
 The source digest covers code, test fixtures, documentation, examples, maintenance scripts, configuration, and CI inputs, including maintained contract manifests and the verification ledger.
