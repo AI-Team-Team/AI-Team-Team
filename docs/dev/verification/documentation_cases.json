@@ -1,5 +1,5 @@
 {
-  "state_schema": "16",
+  "state_schema": "17",
   "behavioral_ledger": "verification_cases.json",
   "scope": "Current behavioral contracts, explicit explanatory headings, and implementation entry points; historical counts are not semantic coverage evidence.",
   "contracts": [
@@ -1391,7 +1391,7 @@
     },
     {
       "verification_id": "A23-04",
-      "requirement": "Transient bodies do not reappear after restore or enter durable task payloads",
+      "requirement": "Foreground transient bodies stay outside durable capture while authorized background results persist across restoration",
       "documentation": [
         {
           "path": "docs/Database/Ownership_and_Evidence.md",

@@ -208,11 +208,19 @@ The participants can adopt their own collaborative review or merge process when 
 
 ## Protected Results and Stopping
 
-Results use owner-authorized storage or transient delivery according to their registration.
+Every background execution uses protected result storage, whether explicitly started or automatically detached.
 
-Inspecting a lawfully retained result after restoration does not require rebinding its historical tool or executor and does not reconnect or rerun that operation.
+A tool declared `result_storage="transient"` still uses protected storage when its background result is accepted.
+
+Both storage modes enforce the same result ownership and applicable source checks.
+
+In durable mode, an authorized owner can read a committed background result after the original invocation ends or the manager restarts.
+
+Retrieval uses the accepted record without rebinding the historical tool or executor or rerunning the operation.
 
 `read_background_task_result()` uses the effective model's content-token budget and supports line, character, and file-version continuation.
+
+The tool's foreground observation is transient, and reading a slice leaves the protected source result available for later retrieval.
 
 By default, an owner may read a result lawfully acquired and committed before source permission was later revoked.
 
@@ -222,7 +230,13 @@ That policy does not authorize a result whose source access failed at acceptance
 
 A stop request is retained separately from actual acknowledgement; request, timeout, and Python task cancellation alone do not prove an external operation stopped.
 
-Queued work can cancel without dispatch, cooperative coroutines can acknowledge cancellation, and declared provider or isolated cancellation requires a real binding hook.
+Queued work can cancel without dispatch.
+
+For cooperative coroutines, ATT waits within the configured grace period for local cancellation evidence.
+
+Only a declaration of `cancellation="provider"` or `"isolated"` enables a bound stop hook, and only literal `True` confirms external stopping.
+
+An interrupted execution restored without a live binding can record a stop request and its uncertainty without reconnecting to the executor.
 
 Bindings declaring `suspension="provider"` implement `async suspend(execution_id)` and acknowledge only by returning literal `True`.
 
@@ -249,6 +263,14 @@ Once the authorized result is committed, the default retention policy lets its o
 The restrictive Host setting instead rechecks the original source authority when the body is requested.
 
 It uses the execution's original scope and provenance, so a new membership cannot be borrowed to reinterpret an old access.
+
+`read_background_task_result()` references the execution it reads and applies the same retention policy when ATT commits the observation for the model.
+
+In restrictive mode, a revocation that commits before that observation is accepted prevents its delivery.
+
+For example, a peer-message result revalidates membership in the original AgentTeam, while a public-library listing revalidates the visibility of its captured libraries.
+
+An incident result revalidates the owner's authority to observe each captured incident within the original scope.
 
 Opaque external provenance fails closed when current source authority cannot be established, while an explicitly source-free operation has no source grant to revalidate.
 

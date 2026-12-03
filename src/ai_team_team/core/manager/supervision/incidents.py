@@ -69,18 +69,27 @@ class HealthIncidentMixin:
         actor = current if current is not None else actor
         if actor is None or self.manager._agents_by_id.get(actor.agent_id) is not actor or actor.lifecycle_state != "active":
             raise PermissionError("Health incident access requires a current registered authority.")
-        subject = HealthSubject.from_record(row.values)
-        if observe and subject.kind == "agent" and subject.subject_id == actor.agent_id:
-            return actor
-        principal = self.incident_handler(subject)
-        team = self.manager._active_team.get()
-        if principal is not None and (principal.kind == "agent" and principal.principal_id == actor.agent_id
-                or principal.kind == "agent_team" and team is not None and team.team_id == principal.principal_id
-                and getattr(team, "_lifecycle_state", "active") == "active" and actor in team.members):
-            return actor
-        if observe and subject.kind == "agent_team" and team is not None and team.team_id == subject.subject_id and actor in team.members:
+        if self.incident_access_allowed(row, actor, self.manager._active_team.get(), observe=observe):
             return actor
         raise PermissionError("Only the Host or the subject's actual designated parent may acknowledge this incident.")
+
+    def incident_access_allowed(self, row, actor, team, *, observe=False):
+        subject = HealthSubject.from_record(row.values)
+        if observe and subject.kind == "agent" and subject.subject_id == actor.agent_id:
+            return True
+        principal = self.incident_handler(subject)
+        if principal is not None and principal.kind == "agent" and principal.principal_id == actor.agent_id:
+            return True
+        if team is None or getattr(team, "_lifecycle_state", "active") != "active" or actor not in team.members:
+            return False
+        return (principal is not None and principal.kind == "agent_team" and team.team_id == principal.principal_id
+                or observe and subject.kind == "agent_team" and team.team_id == subject.subject_id)
+
+    def observable_incidents(self, actor, team, *, pending_only):
+        return tuple(row for row in self.manager._records.snapshot()
+            if row.table_name == "health_incidents"
+            and (not pending_only or row.values["status"] != "acknowledged")
+            and self.incident_access_allowed(row, actor, team, observe=True))
 
     def inspect_incident(self, incident_id, actor=None):
         row = self.manager._records.index[("health_incidents", (incident_id,))]

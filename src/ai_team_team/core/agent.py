@@ -4,6 +4,8 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, List, Dict, Optional, Tuple, Any
 
+from .memory.sanitization import TransientObservation, sanitize_working_context_message
+
 if TYPE_CHECKING:
     from .formation import TeamFormationRequest
     from .manager import ATTManager
@@ -100,7 +102,8 @@ class Agent:
         for message in self.messages:
             identity = id(message)
             if identity not in self._history_seen_ids:
-                self.message_history.append(message)
+                self.message_history.append(sanitize_working_context_message(message)
+                                            if isinstance(message, TransientObservation) else message)
                 self._history_seen_ids.add(identity)
                 if manager is not None:
                     team = manager._active_team.get()
@@ -115,7 +118,8 @@ class Agent:
         """Appends to the model window and the complete persistent history."""
         self.sync_message_history()
         self.messages.append(message)
-        self.message_history.append(message)
+        self.message_history.append(sanitize_working_context_message(message)
+                                    if isinstance(message, TransientObservation) else message)
         self._history_seen_ids.add(id(message))
         manager = self._manager
         if manager is not None:

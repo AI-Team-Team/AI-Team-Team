@@ -59,7 +59,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             raise ToolBusinessError("ATTManager is not available in tools context.")
         libs = []
         for lib in att_manager.libraries.values():
-            if lib.is_public_visible:
+            if lib.library_kind == "team" and lib.is_public_visible:
                 libs.append(f"- ID: {lib.lib_id} | Name: {lib.name} | Owner: {lib.owner_team_id} | Description: {lib.description}")
         if not libs:
             return "No public document libraries found."

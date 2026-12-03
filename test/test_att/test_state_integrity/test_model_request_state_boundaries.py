@@ -4,7 +4,7 @@ import sqlite3
 import unittest
 from contextlib import closing
 
-from ai_team_team import StateRestoreError
+from ai_team_team import Agent, StateRestoreError
 from ai_team_team.database.persistence.records import DomainRecord, freeze, thaw
 
 from ._request_support import install_request_sources, request_profiles
@@ -18,6 +18,25 @@ VALID_PAIRS.update({("unsent", "pending"), ("confirmed_unsent", "failed"), ("con
 
 
 class ModelRequestStateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auxiliary_request_with_another_invocations_owner_is_rejected_on_restore(self):
+        manager, path, client = make_manager(self)
+        owner = manager.root_ai
+        other = manager.register_agent(Agent("Another", "Researcher", client))
+        await install_request_sources(manager)
+        ordinary = request_profiles(owner.agent_id)[0]
+        auxiliary = DomainRecord.capture("model_requests", {**thaw(ordinary.values),
+            "model_request_id": "auxiliary", "frame_id": None, "auxiliary_invocation_id": "invocation"})
+        await manager._records.commit((auxiliary,))
+        await manager.save_state()
+        with closing(sqlite3.connect(path)) as database:
+            database.execute("UPDATE model_requests SET agent_id=? WHERE model_request_id='auxiliary'", (other.agent_id,))
+            database.commit()
+        with self.assertRaisesRegex(StateRestoreError, "auxiliary model request owner mismatch"):
+            await manager.load_state(path)
+        self.assertIs(manager.root_ai, owner)
+        self.assertEqual(manager._records.index[auxiliary.identity], auxiliary)
+        self.assertFalse(client.requests)
+
     async def test_invalid_pairs_fail_before_domain_acceptance_for_every_profile(self):
         manager, _, client = make_manager(self, volatile=True)
         await install_request_sources(manager)

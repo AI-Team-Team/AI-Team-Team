@@ -28,9 +28,9 @@ class LifecycleOutcomeTests(ActivityTestCase):
         entered, release = asyncio.Event(), asyncio.Event()
         original = self.manager._executions.prepare_result
 
-        async def prepare(tool, result):
-            prepared = await original(tool, result)
-            if tool.name == "operation":
+        async def prepare(result, *, transient):
+            prepared = await original(result, transient=transient)
+            if result.name == "operation":
                 entered.set()
                 await release.wait()
             return prepared

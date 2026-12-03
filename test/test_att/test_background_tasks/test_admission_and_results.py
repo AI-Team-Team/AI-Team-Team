@@ -10,6 +10,16 @@ from ._support import BackgroundTestCase, contract
 
 
 class AdmissionTests(BackgroundTestCase):
+    async def test_query_matches_only_tool_name_description_and_label_values(self):
+        self.manager.register_tool("calculate", func=lambda: "RESULT_BODY_ONLY", execution_contract=contract())
+        handle = await self.start("calculate", description="Count documents", labels=("inventory",))
+        await self.finish(handle)
+        for term in ("CULATE", "DOCU", "INVENT"):
+            page = self.manager.list_background_tasks(actor=self.root, query=term)
+            self.assertEqual([item.execution_id for item in page.items], [handle.execution_id])
+        for term in ("origin", "description", "labels", "host", "RESULT_BODY_ONLY"):
+            self.assertEqual(self.manager.list_background_tasks(actor=self.root, query=term).total_count, 0)
+
     async def test_explicit_admission_has_no_fake_personal_invocation(self):
         seen = []
 

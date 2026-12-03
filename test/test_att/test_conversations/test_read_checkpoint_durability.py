@@ -1,11 +1,13 @@
 """Real SQLite commits bind returned tool bodies and read acknowledgements together."""
 
 import asyncio
+import sqlite3
 import threading
+from contextlib import closing
 from unittest.mock import patch
 
 from ai_team_team import Agent
-from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle
+from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle, personal_control_contract
 
 
 class ReadCheckpointDurabilityTests(ActivityTestCase):
@@ -24,6 +26,9 @@ class ReadCheckpointDurabilityTests(ActivityTestCase):
         original = store.write
 
         def inspect(snapshot):
+            for row in snapshot.get("records", ()):
+                if row.table_name == "execution_payloads":
+                    self.assertNotIn("A durable body observation", repr(row.values))
             if any(row.table_name == "chat_personal_views" and row.values["agent_id"] == self.root.agent_id
                    and row.values["read_revision_number"] for row in snapshot.get("records", ())):
                 snapshots.append(snapshot)
@@ -40,6 +45,32 @@ class ReadCheckpointDurabilityTests(ActivityTestCase):
                 message.get("source_chat_message_id") == self.source.message_id
                 and "A durable body observation" in message["content"] for message in agent["messages"]
             ) for agent in snapshot["agents"]))
+        await self.manager.load_state(self.manager.db_path)
+        self.assertEqual(self.manager.list_direct_messages(self.peer.agent_id, actor=self.manager.root_ai).unread_count, 0)
+
+    async def test_transient_chat_reader_checkpoints_the_acknowledgement_without_its_body(self):
+        await self.manager.set_chat_details(actor=self.root, direct_details=False)
+
+        async def read_transient() -> str:
+            result = await self.manager.read_chat_message(self.source.message_id, actor=self.root)
+            return result.content
+
+        self.manager.register_tool("read_transient", func=read_transient, result_storage="transient",
+            execution_contract=personal_control_contract(), resource_resolver=lambda scope, arguments: ())
+        self.steps(call("read_transient"), idle())
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+        await self.settle()
+        body = "A durable body observation"
+        observation = next(message for message in self.client.requests[-1].prompt if message.get("name") == "read_transient")
+        self.assertIn(body, observation["content"])
+        self.assertNotIn(body, repr(self.root.message_history))
+        execution = next(row for row in self.records("executions") if row.values["tool_name"] == "read_transient")
+        payload = self.manager._records.index[("execution_payloads", (f"RESULT-{execution.values['execution_id']}",))]
+        self.assertTrue(payload.values["content"]["transient"])
+        self.assertIsNone(payload.values["content"]["content"])
+        with closing(sqlite3.connect(self.manager.db_path)) as database:
+            self.assertNotIn(body, repr(database.execute("SELECT * FROM agent_messages").fetchall()))
         await self.manager.load_state(self.manager.db_path)
         self.assertEqual(self.manager.list_direct_messages(self.peer.agent_id, actor=self.manager.root_ai).unread_count, 0)
 

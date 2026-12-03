@@ -186,6 +186,9 @@ class DispatchMixin:
                         call_id=job.call_id, invocation_id=job.execution_id, tools={job.tool.name: job.tool},
                         before_attempt=before_attempt, invoke=invoke, retry_config=job.retry, retry_sleep=self.clock.sleep)
                     job.result._execution_id = job.execution_id
+                    if coordinated and not job.result.failed:
+                        session = self.manager._activity.current.get()
+                        job.result._chat_read_acknowledgement = session.prepared_chat_reads.get(job.execution_id) if session is not None else None
                     if self.manager._closed or self.sealed:
                         return
                     if not self.closing and not self.manager._closing and job.context.generation != self.manager._resources.generation:
@@ -193,8 +196,15 @@ class DispatchMixin:
                     job.result = await self.finish_result(job, job.result)
         except asyncio.CancelledError as error:
             job.error = error
+            if job.tool.execution_contract.cancellation == "cooperative" and not job.pending_threads:
+                job.cooperative_stop_observed = True
+                job.outcome_ready.set()
             if not self.manager._closed and not self.sealed:
-                await self.interrupted(job)
+                try:
+                    await self.interrupted(job)
+                except BaseException as settlement_error:
+                    job.error = settlement_error
+                    raise
             if coordinated:
                 raise
         except BaseException as error:
@@ -207,6 +217,7 @@ class DispatchMixin:
                 self.current.reset(token)
             self.resource_job.reset(resource_token)
             job.finished.set()
+            job.outcome_ready.set()
             if job.health_task is not None:
                 job.health_task.cancel()
 

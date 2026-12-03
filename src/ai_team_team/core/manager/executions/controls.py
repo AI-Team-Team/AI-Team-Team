@@ -66,11 +66,13 @@ class ControlMixin:
                             acknowledgement="acknowledged", acknowledged_at=self.clock.wall_time(), outcome_race={"never_dispatched": True})))
                     return self.control_result(self.manager._records.index[row.identity], "CANCELLED")
                 await self.commit_outcome((capture(self.manager, "executions", execution_id=execution_id,
-                    outcome_unconfirmed=1, attention="required"),))
+                    outcome_unconfirmed=1, attention="required"),
+                    capture(self.manager, "execution_controls", control_id=control_id,
+                        acknowledgement="uncertain", outcome_race={"stopped": False})))
                 self.manager._emit_callback("on_system_event", "execution_stop_unconfirmed", {
                     "execution_id": execution_id, "agent_id": owner.agent_id,
                     "reason": "Unable to stop or cancel; subsequent state unconfirmed"})
-                return self.control_result(row, "UNCONFIRMED")
+                return self.control_result(self.manager._records.index[row.identity], "UNCONFIRMED")
             job.control_id = control_id
             if job.outcome_task is not None:
                 # The callable returned while the stop receipt was in flight.
@@ -96,8 +98,9 @@ class ControlMixin:
                 if job.task is not None and not job.task.done():
                     job.task.cancel()
                 # External stop hooks are bounded; local commits are not.
-                binding = self.bindings[job.tool.executor]
-                hook = getattr(binding, "cancel", None)
+                hook = None
+                if job.tool.execution_contract.cancellation in {"provider", "isolated"}:
+                    hook = getattr(self.bindings[job.tool.executor], "cancel", None)
         if outcome is not None:
             await settle_commit(outcome)
             return self.control_result(self.manager._records.index[row.identity], "ALREADY_TERMINAL")
@@ -118,7 +121,11 @@ class ControlMixin:
                         thread.add_done_callback(self.worker_finished)
                         # Expiring the observer's grace period does not stop a
                         # real thread or discard its later fatal exception.
-                        value = await asyncio.shield(thread)
+                        try:
+                            value = await asyncio.shield(thread)
+                        except asyncio.CancelledError:
+                            thread.add_done_callback(self.discard_late_stop_result, context=contextvars.Context())
+                            raise
                     return await value if inspect.isawaitable(value) else value
                 finally:
                     manager._resources._authority.reset(authority_token)
@@ -140,18 +147,12 @@ class ControlMixin:
                 stopped.cancel()
                 self.tasks.add(stopped)
                 stopped.add_done_callback(self.worker_finished)
-        if job.outcome_task is not None:
-            await settle_commit(job.outcome_task)
-        async with self.manager._activity.lock:
-            row = self.manager._records.index[row.identity]
-            if row.values["status"] in TERMINAL:
-                result = self.control_result(row, "CANCELLED" if row.values["status"] == "cancelled" else "ALREADY_TERMINAL")
-            elif acknowledged:
-                await self.cancelled_records(job)
-                result = self.control_result(self.manager._records.index[row.identity], "CANCELLED")
-            else:
-                await self.uncertain_records(job)
-                result = self.control_result(self.manager._records.index[row.identity], "UNCONFIRMED")
+        elif job.tool.execution_contract.cancellation == "cooperative":
+            try:
+                await asyncio.wait_for(job.outcome_ready.wait(), self.manager.config.executions.cancellation_grace_seconds)
+            except TimeoutError:
+                pass
+        result = await self.settle_stop(job, acknowledged)
         if result.status == "UNCONFIRMED":
             self.manager._emit_callback("on_system_event", "execution_stop_unconfirmed", {
                 "execution_id": execution_id, "agent_id": owner.agent_id,
@@ -159,6 +160,46 @@ class ControlMixin:
         if stop_error is not None:
             raise stop_error
         return result
+
+    def discard_late_stop_result(self, thread):
+        """Dispose of returned async work after its stop observer timed out."""
+        if thread.cancelled() or thread.exception() is not None:
+            return
+        value = thread.result()
+        if inspect.iscoroutine(value):
+            value.close()
+        elif isinstance(value, asyncio.Future) and value.get_loop() is asyncio.get_running_loop():
+            self.tasks.add(value)
+            value.add_done_callback(self.worker_finished)
+            value.cancel()
+
+    async def settle_stop(self, job, acknowledged):
+        while True:
+            # Check again under the acceptance lock in case evidence arrived
+            # while this control was waiting for it.
+            async with self.manager._activity.lock:
+                row = self.manager._records.index[("executions", (job.execution_id,))]
+                if row.values["status"] in TERMINAL:
+                    return self.control_result(row, "CANCELLED" if row.values["status"] == "cancelled" else "ALREADY_TERMINAL")
+                outcome = job.outcome_task
+                if outcome is not None and outcome.done():
+                    outcome.result()
+                    outcome = None
+                cooperative = job.cooperative_stop_observed and not job.finished.is_set()
+                if outcome is None and not cooperative:
+                    if job.cooperative_stop_observed and isinstance(job.error, ATTException):
+                        raise job.error
+                    if acknowledged:
+                        await self.cancelled_records(job)
+                    else:
+                        await self.uncertain_records(job)
+                    return self.control_result(self.manager._records.index[row.identity], "CANCELLED" if acknowledged else "UNCONFIRMED")
+            if outcome is not None:
+                # The local result commit is already in flight. Propagate a
+                # writer failure even when the external grace period expired.
+                await settle_commit(outcome)
+            else:
+                await job.finished.wait()
 
     async def cancelled_records(self, job):
         previous = self.manager._records.index[("executions", (job.execution_id,))]
@@ -208,7 +249,7 @@ class ControlMixin:
                 if outcome_error is not None:
                     raise outcome_error
                 return
-            cooperative = job.tool.execution_contract.cancellation == "cooperative" and not job.pending_threads
+            cooperative = job.cooperative_stop_observed
             if isinstance(job.error, asyncio.CancelledError) and (row.values["status"] == "queued" or cooperative):
                 await self.cancelled_records(job)
             else:

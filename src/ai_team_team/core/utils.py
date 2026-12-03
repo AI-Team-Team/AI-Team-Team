@@ -111,8 +111,10 @@ def _usage_field(usage: Any, *names: str) -> Optional[int]:
             value = usage.get(name)
         else:
             value = getattr(usage, name, None)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return max(0, int(value))
+        if type(value) is int and value >= 0:
+            return value
+        if type(value) is float and math.isfinite(value) and value >= 0:
+            return int(value)
     return None
 
 
@@ -213,6 +215,7 @@ async def generate_with_retry(
             session, prompt=prompt, system_instruction=system_instruction,
             tools=transmitted_tools, temperature=temperature, require_json=require_json,
             audit_profile=session.audit_profile,
+            auxiliary=session.audit_profile is None,
         )
         return response if return_response_obj else response.text or ""
 

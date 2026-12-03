@@ -16,6 +16,7 @@ class OutcomeMixin:
             job.outcome_task = asyncio.create_task(self.accept_result(job, result),
                 context=contextvars.Context(), name=f"att-execution-outcome-{job.execution_id}")
             self.track_finalizer(job, job.outcome_task)
+            job.outcome_ready.set()
         return await settle_commit(job.outcome_task)
 
     async def accept_result(self, job, result):
@@ -92,58 +93,72 @@ class OutcomeMixin:
         return dirty
 
     async def complete(self, job, result, *, safe_denial=False):
-        prepared = await self.prepare_result(job.tool, result)
-        async with self.manager._activity.lock:
-            if self.sealed:
+        identity = ("executions", (job.execution_id,))
+        while True:
+            current = self.manager._records.index[identity]
+            if self.sealed or current.values["status"] in {"completed", "failed", "cancelled"}:
                 return False
-            previous = self.manager._records.index[("executions", (job.execution_id,))]
-            if previous.values["status"] in {"completed", "failed", "cancelled"}:
-                return False
-            health = "error" if result.status in {ToolResultStatus.INTERNAL_ERROR, ToolResultStatus.TRANSIENT_ERROR} else "healthy"
-            if previous.values["started_at"] is None:
-                health = "unknown"
-            background = previous.values["visibility"] != "foreground"
-            records = [
-                capture(self.manager, "executions", execution_id=job.execution_id,
-                    status="failed" if result.failed else "completed", outcome_unconfirmed=0,
-                    attention="required" if background or result.failed else "none",
-                    finished_at=max(self.clock.wall_time(), previous.values["started_at"] or previous.values["created_at"])),
-                self.result_payload(job.execution_id, job.context.agent_id, prepared),
-                capture(self.manager, "execution_observations", observation_id=identifier("EXECUTION-OBSERVATION"),
-                    execution_id=job.execution_id, health=health, evidence_kind="terminal_result",
-                    evidence={"status": result.status.value, "attempts": result.attempts},
-                    observed_at=self.clock.wall_time(), uncertain=0,
-                    observation_index=self.next_observation_index(job.execution_id)),
-            ]
-            cooldown = None
-            cooldown_deadline = None
-            if result.status in {ToolResultStatus.TRANSIENT_ERROR, ToolResultStatus.INTERNAL_ERROR} and result.error_kind != "auditor_failure":
-                seconds = self.manager.config.activity.tool_cooldown_seconds
-                include = self.manager.config.activity.cooldown_downtime == "include"
-                cooldown = capture(self.manager, "tool_cooldowns", agent_id=job.context.agent_id,
-                    tool_name=job.tool.name, fault_id=job.execution_id, accounting_mode="wall_time" if include else "remaining",
-                    remaining_seconds=None if include else seconds, deadline=self.clock.wall_time() + seconds if include else None,
-                    sampled_at=self.clock.wall_time())
-                records.append(cooldown)
-                cooldown_deadline = self.clock.monotonic() + seconds
-            notices, ids = self.notice_records(job, "terminal") if background else ((), ())
-            try:
-                def authorize_result():
-                    if not safe_denial:
-                        owner = self.manager._agents_by_id.get(job.context.agent_id)
-                        if owner is None or owner.lifecycle_state != "active" or not self.source_authorized(previous, owner, committing=True):
-                            raise PermissionError("Source permission changed before the result was accepted.")
-                        self.validate_bindings(job, settling=True)
-                await self.commit_outcome((*records, *notices), notifications=ids, dirty=self.artifact_dirty(job),
-                                          authority_check=authorize_result)
-            finally:
-                if cooldown is not None and self.manager._records.index.get(cooldown.identity) == cooldown:
-                    key = job.context.agent_id, job.tool.name
-                    if cooldown.values["accounting_mode"] == "remaining":
-                        self.manager._activity.cooldown_deadlines[key] = cooldown_deadline
-                    else:
-                        self.manager._activity.cooldown_deadlines.pop(key, None)
+            background = current.values["visibility"] != "foreground"
+            transient = not background and job.tool.result_storage == "transient"
+            prepared = await self.prepare_result(result, transient=transient)
+            async with self.manager._activity.lock:
+                previous = self.manager._records.index[identity]
+                if self.sealed or previous.values["status"] in {"completed", "failed", "cancelled"}:
+                    return False
+                background_now = previous.values["visibility"] != "foreground"
+                if transient and background_now:
+                    # Accepted detachment can happen while preparing the
+                    # payload. Prepare its protected form outside the lock.
+                    continue
+                await self.commit_result(job, result, previous, prepared, background_now, safe_denial)
+                result._transient = transient
+                break
         self.manager._emit_callback("on_system_event", "execution_outcome_committed", {
             "execution_id": job.execution_id, "agent_id": job.context.agent_id,
             "tool_name": job.tool.name, "status": "failed" if result.failed else "completed"})
         return True
+
+    async def commit_result(self, job, result, previous, prepared, background, safe_denial):
+        health = "error" if result.status in {ToolResultStatus.INTERNAL_ERROR, ToolResultStatus.TRANSIENT_ERROR} else "healthy"
+        if previous.values["started_at"] is None:
+            health = "unknown"
+        records = [
+            capture(self.manager, "executions", execution_id=job.execution_id,
+                status="failed" if result.failed else "completed", outcome_unconfirmed=0,
+                attention="required" if background or result.failed else "none",
+                finished_at=max(self.clock.wall_time(), previous.values["started_at"] or previous.values["created_at"])),
+            self.result_payload(job.execution_id, job.context.agent_id, prepared),
+            capture(self.manager, "execution_observations", observation_id=identifier("EXECUTION-OBSERVATION"),
+                execution_id=job.execution_id, health=health, evidence_kind="terminal_result",
+                evidence={"status": result.status.value, "attempts": result.attempts},
+                observed_at=self.clock.wall_time(), uncertain=0,
+                observation_index=self.next_observation_index(job.execution_id)),
+        ]
+        cooldown = None
+        cooldown_deadline = None
+        if result.status in {ToolResultStatus.TRANSIENT_ERROR, ToolResultStatus.INTERNAL_ERROR} and result.error_kind != "auditor_failure":
+            seconds = self.manager.config.activity.tool_cooldown_seconds
+            include = self.manager.config.activity.cooldown_downtime == "include"
+            cooldown = capture(self.manager, "tool_cooldowns", agent_id=job.context.agent_id,
+                tool_name=job.tool.name, fault_id=job.execution_id, accounting_mode="wall_time" if include else "remaining",
+                remaining_seconds=None if include else seconds, deadline=self.clock.wall_time() + seconds if include else None,
+                sampled_at=self.clock.wall_time())
+            records.append(cooldown)
+            cooldown_deadline = self.clock.monotonic() + seconds
+        notices, ids = self.notice_records(job, "terminal") if background else ((), ())
+        try:
+            def authorize_result():
+                if not safe_denial:
+                    owner = self.manager._agents_by_id.get(job.context.agent_id)
+                    if owner is None or owner.lifecycle_state != "active" or not self.source_authorized(previous, owner, committing=True):
+                        raise PermissionError("Source permission changed before the result was accepted.")
+                    self.validate_bindings(job, settling=True)
+            await self.commit_outcome((*records, *notices), notifications=ids, dirty=self.artifact_dirty(job),
+                                      authority_check=authorize_result)
+        finally:
+            if cooldown is not None and self.manager._records.index.get(cooldown.identity) == cooldown:
+                key = job.context.agent_id, job.tool.name
+                if cooldown.values["accounting_mode"] == "remaining":
+                    self.manager._activity.cooldown_deadlines[key] = cooldown_deadline
+                else:
+                    self.manager._activity.cooldown_deadlines.pop(key, None)

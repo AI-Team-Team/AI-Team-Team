@@ -2,7 +2,7 @@
 
 ATT records what was admitted, what may have reached a provider, what outcome is known, and what budget remains reserved as separate facts.
 
-These rules apply to ordinary activity, temporary audit participants, and optional memory indexing through the same model-alias ledger.
+These rules apply to ordinary activity, auxiliary inference, temporary audit participants, and optional memory indexing through the same model-alias ledger.
 
 ## Why the Evidence Has Several Dimensions
 
@@ -20,7 +20,7 @@ Recovery can settle those records conservatively without inventing a response, r
 
 | Request table | Concrete provenance | Claim reference |
 | --- | --- | --- |
-| `model_requests` | Existing `notification_frames` row, its actual ordinary Agent, matching context/input version, and the frame's invocation. | `model_token_claims.model_request_id` |
+| `model_requests` | Either an ordinary notification frame with matching owner and input version, or the auxiliary request's own invocation and optional foreground tool execution with the same owner. | `model_token_claims.model_request_id` |
 | `audit_model_requests` | Existing `(audit_id, scoped_agent_id)` participant snapshot and audit-scoped invocation/frame evidence. | `model_token_claims.audit_request_id` |
 | `memory_index_requests` | Existing source segment, its matching retained beneficiary, source version, and input digest. | `model_token_claims.index_request_id` |
 
@@ -31,6 +31,10 @@ Each claim has exactly one of the three request references, and each reference c
 The claim alias must equal its referenced request's alias.
 
 Frames precede ordinary requests, and requests precede their claim-backed dispatch; there is no frame-to-future-request identity cycle.
+
+An auxiliary request keeps its own input across retries and anchors ownership in the invocation.
+
+The ordinary model request retains its presentation claim and tool batch while the auxiliary request runs.
 
 ## Legal Dispatch and Outcome Combinations
 
@@ -70,6 +74,10 @@ The SQL checks enforce nullability combinations and nonnegative usage, while the
 
 Accepted usage may be provider-reported or estimated under ATT's accounting policy; `known_usage` does not certify provider billing accuracy.
 
+When a response reaches ATT but misses its delivery deadline, available usage and output evidence still contribute to settlement even though the response is withheld from the Agent.
+
+When accepted usage exceeds the configured limit, ATT records the charge, emits `token_budget_overrun`, and denies new reservations until capacity becomes available.
+
 Claim identity makes settlement idempotent, and a lost observer response does not create a second charge or another refund.
 
 Prompt estimation includes explicit messages, system instructions, eligible notifications, and transmitted tool definitions and JSON Schema, together with the configured maximum output reservation.
@@ -100,14 +108,16 @@ The quota enforces the framework's detected budget boundary while allowing norma
 
 | Claim status | Established fact |
 | --- | --- |
-| `reserved` | The notice was selected for a particular prepared request. |
+| `reserved` | The notice was selected for a prepared request, including one later confirmed unsent. |
 | `dispatched` | Dispatch was recorded without proving successful model presentation. |
 | `presented` | The associated request is `sent/completed`; this is presentation evidence only. |
 | `uncertain` | Available request evidence cannot establish presentation. |
 
 Neither reservation nor presentation marks mail or chat read, submits a ballot, expresses an invitation attitude, accepts friendship, or acknowledges execution/incident attention.
 
-Before a new provider attempt, the runtime captures fresh eligible information after any unfinished Native exchange closes.
+A retry of an ordinary activity request prepares a fresh notification frame, while an auxiliary retry keeps its original input and waits for the same Agent's provider slot.
+
+Request, token, and notification evidence settle together when sending is confirmed absent or presentation is uncertain.
 
 Already presented unanswered information does not repeatedly activate an owner who deliberately chose idle.
 

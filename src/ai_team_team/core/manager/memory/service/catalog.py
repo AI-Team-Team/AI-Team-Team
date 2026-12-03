@@ -8,6 +8,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, List, Optional, Sequence
 
+from ai_team_team.core.exceptions import ATTException, RuntimeAdmissionClosedError, StatePersistenceError, StateRestoreError, ToolBusinessError
 from ai_team_team.core.memory import (
     MemoryCardStatus,
     MemoryOperationResult,
@@ -82,7 +83,7 @@ class MemoryCatalogMixin:
         """Fails closed when a stale tool reference outlives runtime disablement."""
         self.ensure_enabled()
         if not self.manager.config.episodic_memory.enabled:
-            raise RuntimeError("Selective episodic memory is disabled.")
+            raise ToolBusinessError("Selective episodic memory is disabled.")
 
     def _require_active_agent(self) -> "Agent":
         agent = self.manager._active_tool_agent.get()
@@ -137,6 +138,8 @@ class MemoryCatalogMixin:
             tags or [],
             maximum=self.manager.config.episodic_memory.max_tags_per_card,
         )
+        if query is not None and "\x00" in query:
+            raise ValueError("Memory search text cannot contain a null character.")
         normalized_query = normalize_tag(query) if query is not None else None
         signature = self._cursor_signature(
             agent.agent_id,
@@ -171,13 +174,14 @@ class MemoryCatalogMixin:
                 # asynchronous FTS deltas. Search only after those accepted
                 # writes are durable so it cannot observe a missing/stale FTS
                 # table while the in-memory catalog is already current.
-                await self.manager.flush_state()
-                ranked_ids = await self.manager._persistence.search_memory_card_ids(
-                    self.manager.db_path,
-                    agent.agent_id,
-                    normalized_query,
-                    max(1, len(self.cards)),
-                )
+                try:
+                    ranked_ids = await self.manager._persistence.search_memory_card_ids(
+                        self.manager.db_path, agent.agent_id, normalized_query, max(1, len(self.cards)),
+                    )
+                except (ATTException, RuntimeAdmissionClosedError):
+                    raise
+                except Exception as error:
+                    raise StatePersistenceError("The memory search checkpoint could not be read.") from error
                 rank = {memory_id: index for index, memory_id in enumerate(ranked_ids)}
                 cards = [card for card in cards if card.memory_id in rank]
                 cards.sort(key=lambda card: (rank[card.memory_id], -card.created_at))
@@ -259,7 +263,7 @@ class MemoryCatalogMixin:
             raise PermissionError("The requested active memory is not owned by this Agent.")
         segment = self.segments.get(card.segment_id)
         if segment is None or content_digest(segment.recall_content) != segment.content_sha256:
-            raise RuntimeError("The memory segment is missing or failed integrity validation.")
+            raise StateRestoreError("The memory segment is missing or failed integrity validation.")
         for name, value in {
             "start_line": start_line,
             "start_character": start_character,

@@ -6,8 +6,10 @@ from typing import Any, Dict, List, Mapping, Optional
 from .exceptions import (
     ATTException,
     RetryableToolError,
+    RuntimeAdmissionClosedError,
     ToolArgumentError,
     ToolBusinessError,
+    ToolError,
     ToolPermissionError,
 )
 from .response import ToolResult, ToolResultStatus
@@ -24,7 +26,7 @@ class ToolExecutor:
     @staticmethod
     def failure_result(error, *, call_id, tool_name, raw=None, attempts=1):
         """Classify both immediate and late outcomes without replaying a call."""
-        if isinstance(error, (ATTException, asyncio.CancelledError)) or not isinstance(error, Exception):
+        if isinstance(error, (ATTException, RuntimeAdmissionClosedError, asyncio.CancelledError)) or not isinstance(error, Exception):
             raise error
         if isinstance(error, ToolArgumentError):
             status, kind = ToolResultStatus.INVALID_ARGUMENTS, error.error_kind or "argument_validation"
@@ -38,8 +40,14 @@ class ToolExecutor:
             status, kind = ToolResultStatus.TRANSIENT_ERROR, "transient_execution"
         else:
             status, kind = ToolResultStatus.INTERNAL_ERROR, "tool_internal_error"
-        content = "The requested file does not exist." if kind == "not_found" else (
-            f"{type(error).__name__}: {error}" if status == ToolResultStatus.INTERNAL_ERROR else str(error))
+        if isinstance(error, ToolError) and status != ToolResultStatus.INTERNAL_ERROR:
+            content = str(error)
+        elif status == ToolResultStatus.DENIED:
+            content = "The requested operation is not authorized."
+        elif kind == "not_found":
+            content = "The requested resource does not exist."
+        else:
+            content = f"Tool execution failed ({type(error).__name__})."
         return ToolResult(call_id, tool_name, content, raw, status=status, error_kind=kind, attempts=attempts)
 
     async def execute(
@@ -131,15 +139,13 @@ class ToolExecutor:
                     if inspect.isawaitable(audit_result):
                         audit_result = await audit_result
                     approved, reason = audit_result
-            except ATTException:
-                raise
-            except asyncio.CancelledError:
+            except (ATTException, RuntimeAdmissionClosedError, asyncio.CancelledError):
                 raise
             except Exception as exc:
                 return ToolResult(
                     call_id,
                     tool_name,
-                    f"Tool audit failed: {exc}",
+                    f"Tool audit failed ({type(exc).__name__}).",
                     raw,
                     status=ToolResultStatus.INTERNAL_ERROR,
                     error_kind="auditor_failure",
@@ -166,9 +172,12 @@ class ToolExecutor:
             attempts += 1
             # Trusted runtime evidence is accepted before each actual
             # execution, never before validation or the tool auditor.
-            try:
-                if before_attempt is not None:
+            if before_attempt is not None:
+                try:
                     await before_attempt(attempts)
+                except (ToolError, PermissionError, FileNotFoundError) as exc:
+                    return self.failure_result(exc, call_id=call_id, tool_name=tool_name, raw=raw, attempts=attempts)
+            try:
                 if self.manager:
                     self.manager._resources.check_authority()
                 value = await (invoke(*checked_args, **checked_kwargs) if invoke is not None

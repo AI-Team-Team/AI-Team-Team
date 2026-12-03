@@ -9,13 +9,12 @@ from ai_team_team.core.strategies.provider_frames import _close_interrupted_tool
 from ai_team_team.core.strategies.shared import (
     _extract_final_answer,
     _privacy_safe_agent_output,
-    _redact_private_log,
     _redact_private_tool_calls,
     _scrub_private_window_messages,
     _PRIVATE_TOOL_NAMES,
     _is_private_call,
 )
-from ai_team_team.core.text_action import parse_text_action, parse_tool_arguments
+from ai_team_team.core.text_action import has_text_action, parse_text_action, parse_tool_arguments
 
 from .tools import ForegroundToolMixin
 from .values import ModelUnavailable, ScopeUnavailable, capture, identifier, scope_fields
@@ -285,19 +284,24 @@ class RunnerMixin(ForegroundToolMixin):
 
     async def text_response(self, session, text, tools, *, scope_lost=False):
         agent = self.require_agent(session.agent_id)
-        import re
-
-        has_action = bool(
-            re.search(r"(?im)^\s*Action\s*:", text)
-            or re.search(r"<action\s+name=", text, re.IGNORECASE)
-        )
+        has_action = has_text_action(text)
+        action = failure = None
+        content = _privacy_safe_agent_output(agent, text)
+        if has_action:
+            try:
+                action = parse_text_action(text)
+                args, kwargs = parse_tool_arguments(action.arguments)
+            except ToolArgumentError as error:
+                failure = error
+                content = "[invalid tool action omitted]"
+            else:
+                if _is_private_call(action.name, kwargs, positional=args):
+                    content = "[private tool payload redacted]"
         self.append(
             session,
             {
                 "role": "assistant",
-                "content": _redact_private_log(_privacy_safe_agent_output(agent, text))
-                if has_action
-                else _privacy_safe_agent_output(agent, text),
+                "content": content,
             },
             capture_content=not has_action,
         )
@@ -310,10 +314,7 @@ class RunnerMixin(ForegroundToolMixin):
             session.answer = _extract_final_answer(text) or text
             self.response_observed(session, answer_ready=True)
             return False
-        action = None
-        try:
-            action = parse_text_action(text)
-            args, kwargs = parse_tool_arguments(action.arguments)
+        if failure is None:
             session.availability = "waiting_tool"
             result = ToolResult(identifier("CALL"), action.name,
                 "The original AgentTeam scope ended; this call was not executed. Continue in a valid personal scope.",
@@ -331,11 +332,11 @@ class RunnerMixin(ForegroundToolMixin):
                     ]
                 )
             )[0]
-        except ToolArgumentError as error:
+        else:
             result = ToolResult(
                 identifier("CALL"),
                 action.name if action is not None else "<action>",
-                str(error),
+                str(failure),
                 status=ToolResultStatus.INVALID_ARGUMENTS,
                 error_kind="action_parse",
             )

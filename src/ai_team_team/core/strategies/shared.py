@@ -6,10 +6,11 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from ai_team_team.core.agent import Agent
+from ai_team_team.core.memory.sanitization import TransientObservation, sanitize_working_context_message
 from ai_team_team.core.response import (
     ToolResult,
 )
-from ai_team_team.core.text_action import parse_tool_arguments
+from ai_team_team.core.text_action import has_text_action, parse_tool_arguments
 
 _PRIVATE_TOOL_NAMES = {
     "list_private_files",
@@ -19,14 +20,19 @@ _PRIVATE_TOOL_NAMES = {
     "move_private_file",
     "publish_private_file",
 }
-_PRIVATE_WINDOW_MARKER = "[ATT_PRIVATE_OBSERVATION]"
-_MEMORY_RECALL_TOOL_NAMES = {"recall_memory"}
-_MEMORY_WINDOW_MARKER = "[ATT_MEMORY_RECALL]"
 
 
-def _is_private_call(name, arguments):
-    return name in _PRIVATE_TOOL_NAMES or (name == "start_background_task"
-        and isinstance(arguments, dict) and arguments.get("tool_name") in _PRIVATE_TOOL_NAMES)
+def _is_private_call(name, arguments, *, positional=()):
+    if name in _PRIVATE_TOOL_NAMES:
+        return True
+    if name != "start_background_task":
+        return False
+    # Privacy classification precedes argument validation. Ambiguous or
+    # malformed task targets must not expose the proposed nested arguments.
+    if not isinstance(arguments, dict) or (positional and "tool_name" in arguments):
+        return True
+    target = positional[0] if positional else arguments.get("tool_name")
+    return type(target) is not str or not target.strip() or target in _PRIVATE_TOOL_NAMES
 
 
 def _compose_business_system_instruction(
@@ -58,17 +64,6 @@ def _memory_recall_placeholder(result: ToolResult) -> str:
     except (AttributeError, TypeError, ValueError):
         memory_id = None
     return f"[Historical memory recalled: {memory_id or 'unknown'}]"
-
-
-def _redact_private_log(text: Any) -> str:
-    """Removes complete log payloads that mention private operations."""
-    rendered = str(text)
-    if (
-        _PRIVATE_WINDOW_MARKER in rendered
-        or any(name in rendered for name in _PRIVATE_TOOL_NAMES)
-    ):
-        return "[private tool payload redacted]"
-    return rendered
 
 
 def _private_action_metadata(
@@ -113,83 +108,31 @@ def _append_agent_message(
     agent.append_message(enriched, capture_content=capture_content)
 
 
-def _append_private_window_message(
-    agent: Agent,
-    message: Dict[str, Any],
-    team: Any,
-    manager: Any,
-) -> None:
-    """Keeps a private observation in the model window but not durable history."""
-    _append_transient_window_message(
-        agent,
-        message,
-        team,
-        manager,
-        marker=_PRIVATE_WINDOW_MARKER,
-        placeholder="[private tool result redacted]",
-    )
-
-
 def _append_transient_window_message(
     agent: Agent,
     message: Dict[str, Any],
     team: Any,
-    manager: Any,
     *,
-    marker: str,
     placeholder: str,
 ) -> None:
     """Keeps one observation for this invocation without persisting its body."""
-    actual = dict(message)
-    actual["content"] = f"{marker}\n{actual.get('content', '')}"
-    actual["team_id"] = getattr(team, "team_id", None)
-    persisted = dict(actual)
-    persisted["content"] = placeholder
-    agent.sync_message_history()
-    agent.messages.append(actual)
-    agent.message_history.append(persisted)
-    agent._history_seen_ids.add(id(actual))
-    if manager:
-        manager._memory.record_message(
-            agent,
-            team,
-            persisted,
-            capture_content=False,
-        )
-
-
-def _has_private_window_content(agent: Agent) -> bool:
-    """Returns whether the active model window contains private observations."""
-    return any(
-        _PRIVATE_WINDOW_MARKER in str(message.get("content", ""))
-        for message in agent.messages
-    )
+    observation = TransientObservation({**message, "team_id": getattr(team, "team_id", None)}, placeholder)
+    agent.append_message(observation, capture_content=False)
 
 
 def _privacy_safe_agent_output(agent: Agent, value: Any) -> str:
     """Redacts callback/log output derived from a private model window."""
-    if _has_private_window_content(agent):
+    if any(isinstance(message, TransientObservation) for message in agent.messages):
         return "[private-derived agent output redacted]"
-    return _redact_private_log(value)
+    return str(value)
 
 
 def _scrub_private_window_messages(agent: Agent) -> None:
     """Expires private and recalled-memory observations after the invocation."""
     for index, message in enumerate(agent.messages):
-        content = str(message.get("content", ""))
-        if _PRIVATE_WINDOW_MARKER in content:
-            placeholder = "[private tool result redacted]"
-        elif _MEMORY_WINDOW_MARKER in content:
-            match = re.search(r'"memory_id"\s*:\s*"([^"]+)"', content)
-            placeholder = (
-                f"[Historical memory recalled: {match.group(1)}]"
-                if match
-                else "[Historical memory recalled: unknown]"
-            )
-        else:
+        if not isinstance(message, TransientObservation):
             continue
-        safe_message = dict(message)
-        safe_message["content"] = placeholder
+        safe_message = sanitize_working_context_message(message)
         agent._history_seen_ids.discard(id(message))
         agent._history_seen_ids.add(id(safe_message))
         agent.messages[index] = safe_message
@@ -225,9 +168,7 @@ def parse_tool_args(args_str: str) -> Tuple[List[Any], Dict[str, Any]]:
 
 def _extract_final_answer(text: str) -> Optional[str]:
     """Returns a line-delimited final answer without matching tool payloads."""
-    if re.search(r"(?im)^\s*Action\s*:", text) or re.search(
-        r"<action\s+name=", text, re.IGNORECASE
-    ):
+    if has_text_action(text):
         return None
     matches = list(re.finditer(r"(?im)^\s*Final Answer\s*:\s*", text))
     if len(matches) != 1:

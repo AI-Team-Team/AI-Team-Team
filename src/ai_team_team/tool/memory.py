@@ -4,8 +4,9 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from pydantic import Field
 
-from ..core.exceptions import ToolBusinessError, ToolPermissionError
+from ..core.exceptions import ToolArgumentError, ToolPermissionError
 from .contract import Tool
+from .effects import declare_builtin_effects
 
 
 PositiveInt = Annotated[int, Field(ge=1)]
@@ -36,8 +37,8 @@ def build_memory_tools(att_manager: Any) -> Dict[str, Tool]:
             )
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
-            raise ToolBusinessError(f"Memory search failed: {exc}") from exc
+        except ValueError as exc:
+            raise ToolArgumentError(str(exc)) from exc
 
     async def recall_memory(
         memory_id: str,
@@ -59,8 +60,8 @@ def build_memory_tools(att_manager: Any) -> Dict[str, Tool]:
             )
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
-            raise ToolBusinessError(f"Memory recall failed: {exc}") from exc
+        except ValueError as exc:
+            raise ToolArgumentError(str(exc)) from exc
 
     async def keep_memory_in_context(
         memory_id: str, note: Optional[str] = None
@@ -70,8 +71,8 @@ def build_memory_tools(att_manager: Any) -> Dict[str, Tool]:
             return await att_manager._memory.keep(memory_id, note)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
-            raise ToolBusinessError(f"Memory retention failed: {exc}") from exc
+        except ValueError as exc:
+            raise ToolArgumentError(str(exc)) from exc
 
     async def forget_memory(
         memory_id: str, reason: Optional[str] = None
@@ -81,10 +82,8 @@ def build_memory_tools(att_manager: Any) -> Dict[str, Tool]:
             return await att_manager._memory.forget(memory_id, reason)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
-            raise ToolBusinessError(f"Memory forgetting failed: {exc}") from exc
 
-    return {
+    return declare_builtin_effects({
         "search_memories": Tool(
             "search_memories",
             "Searches this Agent's own episodic-memory titles, summaries, tags, and provenance.",
@@ -109,4 +108,4 @@ def build_memory_tools(att_manager: Any) -> Dict[str, Tool]:
             forget_memory,
             memory_capture="metadata_only",
         ),
-    }
+    })

@@ -155,6 +155,9 @@ class ActivityRecoveryMixin:
                 and row.values["model_request_id"] in requests
                 and row.values["status"] != "presented"
             ):
+                unsent = requests[row.values["model_request_id"]].values["dispatch_state"] == "unsent"
+                if unsent:
+                    continue
                 reset.append(
                     capture(
                         self.manager,

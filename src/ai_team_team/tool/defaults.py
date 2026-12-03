@@ -34,8 +34,8 @@ def get_default_tools(context: Dict[str, Any], caller_node: Any) -> Dict[str, To
 
     tools.update(build_migration_tools(att_manager, caller_node))
     tools.update(build_library_tools(att_manager, caller_node))
-    tools.update(build_memory_tools(att_manager))
-
     tools.update(membership_tools)
 
-    return declare_builtin_effects(tools)
+    declare_builtin_effects(tools)
+    tools.update(build_memory_tools(att_manager))
+    return tools

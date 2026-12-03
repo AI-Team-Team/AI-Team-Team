@@ -4,12 +4,9 @@ import json
 
 from ai_team_team.core.strategies.shared import (
     _append_agent_message,
-    _append_private_window_message,
     _append_transient_window_message,
     _memory_recall_placeholder,
-    _MEMORY_WINDOW_MARKER,
     _PRIVATE_TOOL_NAMES,
-    _MEMORY_RECALL_TOOL_NAMES,
     _record_tool_result,
 )
 from ai_team_team.tool import render_tool_prompt
@@ -152,17 +149,14 @@ class ContextMixin:
             return
         if result.name == "read_chat_message" and not result.failed:
             message["source_chat_message_id"] = json.loads(result.content)["message_id"]
-        if result.name in _PRIVATE_TOOL_NAMES or result._private_result or result.name == "read_background_task_result":
-            _append_private_window_message(agent, message, team, self.manager)
-        elif result.name in _MEMORY_RECALL_TOOL_NAMES:
-            _append_transient_window_message(
-                agent,
-                message,
-                team,
-                self.manager,
-                marker=_MEMORY_WINDOW_MARKER,
-                placeholder=_memory_recall_placeholder(result),
-            )
+        if result._transient:
+            if result.name == "recall_memory":
+                placeholder = _memory_recall_placeholder(result)
+            elif result.name in _PRIVATE_TOOL_NAMES:
+                placeholder = "[private tool result redacted]"
+            else:
+                placeholder = "[transient tool result omitted]"
+            _append_transient_window_message(agent, message, team, placeholder=placeholder)
         else:
             self.append(
                 session,

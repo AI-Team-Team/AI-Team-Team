@@ -11,8 +11,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError as JSONSchemaValidationError
 from pydantic import BaseModel, PydanticUserError, TypeAdapter, ValidationError
+from typing_extensions import is_typeddict
 
-from ..core.exceptions import ATTException, ToolArgumentError, ToolError
+from ..core.exceptions import ATTException, RuntimeAdmissionClosedError, ToolArgumentError, ToolError
 from .schema import _resolve_schema
 
 
@@ -110,6 +111,8 @@ class Tool:
             if execution_contract is None else ToolExecutionContract.model_validate(execution_contract)
         )
         self._signature = inspect.signature(func)
+        self._variadic_keywords = next((p.name for p in self._signature.parameters.values()
+                                        if p.kind is inspect.Parameter.VAR_KEYWORD), None)
         if type(executor) is not str or not executor.strip():
             raise ValueError("Executor bindings require a nonblank registered name.")
         if resource_resolver is not None and not callable(resource_resolver):
@@ -136,30 +139,49 @@ class Tool:
             raise ToolArgumentError(str(exc), error_kind="signature_binding") from exc
 
         mapping = dict(bound.arguments)
-        raw_mapping = dict(mapping)
+        variadic = self._variadic_keywords
+        raw_mapping = {key: value for key, value in mapping.items() if key != variadic}
+        if variadic is not None:
+            named_parameters = set(self._signature.parameters) - {variadic}
+            extra_keywords = mapping.get(variadic, {})
+            if not named_parameters.isdisjoint(extra_keywords):
+                raise ToolArgumentError(
+                    "Extra keywords cannot share names with declared parameters.",
+                    error_kind="signature_binding",
+                )
+            raw_mapping.update(extra_keywords)
         try:
+            serialized = json.dumps(raw_mapping, allow_nan=False)
+            validated_fields = None
             if isinstance(self.schema_source, type) and issubclass(
                 self.schema_source, BaseModel
             ):
                 validated = self.schema_source.model_validate_json(
-                    json.dumps(mapping), strict=True
+                    serialized, strict=True
                 )
-                mapping = validated.model_dump(
+                validated_fields = validated.model_dump(
                     mode="python", exclude_unset=True
                 )
-            elif self.schema_source is not None and typing.is_typeddict(
-                self.schema_source
-            ):
-                mapping = TypeAdapter(self.schema_source).validate_json(
-                    json.dumps(mapping), strict=True
-                )
+            elif is_typeddict(self.schema_source):
+                validated_fields = TypeAdapter(self.schema_source).validate_json(serialized, strict=True)
             else:
                 for name, value in list(mapping.items()):
                     hint = self._type_hints.get(name, Any)
                     if hint is not Any:
+                        kind = self._signature.parameters[name].kind
+                        if kind is inspect.Parameter.VAR_KEYWORD:
+                            hint = dict[str, hint]
+                        elif kind is inspect.Parameter.VAR_POSITIONAL:
+                            hint = tuple[hint, ...]
                         mapping[name] = TypeAdapter(hint).validate_json(
-                            json.dumps(value), strict=True
+                            json.dumps(value, allow_nan=False), strict=True
                         )
+            if validated_fields is not None:
+                if variadic is None:
+                    mapping.update(validated_fields)
+                else:
+                    mapping.update({key: value for key, value in validated_fields.items() if key in named_parameters})
+                    mapping[variadic] = {key: value for key, value in validated_fields.items() if key not in named_parameters}
             self._json_validator.validate(raw_mapping)
         except (
             ValidationError,
@@ -171,7 +193,7 @@ class Tool:
             kind = ("pydantic:" + exc.errors(include_input=False)[0]["type"] if isinstance(exc, ValidationError)
                     else "json_schema:" + str(exc.validator) if isinstance(exc, JSONSchemaValidationError)
                     else "argument_serialization")
-            raise ToolArgumentError(str(exc), error_kind=kind) from exc
+            raise ToolArgumentError("Tool arguments do not match the declared input schema.", error_kind=kind) from exc
 
         for name, value in mapping.items():
             bound.arguments[name] = value
@@ -205,7 +227,7 @@ class Tool:
         except ToolError as exc:
             return f"Error: {exc}"
         except Exception as e:
-            if isinstance(e, ATTException):
-                raise e
-            logger.error(f"Error executing tool '{self.name}': {e}")
-            return f"Error executing tool '{self.name}': {e}"
+            if isinstance(e, (ATTException, RuntimeAdmissionClosedError)):
+                raise
+            logger.error("Error executing tool '%s' (%s).", self.name, type(e).__name__)
+            return f"Error executing tool '{self.name}' ({type(e).__name__})."

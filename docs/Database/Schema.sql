@@ -1,4 +1,4 @@
--- ATT schema 16: declared relational tables and indexes.
+-- ATT schema 17: declared relational tables and indexes.
 -- Inspect this reference alongside Relational_Constraints.md and Request_and_Token_States.md.
 -- ATT initializes new stores under its writer lease and schema preflight.
 -- Application/ORM defaults and derived optional FTS5 structures are not SQLite server defaults.
@@ -726,7 +726,9 @@ CREATE TABLE notification_frames (
 -- model_requests
 CREATE TABLE model_requests (
 	model_request_id VARCHAR NOT NULL, 
-	frame_id VARCHAR NOT NULL, 
+	frame_id VARCHAR,
+	auxiliary_invocation_id VARCHAR,
+	auxiliary_execution_id VARCHAR,
 	agent_id VARCHAR NOT NULL, 
 	model_alias VARCHAR NOT NULL, 
 	attempt_index INTEGER NOT NULL, 
@@ -744,11 +746,17 @@ CREATE TABLE model_requests (
 	CHECK (input_version >= 0), 
 	CHECK (request_budget > 0), 
 	CHECK (sequence_budget >= request_budget), 
+	CHECK ((frame_id IS NOT NULL) + (auxiliary_invocation_id IS NOT NULL) = 1),
+	CHECK (auxiliary_execution_id IS NULL OR auxiliary_invocation_id IS NOT NULL),
 	CHECK (state_version > 0), 
 	FOREIGN KEY(frame_id) REFERENCES notification_frames (frame_id) ON DELETE RESTRICT, 
+	FOREIGN KEY(auxiliary_invocation_id) REFERENCES activity_invocations (invocation_id) ON DELETE RESTRICT,
+	FOREIGN KEY(auxiliary_execution_id) REFERENCES executions (execution_id) ON DELETE RESTRICT,
 	FOREIGN KEY(agent_id) REFERENCES agents (agent_id) ON DELETE RESTRICT, 
 	CHECK (model_request_id IS NULL OR length(trim(model_request_id)) > 0), 
 	CHECK (frame_id IS NULL OR length(trim(frame_id)) > 0), 
+	CHECK (auxiliary_invocation_id IS NULL OR length(trim(auxiliary_invocation_id)) > 0),
+	CHECK (auxiliary_execution_id IS NULL OR length(trim(auxiliary_execution_id)) > 0),
 	CHECK (agent_id IS NULL OR length(trim(agent_id)) > 0), 
 	CHECK (model_alias IS NULL OR length(trim(model_alias)) > 0), 
 	CHECK (dispatch_state IS NULL OR length(trim(dispatch_state)) > 0), 

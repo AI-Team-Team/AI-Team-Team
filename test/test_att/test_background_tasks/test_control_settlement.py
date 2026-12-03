@@ -136,11 +136,11 @@ class ControlSettlementTests(BackgroundTestCase):
         entered, release = asyncio.Event(), asyncio.Event()
         prepare = self.manager._executions.prepare_result
 
-        async def delayed(tool, result):
-            if tool.name == "operation":
+        async def delayed(result, *, transient):
+            if result.name == "operation":
                 entered.set()
                 await release.wait()
-            return await prepare(tool, result)
+            return await prepare(result, transient=transient)
 
         async def operation() -> str:
             return "CONFIRMED_OPERATION_RESULT"

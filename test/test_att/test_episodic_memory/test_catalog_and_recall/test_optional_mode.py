@@ -18,6 +18,8 @@ from ai_team_team import (
     InteractionStatus,
     MemoryCardStatus,
     MemoryIndexStatus,
+    StatePersistenceError,
+    ToolBusinessError,
     ToolResultStatus,
 )
 from ai_team_team.core.tool_runtime import ToolExecutor
@@ -48,23 +50,50 @@ class TestOptionalMode(unittest.IsolatedAsyncioTestCase):
         agent = team.members[0]
         names = manager.get_available_tools(team, agent)
         self.assertNotIn("search_memories", names)
+        self.assertNotIn("search_memories", manager.get_available_tools(None, agent))
         await interact_and_idle(manager, agent, "Work.", team=team)
         self.assertFalse(manager._memory.segments)
 
         manager.config.episodic_memory.enabled = True
         names = manager.get_available_tools(team, agent)
         self.assertIn("search_memories", names)
+        personal = manager.get_available_tools(None, agent)
+        for name in ("search_memories", "recall_memory", "keep_memory_in_context", "forget_memory"):
+            self.assertTrue(names[name]._builtin)
+            self.assertEqual(names[name].execution_contract, personal[name].execution_contract)
+            self.assertEqual(names[name].result_storage, personal[name].result_storage)
+        self.assertEqual(names["recall_memory"].execution_contract.effects, ("self_modification",))
+        self.assertEqual(names["recall_memory"].result_storage, "transient")
         manager.config.episodic_memory.enabled = False
         self.assertNotIn("search_memories", manager.get_available_tools(team, agent))
         agent_token = manager._active_tool_agent.set(agent)
         team_token = manager._active_team.set(team)
         try:
-            with self.assertRaisesRegex(RuntimeError, "disabled"):
+            with self.assertRaisesRegex(ToolBusinessError, "disabled"):
                 await manager._memory.search()
         finally:
             manager._active_team.reset(team_token)
             manager._active_tool_agent.reset(agent_token)
         await manager.close()
+
+    async def test_memory_search_preserves_writer_errors_and_rejects_nul_before_fts(self):
+        client = ScriptedMemoryClient()
+        manager = ATTManager(Agent("Root", "Architect", client),
+            ATTConfig(workspace_root=self.workspace, episodic_memory={"enabled": True}),
+            db_path=os.path.join(self.workspace, "state.sqlite"), persistence_mode="durable")
+        self.addAsyncCleanup(manager.close)
+        manager.register_llm_client("model", client)
+        owner = manager.root_ai
+        tools = manager.get_available_tools(None, owner)
+        executor = ToolExecutor(None, owner, manager)
+        failure = StatePersistenceError("Injected committed writer failure.")
+        with patch.object(manager._persistence, "search_memory_card_ids", side_effect=failure) as fts:
+            invalid = await executor.execute("search_memories", kwargs={"query": "not\x00a phrase"}, tools=tools)
+            self.assertEqual(invalid.status, ToolResultStatus.INVALID_ARGUMENTS)
+            fts.assert_not_called()
+            with self.assertRaises(StatePersistenceError) as raised:
+                await executor.execute("search_memories", kwargs={"query": "valid phrase"}, tools=tools)
+            self.assertIs(raised.exception, failure)
 
     async def test_persisted_search_waits_for_the_latest_fts_delta(self):
         client = ScriptedMemoryClient()

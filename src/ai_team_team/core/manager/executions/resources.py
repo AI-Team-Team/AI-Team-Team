@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from ai_team_team.core.exceptions import ToolBusinessError
+from ai_team_team.core.exceptions import ToolBusinessError, ToolPermissionError
 from ai_team_team.core.execution import ResourceClaim
 from ai_team_team.library_paths import collision_key, normalize_path
 
@@ -132,4 +132,21 @@ def builtin_resources(manager, owner, scope, name, arguments):
                         add_chain(library.lib_id, source_path, "READ")
                     except (PermissionError, ToolBusinessError):
                         continue
+    elif name == "list_public_libraries":
+        sources.extend({"kind": "public_library", "lib_id": library.lib_id}
+            for library in manager.libraries.values() if library.library_kind == "team" and library.is_public_visible)
+    elif name == "read_background_task_result":
+        execution_id = arguments["execution_id"]
+        manager._executions.owned(execution_id, owner)
+        sources.append({"kind": "execution_result", "execution_id": execution_id})
+    elif name in {"list_health_incidents", "inspect_health_incident"}:
+        team = manager.teams.get(team_id)
+        if name == "inspect_health_incident":
+            row = manager._records.index.get(("health_incidents", (arguments["incident_id"],)))
+            if row is None or not manager.supervisor.incident_access_allowed(row, owner, team, observe=True):
+                raise ToolPermissionError("The incident is outside this execution's authorized scope.")
+            rows = (row,)
+        else:
+            rows = manager.supervisor.observable_incidents(owner, team, pending_only=arguments["pending_only"])
+        sources.extend({"kind": "health_incident", "incident_id": row.values["incident_id"]} for row in rows)
     return tuple(claims), tuple(sources)

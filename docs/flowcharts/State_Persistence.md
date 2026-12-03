@@ -47,7 +47,7 @@ flowchart TD
 
 - SQLite uses foreign keys, WAL, and an explicit busy timeout.
 - A second manager or process fails its non-blocking writer lease immediately.
-- Schema 16 retains personal, institutional, memory, chat, and execution history and adds suppression lifecycle, source-count summary coverage, and recoverable before-images for required publication changes.
+- Schema 17 retains personal, institutional, memory, chat, and execution history and records auxiliary model requests separately from notification frames.
 - Restore cross-validates personal emails against cases and voters, resets communication processing states, and expires interrupted failover attempts without treating read receipts as ballots or deleting historical choices.
 - Audit-scoped supervisory teams and auditors stay live only during their audit; snapshots exclude their identities and DocLibs, while audit-specific tables retain scoped evidence and results.
 - Position events include parent acceptance and cooldown prerequisites; stale projections cannot replace accepted parent edges.

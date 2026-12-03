@@ -79,6 +79,48 @@ class TestHighHardening(unittest.IsolatedAsyncioTestCase):
             config.model_max_output_tokens.update({"bad": 0})
         self.assertFalse(hasattr(config, "strict_state_persistence"))
 
+    def test_config_mappings_reject_blank_keys_and_preserve_exact_spelling(self):
+        for field, value in {
+            "model_registry": " provider model ",
+            "model_token_limits": 0,
+            "model_max_output_tokens": 1,
+            "model_tokenizer_configs": " tokenizers/model.json ",
+            "tool_prompt_modes": "compact",
+        }.items():
+            with self.subTest(field=field):
+                valid = {" exact name ": value}
+                blank = {" \t\n ": value}
+                config = ATTConfig(**{field: valid})
+                mapping = getattr(config, field)
+                with self.assertRaisesRegex(ValueError, "nonblank"):
+                    ATTConfig(**{field: blank})
+                with self.assertRaisesRegex(ValueError, "nonblank"):
+                    setattr(config, field, blank)
+                with self.assertRaisesRegex(ValueError, "nonblank"):
+                    mapping.update(blank)
+                self.assertEqual(getattr(config, field), valid)
+
+    def test_config_string_mappings_reject_blank_values(self):
+        for field in ("model_registry", "model_tokenizer_configs"):
+            with self.subTest(field=field):
+                config = ATTConfig()
+                mapping = getattr(config, field)
+                with self.assertRaisesRegex(ValueError, "nonblank"):
+                    ATTConfig(**{field: {"alias": " \t "}})
+                with self.assertRaisesRegex(ValueError, "nonblank"):
+                    mapping["alias"] = " \t "
+                self.assertEqual(mapping, {})
+
+    def test_invalid_tool_prompt_modes_raise_value_error_on_runtime_mutation(self):
+        config = ATTConfig(tool_prompt_modes={"read_file": "compact"})
+        for value in (["compact"], {"mode": "compact"}, "unsupported"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "Prompt mode"):
+                    config.tool_prompt_modes["read_file"] = value
+                with self.assertRaisesRegex(ValueError, "Prompt mode"):
+                    config.tool_prompt_modes.update({"read_file": "full", "another_tool": value})
+                self.assertEqual(config.tool_prompt_modes, {"read_file": "compact"})
+
     async def test_runtime_execution_scales_are_validated(self):
         config = ATTConfig(workspace_root=self.tmpdir)
         for field in ("model_requests_per_invocation", "tool_batches_per_invocation", "notification_frame_limit"):

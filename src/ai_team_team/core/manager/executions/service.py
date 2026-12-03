@@ -145,55 +145,49 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
             durability=self.manager.persistence_mode, state_version=row.version)
 
     async def execute(self, session, name, args, kwargs, *, call_id, tools):
+        from ai_team_team.core.exceptions import ToolError
+        from ai_team_team.core.tool_runtime import ToolExecutor
         if session.audit_profile is not None:
             return await self.execute_audit_profile(session, name, args, kwargs, call_id=call_id, tools=tools)
         tool = tools.get(name)
         if tool is None:
-            from ai_team_team.core.tool_runtime import ToolExecutor
             return await ToolExecutor(self.manager._activity.team_for(session),
                 self.manager._activity.require_agent(session.agent_id), self.manager).execute(
                     name, args, kwargs, call_id=call_id, tools=tools)
         if not tool.execution_contract.background_allowed:
             return await self.execute_coordinated(session, tool, args, kwargs, call_id=call_id)
-        from ai_team_team.core.response import ToolResultStatus
-        from ai_team_team.core.exceptions import ToolBusinessError
         try:
             context = ExecutionContext(session.agent_id, session.invocation_id, session.generation, session.scope)
             job = await self.admit(context, tool, args, kwargs, call_id=call_id)
             return await self.observe(job)
-        except ToolArgumentError as error:
-            return ToolResult(call_id, name, str(error), status=ToolResultStatus.INVALID_ARGUMENTS,
-                              error_kind=error.error_kind or "argument_validation")
-        except PermissionError as error:
-            return ToolResult(call_id, name, str(error), status=ToolResultStatus.DENIED,
-                              error_kind="permission_denied")
-        except ToolBusinessError as error:
-            return ToolResult(call_id, name, str(error), status=ToolResultStatus.BUSINESS_ERROR,
-                              error_kind=error.error_kind or "business_error")
+        except (ToolError, PermissionError, FileNotFoundError) as error:
+            result = ToolExecutor.failure_result(error, call_id=call_id, tool_name=name)
+            result._transient = tool.result_storage == "transient"
+            return result
 
     async def execute_coordinated(self, session, tool, args, kwargs, *, call_id):
         """Keep the personal Session without bypassing the registered contract."""
         from ai_team_team.core.tool_runtime import ToolExecutor
-        from ai_team_team.core.exceptions import ToolBusinessError
+        from ai_team_team.core.exceptions import ToolError
         context = ExecutionContext(session.agent_id, session.invocation_id, session.generation, session.scope)
         try:
             job = await self.admit(context, tool, args, kwargs, call_id=call_id, enqueue=False)
-        except (ToolArgumentError, ToolPermissionError, PermissionError, ToolBusinessError) as error:
-            return ToolExecutor.failure_result(error, call_id=call_id, tool_name=tool.name)
-        job.task = asyncio.current_task()
-        try:
-            await self.run(job, coordinated=True)
-            if job.error is not None:
-                raise job.error
-            result = job.result
-            if not result.failed:
-                result._chat_read_acknowledgement = session.prepared_chat_reads.get(job.execution_id)
-                if tool._builtin and tool.name == "start_background_task":
+            job.task = asyncio.current_task()
+            try:
+                await self.run(job, coordinated=True)
+                if job.error is not None:
+                    raise job.error
+                result = job.result
+                if not result.failed and tool._builtin and tool.name == "start_background_task":
                     result._background_handle = True
+                return result
+            finally:
+                session.prepared_chat_reads.pop(job.execution_id, None)
+                self.release_job(job)
+        except (ToolError, PermissionError, FileNotFoundError) as error:
+            result = ToolExecutor.failure_result(error, call_id=call_id, tool_name=tool.name)
+            result._transient = tool.result_storage == "transient"
             return result
-        finally:
-            session.prepared_chat_reads.pop(job.execution_id, None)
-            self.release_job(job)
 
     def validate_bindings(self, job, *, library=None, method=None, paths=(), settling=False):
         """Validate aliases and the actual physical footprint at one resource boundary."""
@@ -232,12 +226,15 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
         if invocation_id is None:
             return
         for job in self.jobs.values():
-            if (job.context.agent_id == owner and job.tool.result_storage == "transient"
-                    and job.finished.is_set() and (job.context.invocation_id == invocation_id
-                    or job.transient_delivery_invocation == invocation_id)):
-                job.result = None
-                job.thread_outcome = None
-                job.outcome_task = None
+            if job.context.agent_id != owner or job.context.invocation_id != invocation_id or not job.finished.is_set():
+                continue
+            self.clear_transient_result(job)
+
+    def clear_transient_result(self, job):
+        row = self.manager._records.index[("executions", (job.execution_id,))]
+        if row.values["visibility"] == "foreground" and job.tool.result_storage == "transient":
+            job.result = None
+            job.outcome_task = None
 
     def enqueue(self, job):
         self.ready.append(job)
@@ -287,6 +284,9 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
             self.track_finalizer(job, task)
         elif not job.late_settlement_started:
             self.clear_inputs(job)
+            job.thread_outcome = None
+            if not self.invocation_is_open(job):
+                self.clear_transient_result(job)
 
     def track_finalizer(self, job, task):
         """Local returned-outcome work remains attributable to its retained owner."""
@@ -321,6 +321,9 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
             raise
         finally:
             self.clear_inputs(job)
+            job.thread_outcome = None
+            if not self.invocation_is_open(job):
+                self.clear_transient_result(job)
 
     @staticmethod
     def clear_inputs(job):

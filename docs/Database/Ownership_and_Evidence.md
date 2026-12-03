@@ -52,6 +52,10 @@ Generic event payloads, callbacks, operation receipts, task metadata, and direct
 
 Committed personal windows must be provider-valid and retain transient-content redaction.
 
+Foreground transient observations use placeholders in durable capture, including checkpoints written before the invocation ends.
+
+Every accepted background result uses protected, owner-scoped storage with the configured source-revalidation rules for retrieval.
+
 An unfinished Native exchange is retained as factual invocation/execution evidence but excluded from the restored model window.
 
 The optional memory catalogue stores deliberate sanitized invocation material and remains disabled by default.

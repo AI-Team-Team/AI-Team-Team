@@ -22,7 +22,7 @@ class UnsupportedSchemaTests(unittest.IsolatedAsyncioTestCase):
             return {item.relative_to(workspace).as_posix(): hashlib.sha256(item.read_bytes()).hexdigest()
                     for item in workspace.rglob("*") if item.is_file()}
 
-        for version in ("0", "11", "12", "13", "14", "15", str(int(STATE_SCHEMA_VERSION) + 1), "999", "invalid", ""):
+        for version in ("0", "11", "12", "13", "14", "15", "16", str(int(STATE_SCHEMA_VERSION) + 1), "999", "invalid", ""):
             with self.subTest(schema=version):
                 with closing(sqlite3.connect(path)) as database:
                     database.execute("UPDATE manager_config SET config_value=? WHERE config_key='schema_version'", (version,))

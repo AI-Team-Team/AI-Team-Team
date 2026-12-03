@@ -93,3 +93,26 @@ class BindingTests(BackgroundTestCase):
         await asyncio.wait_for(started.wait(), 5)
         result = await self.manager.cancel_background_task(handle.execution_id, actor=self.root)
         self.assertEqual(result.status, "CANCELLED")
+
+    async def test_binding_cancel_hook_does_not_override_the_captured_declaration(self):
+        started = asyncio.Event()
+        stops = []
+
+        class Provider:
+            async def execute(self, call):
+                started.set()
+                await asyncio.Event().wait()
+
+            async def cancel(self, execution_id):
+                stops.append(execution_id)
+                return True
+
+        self.manager.register_executor("provider", Provider())
+        self.manager.register_tool("operation", func=lambda: "unused", executor="provider",
+            execution_contract=contract(cancellation="none"))
+        handle = await self.start("operation")
+        await asyncio.wait_for(started.wait(), 5)
+        result = await self.manager.cancel_background_task(handle.execution_id, actor=self.root)
+        self.assertEqual(result.status, "UNCONFIRMED")
+        self.assertFalse(stops)
+        self.assertEqual(self.records("execution_controls")[0].values["acknowledgement"], "uncertain")

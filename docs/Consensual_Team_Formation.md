@@ -195,7 +195,7 @@ Cancelling candidate publication before acceptance leaves the candidate ready an
 
 The same receipt boundary applies to revisions, invitation responses, abandonment, and late joining, so pre-acceptance cancellation does not change the published revision, public attitude, or lifecycle state.
 
-Persistence schema 16 stores Agent inbox messages, current formation projections, immutable revision snapshots, append-only invitation decisions, detached drafts, timestamps, completion policy, late-join policy, and the resulting team reference.
+Persistence schema 17 stores Agent inbox messages, current formation projections, immutable revision snapshots, append-only invitation decisions, detached drafts, timestamps, completion policy, late-join policy, and the resulting team reference.
 
 Restore validates complete contiguous revision history, exact fingerprints and material fields, creator provenance, decision-to-revision membership, draft publication provenance, and every related identity reference in detached staging; malformed data raises `StateRestoreError` without changing the current manager or its Agent inboxes and DocLibs.
 

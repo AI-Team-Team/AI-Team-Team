@@ -1,6 +1,6 @@
 {
   "source_matrix": "docs/dev/verification/Verification_Matrix.md",
-  "schema": "16",
+  "schema": "17",
   "checks": [
     {
       "id": "A01-01",
@@ -1620,20 +1620,21 @@
     {
       "id": "A23-04",
       "area": "Retained task-result access",
-      "requirement": "Transient bodies do not reappear after restore or enter durable task payloads",
+      "requirement": "Foreground transient bodies stay outside durable capture while authorized background results persist across restoration",
       "coverage": "covered",
       "selectors": [
-        "test.test_att.test_background_tasks.test_persistence_and_recovery.PersistenceTests.test_transient_result_does_not_reappear_or_reread_after_restore",
-        "test.test_att.test_background_tasks.test_resources_and_privacy.RetainedResultTests.test_transient_private_read_never_persists_its_body_as_a_task_payload"
+        "test.test_att.test_background_tasks.test_foreground_result_storage.ForegroundResultStorageTests.test_native_transient_body_is_absent_from_mid_invocation_save",
+        "test.test_att.test_background_tasks.test_foreground_result_storage.ForegroundResultStorageTests.test_text_transient_body_is_absent_from_mid_invocation_save",
+        "test.test_att.test_background_tasks.test_persistence_and_recovery.PersistenceTests.test_private_background_result_restores_without_rereading_original_file"
       ],
       "sources": [
         {
-          "path": "test/test_att/test_background_tasks/test_persistence_and_recovery.py",
-          "line": 86
+          "path": "test/test_att/test_background_tasks/test_foreground_result_storage.py",
+          "line": 18
         },
         {
-          "path": "test/test_att/test_background_tasks/test_resources_and_privacy.py",
-          "line": 162
+          "path": "test/test_att/test_background_tasks/test_persistence_and_recovery.py",
+          "line": 91
         }
       ]
     },

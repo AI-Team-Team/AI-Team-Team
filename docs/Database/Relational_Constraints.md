@@ -2,7 +2,7 @@
 
 ATT combines physical SQLite constraints with domain and graph validation to preserve accepted identity, provenance, and authority.
 
-The complete [schema 16 SQL reference](Schema.sql) records all 83 declared tables, 771 columns, 591 SQL checks, 43 additional unique constraints, and five explicitly declared indexes.
+The complete [schema 17 SQL reference](Schema.sql) records all 83 declared tables, 773 columns, 595 SQL checks, 43 additional unique constraints, and five explicitly declared indexes.
 
 SQLite also creates internal indexes for applicable primary and unique keys; those are separate from the five named indexes below.
 
@@ -128,7 +128,8 @@ The physical column allows null for retained foundation evidence; registered exe
 | Organizational parent | Explicit nullable Agent/AgentTeam references, mutually exclusive parent columns, and separate creator provenance. | Active parents are eligible, topology is acyclic, position events are contiguous, and attachment has exact prospective-parent acceptance. |
 | Operation scope | `scope_kind` with a team reference only for `agent_team`. | Owner, invocation, captured generation, current membership, and resource ACLs agree at protected access and publication. |
 | Notification source | Exactly one concrete chat, mail, execution, or system-event FK plus matching `source_kind`. | Recipient entitlement, direct/team stream kind, trusted classification, source owner, and deduplication evidence agree. |
-| Token claim profile | Exactly one ordinary, audit, or indexing request FK, independently unique. | Referenced alias, dispatch/outcome, settlement, beneficiary, and scoped audit provenance agree. |
+| Personal model request origin | Exactly one ordinary notification frame or auxiliary invocation, with an optional execution reference only for an auxiliary request. | Owner and input version match the selected profile, and auxiliary requests cannot claim notification presentation. |
+| Token claim profile | Exactly one personal, audit, or indexing request FK, independently unique. | Referenced alias, dispatch/outcome, settlement, beneficiary, and scoped audit provenance agree. |
 | Governance electorate | Case/voter key and a ballot's composite electorate reference. | Frozen eligible voters and exact membership intervals belong to the actual principal and case revision; choice schema and ballots remain immutable. |
 | Chat publication | Concrete stream, author, event, optional invocation, and authenticated Host operation reference. | Model origin matches its actual invocation; Host origin has the matching owner/operation receipt, digest, authorized input, and source event. |
 | Chat recipient view | Owner/message key, concrete interval where applicable, and revision/withdrawal pointers. | Publication belongs to the allowed interval or direct endpoints, live/frozen pointers match the accepted boundary, and all eligible recipient views exist. |

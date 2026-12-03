@@ -1,9 +1,10 @@
 """Keep invocation requests and resource decisions on their admitted provider."""
 
 import asyncio
+from pathlib import Path
 from unittest.mock import patch
 
-from ai_team_team import Agent, LLMResponse
+from ai_team_team import Agent, LLMResponse, ToolCall, TransientLLMError
 from ai_team_team.core.adapters import ManagerDefaultClientAdapter
 from ai_team_team.core.manager.activity.values import ModelUnavailable
 from ai_team_team.core.utils import generate_with_retry
@@ -11,6 +12,7 @@ from test.async_waits import wait_for_runtime
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep, ScriptedModelClient
 
 from ._support import ActivityTestCase, call, idle, personal_control_contract
+from .test_model_requests import observed
 
 
 class InvocationProviderBindingTests(ActivityTestCase):
@@ -108,3 +110,78 @@ class InvocationProviderBindingTests(ActivityTestCase):
         self.assertEqual(len(self.records("activity_invocations")), 1)
         self.assertEqual([row.values["model_alias"] for row in self.records("model_requests")], ["fixture"] * 3)
         self.assertIsNone(self.manager._activity.sessions[actor.agent_id].provider_binding)
+
+    async def test_auxiliary_retry_keeps_its_input_and_does_not_claim_mail_or_break_native_pairing(self):
+        self.manager._activity.models.jitter = lambda low, high: low
+        self.manager.config.activity.llm.max_retries = 1
+        frames = []
+
+        async def consult() -> str:
+            session = self.manager._activity.current.get()
+            frames.append((session.frame_id, session.context_version, session.last_request_id))
+            answer = await generate_with_retry(self.client, "Independent helper input", manager=self.manager,
+                system_instruction="Independent helper instruction", require_json=True)
+            frames.append((session.frame_id, session.context_version, session.last_request_id))
+            return answer
+
+        self.manager.register_tool("consult", func=consult, execution_contract=personal_control_contract(),
+            resource_resolver=lambda scope, arguments: ())
+        self.steps(call("consult", call_id="consult-call"), TransientLLMError("retry the helper"),
+            LLMResponse(text='{"answer":"helper succeeded"}'), idle())
+        mail = await self.manager.deliver_agent_mail(self.root.agent_id, message_type="note", payload={"text": "Ordinary mail."})
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+        await self.settle()
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0], frames[1])
+        self.assertEqual(len(self.client.requests), 4)
+        for request in self.client.requests[1:3]:
+            self.assertEqual(request.prompt, "Independent helper input")
+            self.assertEqual(request.system_instruction, "Independent helper instruction")
+            self.assertTrue(request.require_json)
+        prompt = self.client.requests[3].prompt
+        self.assertTrue(any(message.get("tool_call_id") == "consult-call" and "helper succeeded" in message["content"] for message in prompt))
+
+        requests = self.records("model_requests")
+        auxiliary = [row for row in requests if row.values["auxiliary_invocation_id"] is not None]
+        self.assertEqual([row.values["attempt_index"] for row in auxiliary], [1, 2])
+        self.assertEqual(len({row.values["auxiliary_execution_id"] for row in auxiliary}), 1)
+        for row in auxiliary:
+            self.assertIsNone(row.values["frame_id"])
+            execution = self.manager._records.index[("executions", (row.values["auxiliary_execution_id"],))]
+            self.assertEqual(execution.values["invocation_id"], row.values["auxiliary_invocation_id"])
+        claims = [row for row in self.records("notification_claims") if row.values["notification_id"] in mail.notification_ids]
+        self.assertEqual([(row.values["model_request_id"], row.values["status"]) for row in claims], [(frames[0][2], "presented")])
+        path = str(Path(self.workspace.name) / "auxiliary.sqlite")
+        await self.manager.save_state(path)
+        await self.manager.load_state(path)
+        self.assertEqual(self.records("model_requests"), requests)
+
+    async def test_parallel_native_tools_serialize_auxiliary_dispatch_without_false_sent_claims(self):
+        first_helper = AsyncBarrier()
+
+        async def consult(subject: str) -> str:
+            return await generate_with_retry(self.client, subject, manager=self.manager)
+
+        self.manager.register_tool("consult", func=consult, execution_contract=personal_control_contract(),
+            resource_resolver=lambda scope, arguments: ())
+        self.client.steps.extend((
+            ModelStep(LLMResponse(tool_calls=[ToolCall("one", "consult", {"subject": "alpha"}),
+                ToolCall("two", "consult", {"subject": "beta"})])),
+            ModelStep("one helper answer", first_helper),
+            ModelStep("other helper answer"),
+            ModelStep(idle()),
+        ))
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        try:
+            await first_helper.wait_entered()
+            await observed(lambda: len(self.records("model_requests")) == 3)
+            auxiliary = [row for row in self.records("model_requests") if row.values["auxiliary_invocation_id"] is not None]
+            self.assertCountEqual([row.values["dispatch_state"] for row in auxiliary], ["sent", "unsent"])
+            self.assertEqual(len(self.client.requests), 2)
+        finally:
+            first_helper.release()
+        await self.wait(admission)
+        self.assertCountEqual([request.prompt for request in self.client.requests[1:3]], ["alpha", "beta"])
+        self.assertEqual(self.client.maximum_in_flight, 1)
+        self.assertTrue(all(row.values["settlement"] == "known_usage" for row in self.records("model_token_claims")))

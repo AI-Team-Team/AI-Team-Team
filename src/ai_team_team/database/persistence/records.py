@@ -172,7 +172,7 @@ def record_digest(records):
 IMMUTABLE_FIELDS = {
     "activity_admissions": "agent_id runtime_generation scope_kind scope_team_id accepted_at",
     "activity_invocations": "admission_id agent_id runtime_generation scope_kind scope_team_id context_version started_at",
-    "model_requests": "frame_id agent_id model_alias attempt_index input_version created_at request_budget sequence_budget",
+    "model_requests": "frame_id auxiliary_invocation_id auxiliary_execution_id agent_id model_alias attempt_index input_version created_at request_budget sequence_budget",
     "memory_index_requests": "segment_id beneficiary_agent_id source_version model_alias attempt_index input_digest created_at",
     "model_token_claims": "model_request_id audit_request_id index_request_id model_alias prompt_budget output_budget",
     "direct_relationships": "agent_a_id agent_b_id",
@@ -254,6 +254,17 @@ def dependency_closure(records, retained):
     while pending:
         record = pending.pop()
         table = ACTIVITY_TABLES[record.table_name]
+        if record.table_name == "executions":
+            for reference in record.values["source_references"] or ():
+                if reference["kind"] == "health_incident":
+                    identity = ("health_incidents", (reference["incident_id"],))
+                elif reference["kind"] == "execution_result":
+                    identity = ("executions", (reference["execution_id"],))
+                else:
+                    continue
+                if identity not in captured and identity in retained:
+                    captured[identity] = retained[identity]
+                    pending.append(retained[identity])
         for constraint in table.foreign_key_constraints:
             target = constraint.referred_table
             if target.name not in ACTIVITY_TABLES:

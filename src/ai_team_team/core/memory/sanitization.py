@@ -9,22 +9,23 @@ from typing import Any, Iterable, List, Sequence
 from .models import SystemMemoryEvent
 
 
-_PRIVATE_MARKERS = (
-    "[ATT_PRIVATE_OBSERVATION]",
-    "[private tool result redacted]",
-)
-_MEMORY_MARKER = "[ATT_MEMORY_RECALL]"
+class TransientObservation(dict[str, Any]):
+    """A runtime message with an out-of-band replacement for durable capture."""
+
+    def __init__(self, message: dict[str, Any], placeholder: str) -> None:
+        super().__init__(message)
+        self.placeholder = placeholder
 
 
 def sanitize_message_payload(
     message: dict[str, Any], *, capture_content: bool = True
 ) -> tuple[dict[str, Any], bool]:
     """Returns a detached journal payload without transient or private bodies."""
-    payload = json.loads(json.dumps(message, default=str))
-    content = str(payload.get("content", ""))
-    redacted = False
+    payload = json.loads(json.dumps(sanitize_working_context_message(message), default=str))
+    redacted = isinstance(message, TransientObservation)
     if not capture_content:
-        payload["content"] = "[content omitted from memory journal]"
+        if not redacted:
+            payload["content"] = "[content omitted from memory journal]"
         tool_calls = payload.get("tool_calls")
         if isinstance(tool_calls, list):
             sanitized_calls = []
@@ -44,25 +45,14 @@ def sanitize_message_payload(
                 )
             payload["tool_calls"] = sanitized_calls
         redacted = True
-    elif any(marker in content for marker in _PRIVATE_MARKERS):
-        payload["content"] = "[private tool result redacted]"
-        redacted = True
-    elif _MEMORY_MARKER in content:
-        payload["content"] = "[historical memory recalled; content redacted]"
-        redacted = True
     return payload, redacted
 
 
 def sanitize_working_context_message(message: dict[str, Any]) -> dict[str, Any]:
     """Removes invocation-only bodies from a persistence snapshot at any time."""
     payload = dict(message)
-    content = str(payload.get("content", ""))
-    if any(marker in content for marker in _PRIVATE_MARKERS):
-        payload["content"] = "[private tool result redacted]"
-    elif _MEMORY_MARKER in content:
-        match = re.search(r'"memory_id"\s*:\s*"([^"]+)"', content)
-        memory_id = match.group(1) if match else "unknown"
-        payload["content"] = f"[Historical memory recalled: {memory_id}]"
+    if isinstance(message, TransientObservation):
+        payload["content"] = message.placeholder
     return payload
 
 

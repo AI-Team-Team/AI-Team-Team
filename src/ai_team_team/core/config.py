@@ -380,17 +380,17 @@ class ATTConfig(BaseModel):
 
     @staticmethod
     def _validate_string_mapping(key: str, value: Any) -> None:
-        if not isinstance(key, str) or not key:
-            raise ValueError("Configuration mapping keys must be non-empty strings.")
-        if not isinstance(value, str) or not value:
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Configuration mapping keys must be nonblank strings.")
+        if not isinstance(value, str) or not value.strip():
             raise ValueError(
-                f"Configuration mapping value for {key!r} must be a non-empty string."
+                f"Configuration mapping value for {key!r} must be a nonblank string."
             )
 
     @staticmethod
     def _validate_token_limit(key: str, value: Any) -> None:
-        if not isinstance(key, str) or not key:
-            raise ValueError("Model aliases must be non-empty strings.")
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Model aliases must be nonblank strings.")
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ValueError(
                 f"Token limit for {key!r} must be a non-negative integer."
@@ -398,8 +398,8 @@ class ATTConfig(BaseModel):
 
     @staticmethod
     def _validate_output_limit(key: str, value: Any) -> None:
-        if not isinstance(key, str) or not key:
-            raise ValueError("Model aliases must be non-empty strings.")
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Model aliases must be nonblank strings.")
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise ValueError(
                 f"Maximum output tokens for {key!r} must be a positive integer."
@@ -407,10 +407,10 @@ class ATTConfig(BaseModel):
 
     @staticmethod
     def _validate_tool_prompt_mode(key: str, value: Any) -> None:
-        if not isinstance(key, str) or not key:
-            raise ValueError("Tool names must be non-empty strings.")
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("Tool names must be nonblank strings.")
         allowed = {"compact", "full", "compact_with_examples"}
-        if value not in allowed:
+        if not isinstance(value, str) or value not in allowed:
             raise ValueError(
                 f"Prompt mode for {key!r} must be one of: "
                 "compact, compact_with_examples, full."

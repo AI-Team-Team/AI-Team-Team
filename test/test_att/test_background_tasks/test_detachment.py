@@ -2,9 +2,11 @@
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from ai_team_team import LLMResponse, ToolCall
 from ai_team_team.core.activity.contracts import BackgroundTaskHandle
+from ai_team_team.gated_reader import FileReadRangeError
 from test.test_att.test_agent_activity._support import ActivityTestCase, idle
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ControlledExecutor, ModelStep
 
@@ -21,7 +23,7 @@ class DetachmentTests(ActivityTestCase):
         async def slow() -> str:
             return (await executor()).value
 
-        self.manager.register_tool("slow", func=slow, execution_contract=contract())
+        self.manager.register_tool("slow", func=slow, execution_contract=contract(), result_storage="transient")
         next_request = AsyncBarrier()
         self.client.steps.extend((ModelStep(LLMResponse(text="Action: slow()")), ModelStep(idle(native=False), next_request)))
         admission = await self.manager.activate_agent(self.root.agent_id)
@@ -30,9 +32,15 @@ class DetachmentTests(ActivityTestCase):
         await next_request.wait_entered()
         self.assertEqual(executor.calls, 1)
         self.assertIn('"status":"BACKGROUND"', str(self.client.requests[-1].prompt))
-        executor.complete("original result")
+        execution = next(row for row in self.records("executions") if row.values["tool_name"] == "slow")
+        self.assertEqual(execution.values["visibility"], "detached")
         next_request.release()
         await self.wait(admission)
+        executor.complete("original result")
+        job = self.manager._executions.jobs[execution.values["execution_id"]]
+        await asyncio.wait_for(job.finished.wait(), 5)
+        protected = await self.manager.read_background_task_result(job.execution_id, actor=self.root)
+        self.assertEqual(protected.content, "original result")
 
     async def test_fast_native_sibling_and_one_handle_close_a_complete_batch(self):
         self.manager.register_runtime_clock(self.clock)
@@ -70,24 +78,69 @@ class DetachmentTests(ActivityTestCase):
 
 
 class CompletionRaceTests(BackgroundTestCase):
-    async def test_explicit_native_task_retains_the_actual_invocation_and_call_identity(self):
-        async def operation(value: str) -> str:
-            return value
+    async def test_detachment_during_transient_result_preparation_selects_protected_storage(self):
+        self.manager.register_runtime_clock(self.clock)
+        preparing, following_request = AsyncBarrier(), AsyncBarrier()
+        preparation_modes = []
+        service = self.manager._executions
+        prepare = service.prepare_result
 
-        self.manager.register_tool("operation", func=operation, execution_contract=contract())
-        self.steps(LLMResponse(tool_calls=[ToolCall("explicit-call", "start_background_task",
-            {"tool_name": "operation", "arguments": {"value": "explicit result"}})]), idle())
+        async def delayed(result, *, transient):
+            if result.name == "quick":
+                preparation_modes.append(transient)
+                if transient:
+                    await preparing.pause()
+            return await prepare(result, transient=transient)
+
+        self.manager.register_tool("quick", func=lambda: "DETACHED_DURING_PREPARATION",
+            execution_contract=contract(), result_storage="transient")
+        self.client.steps.extend((ModelStep(LLMResponse(tool_calls=[ToolCall("race", "quick", {})])),
+            ModelStep(idle(), following_request)))
+        with patch.object(service, "prepare_result", delayed):
+            admission = await self.manager.activate_agent(self.root.agent_id)
+            try:
+                await preparing.wait_entered()
+                self.clock.advance(self.manager.config.executions.automatic_detachment_seconds)
+                await following_request.wait_entered()
+                observation = next(message for message in self.client.requests[-1].prompt if message.get("tool_call_id") == "race")
+                handle = BackgroundTaskHandle.model_validate_json(observation["content"])
+            finally:
+                preparing.release()
+                following_request.release()
+            await self.wait(admission)
+            await self.finish(handle)
+        self.assertEqual(preparation_modes, [True, False])
+        self.assertEqual((await self.manager.read_background_task_result(handle.execution_id, actor=self.root)).content, "DETACHED_DURING_PREPARATION")
+
+    async def test_explicit_native_task_retains_the_actual_invocation_and_call_identity(self):
+        async def operation() -> str:
+            return "EARLY_PROTECTED_RESULT"
+
+        self.manager.register_tool("operation", func=operation, execution_contract=contract(), result_storage="transient")
+        boundary = AsyncBarrier()
+        self.client.steps.extend((ModelStep(LLMResponse(tool_calls=[ToolCall("explicit-call", "start_background_task",
+            {"tool_name": "operation", "arguments": {}})])), ModelStep(idle(), boundary)))
         admitted = await self.manager.activate_agent(self.root.agent_id)
+        try:
+            await boundary.wait_entered()
+            observations = [message for message in self.client.requests[-1].prompt
+                            if message.get("role") == "tool" and message.get("tool_call_id") == "explicit-call"]
+            self.assertEqual(len(observations), 1)
+            handle = BackgroundTaskHandle.model_validate_json(observations[0]["content"])
+            await self.finish(handle)
+        finally:
+            boundary.release()
         await self.wait(admitted)
-        observations = [message for message in self.client.requests[-1].prompt
-                        if message.get("role") == "tool" and message.get("tool_call_id") == "explicit-call"]
-        self.assertEqual(len(observations), 1)
-        handle = BackgroundTaskHandle.model_validate_json(observations[0]["content"])
-        await self.finish(handle)
         execution = self.manager._records.index[("executions", (handle.execution_id,))]
         self.assertEqual(execution.values["call_id"], "explicit-call")
         self.assertEqual(execution.values["invocation_id"], observations[0]["invocation_id"])
         self.assertEqual(execution.values["visibility"], "explicit_background")
+        with self.assertRaises(FileReadRangeError):
+            await self.manager.read_background_task_result(handle.execution_id, actor=self.root, start_line=100)
+        first = await self.manager.read_background_task_result(handle.execution_id, actor=self.root)
+        second = await self.manager.read_background_task_result(handle.execution_id, actor=self.root)
+        self.assertEqual(first.content, "EARLY_PROTECTED_RESULT")
+        self.assertEqual(second, first)
 
     async def test_fast_result_stays_foreground_without_a_task_notice(self):
         self.manager.register_runtime_clock(self.clock)

@@ -3,6 +3,7 @@
 import json
 from typing import Any, Dict
 
+from ..core.exceptions import ToolPermissionError
 from .context import _resolve_communication_context
 from .contract import Tool
 
@@ -14,7 +15,7 @@ def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, T
             actual_team, actual_agent = _resolve_communication_context(
                 att_manager
             )
-        except RuntimeError as exc:
+        except ToolPermissionError as exc:
             return json.dumps(
                 {"status": "NO_AGREEMENT", "reason": str(exc)},
                 sort_keys=True,
@@ -41,7 +42,7 @@ def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, T
             actual_team, actual_agent = _resolve_communication_context(
                 att_manager
             )
-        except RuntimeError as exc:
+        except ToolPermissionError as exc:
             return json.dumps(
                 {"status": "DENIED", "reason": str(exc)}, sort_keys=True
             )
@@ -63,7 +64,7 @@ def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, T
         """Revokes a channel when the current AgentTeam is an endpoint."""
         try:
             actual_team, _ = _resolve_communication_context(att_manager)
-        except RuntimeError as exc:
+        except ToolPermissionError as exc:
             return json.dumps(
                 {"status": "FORBIDDEN", "reason": str(exc)},
                 sort_keys=True,
@@ -75,13 +76,7 @@ def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, T
 
     async def list_peer_requests(status: str = "pending") -> str:
         """Lists communication requests visible to the current AgentTeam."""
-        try:
-            actual_team, _ = _resolve_communication_context(att_manager)
-        except RuntimeError as exc:
-            return json.dumps(
-                {"status": "FORBIDDEN", "reason": str(exc)},
-                sort_keys=True,
-            )
+        actual_team, _ = _resolve_communication_context(att_manager)
         normalized = status.upper()
         rows = []
         for request in att_manager.broker.communication_requests.values():
@@ -103,13 +98,7 @@ def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, T
 
     async def list_peer_agreements(active_only: bool = True) -> str:
         """Lists agreements whose endpoint is the current AgentTeam."""
-        try:
-            actual_team, _ = _resolve_communication_context(att_manager)
-        except RuntimeError as exc:
-            return json.dumps(
-                {"status": "FORBIDDEN", "reason": str(exc)},
-                sort_keys=True,
-            )
+        actual_team, _ = _resolve_communication_context(att_manager)
         rows = [
             agreement.model_dump(mode="json")
             for agreement in att_manager.broker.agreements.values()
@@ -131,7 +120,6 @@ def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, T
         team, _ = _resolve_communication_context(att_manager)
         item = att_manager.broker.peer_messages.get(message_id)
         if item is None or team.team_id not in {item.sender_team_id, item.recipient_team_id}:
-            from ..core.exceptions import ToolPermissionError
             raise ToolPermissionError("The current AgentTeam is not an endpoint of this message.")
         return item.model_dump(mode="json")
 

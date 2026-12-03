@@ -1,5 +1,7 @@
 """Technical incident handling, never automatic repair or business supervision."""
 
+from ai_team_team.database.persistence.records import thaw
+
 from .contract import Tool
 from .context import _resolve_actual_agent
 
@@ -12,16 +14,8 @@ def build_health_tools(manager):
         return owner
 
     async def list_health_incidents(pending_only: bool = True) -> list[dict]:
-        owner, items = actor(), []
-        for row in manager._records.snapshot():
-            if row.table_name != "health_incidents" or pending_only and row.values["status"] == "acknowledged":
-                continue
-            try:
-                visible = manager.inspect_health_incident(row.values["incident_id"], actor=owner)
-            except PermissionError:
-                continue
-            items.append({key: value for key, value in visible.items() if key != "evidence"})
-        return items
+        rows = manager.supervisor.observable_incidents(actor(), manager._active_team.get(), pending_only=pending_only)
+        return [{key: thaw(value) for key, value in row.values.items() if key != "evidence"} for row in rows]
 
     async def inspect_health_incident(incident_id: str) -> dict:
         return manager.inspect_health_incident(incident_id, actor=actor())

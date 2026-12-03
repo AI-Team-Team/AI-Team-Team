@@ -257,7 +257,7 @@ class DurableRecordService:
                 for record in captured:
                     if record.table_name == "executions":
                         source_libraries.update(reference["lib_id"] for reference in record.values["source_references"] or ()
-                                                if reference["kind"] == "library")
+                                                if reference["kind"] in {"library", "public_library"})
                     table = ACTIVITY_TABLES[record.table_name]
                     for constraint in table.foreign_key_constraints:
                         target = constraint.referred_table.name

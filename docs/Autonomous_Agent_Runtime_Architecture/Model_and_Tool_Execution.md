@@ -59,6 +59,10 @@ The next invocation resolves the updated binding, including a changed forwarded 
 
 Historical alias evidence continues to identify the resource that actually accepted the earlier request.
 
+A foreground tool using `generate_with_retry(..., manager=manager)` has an auxiliary request under its current invocation and captured model binding.
+
+Its retries keep the tool's original prompt and instruction, share the same Agent's provider slot and model quota, and leave ordinary notification presentation and the unfinished Native tool batch with the parent request.
+
 ## Retry and Availability
 
 Defaults are three extra attempts, a one-second exponential base, a thirty-second Full Jitter cap, a 120-second request timeout, a 600-second whole-sequence budget, and a sixty-second recoverable re-admission delay.

@@ -5,7 +5,6 @@ import secrets
 from ai_team_team.core.activity.contracts import AgentTeamScope, PersonalScope
 from ai_team_team.core.exceptions import ToolArgumentError, ToolBusinessError
 from ai_team_team.core.execution import TaskPage, TaskView
-from ai_team_team.database.persistence.records import thaw
 
 
 class QueryMixin:
@@ -21,21 +20,58 @@ class QueryMixin:
         return self.source_authorized(row, owner)
 
     def source_authorized(self, row, owner, *, committing=False):
+        visited = set()
+        # A result read borrows the original record's authority and scope.
+        # Follow repeated reads without growing the call stack.
+        while True:
+            sources = row.values["source_references"]
+            if not sources or len(sources) != 1 or sources[0]["kind"] != "execution_result":
+                break
+            execution_id = sources[0]["execution_id"]
+            if execution_id in visited:
+                return False
+            visited.add(execution_id)
+            try:
+                row = self.owned(execution_id, owner)
+            except PermissionError:
+                return False
+            if committing and self.manager.config.executions.retain_results_after_source_revocation:
+                return True
+        values = row.values
+        team_id = values["scope_team_id"]
+        team = self.manager.teams.get(team_id)
+        if (values["contract_snapshot"] or {}).get("required_scope") == "agent_team":
+            try:
+                self.manager._activity.validate_scope(owner.agent_id, AgentTeamScope(team_id=team_id),
+                    allow_pending_lifecycle=committing)
+            except (PermissionError, ValueError):
+                return False
         for source in row.values["source_references"] or ():
-            if source["kind"] != "library":
-                if committing:
+            if source["kind"] == "external":
+                # A result read revalidates retained content, even while
+                # accepting the new observation. Opaque sources fail closed.
+                if committing and not visited:
                     continue
+                return False
+            if source["kind"] == "health_incident":
+                incident = self.manager._records.index.get(("health_incidents", (source["incident_id"],)))
+                if incident is None or not self.manager.supervisor.incident_access_allowed(incident, owner, team, observe=True):
+                    return False
+                continue
+            if source["kind"] not in {"library", "public_library"}:
                 return False
             library = self.manager.libraries.get(source["lib_id"])
             if library is None:
                 return False
+            if source["kind"] == "public_library":
+                if library.library_kind != "team" or not library.is_public_visible:
+                    return False
+                continue
             if library.library_kind == "agent_private":
                 if library.owner_agent_id != owner.agent_id:
                     return False
             else:
-                team_id = source["scope_team_id"]
-                team = self.manager.teams.get(team_id)
-                if (team is None or owner not in team.members
+                if (source["scope_team_id"] != team_id or team is None or owner not in team.members
                         or getattr(team, "_lifecycle_state", "active") != "active"
                         or not self.manager.check_library_access(team_id, library.lib_id, source["path"] or "/", "READ")):
                     return False
@@ -52,7 +88,7 @@ class QueryMixin:
         result = self.manager._records.index.get(("execution_payloads", (f"RESULT-{values['execution_id']}",)))
         job = self.jobs.get(values["execution_id"])
         available = result is not None and self.result_authorized(row, owner) and (
-            result.values["content"]["content"] is not None or job is not None and job.result is not None)
+            result.values["content"]["content"] is not None or self.transient_result_available(job))
         controls = any(item.table_name == "execution_controls" and item.values["execution_id"] == values["execution_id"] and item.values["operation"] == "stop"
                        for item in self.manager._records.snapshot())
         return TaskView(execution_id=values["execution_id"], owner_agent_id=owner.agent_id,
@@ -85,7 +121,12 @@ class QueryMixin:
                     and (include_foreground or row.values["visibility"] != "foreground")
                     and (status is None or row.values["status"] == status)]
             if query:
-                rows = [row for row in rows if query.casefold() in str((row.values["tool_name"], thaw(row.values["metadata"]))).casefold()]
+                needle = query.casefold()
+                rows = [row for row in rows if any(
+                    needle in field.casefold() for field in (row.values["tool_name"],
+                    (row.values["metadata"] or {}).get("description", ""),
+                    *(row.values["metadata"] or {}).get("labels", ()))
+                )]
             rows.sort(key=lambda row: (row.values["created_at"], row.values["execution_id"]))
             filters = (owner.agent_id, status, query, include_foreground)
             start = 0
@@ -125,6 +166,19 @@ class QueryMixin:
         return ("Background tasks: " + ", ".join(f"{value} {key}" for key, value in {**live, **terminal}.items())
                 + f"; {sum(row['execution_id'] in suspended and row['status'] == 'running' for row in rows)} suspended, {stalled} stalled health, {attention} requiring attention, {uncertain} unconfirmed outcomes.")
 
+    def invocation_is_open(self, job):
+        session = self.manager._activity.sessions.get(job.context.agent_id)
+        invocation = self.manager._records.index.get(("activity_invocations", (job.context.invocation_id,)))
+        return (session is not None and session.running and job.context.invocation_id == session.invocation_id
+                and session.generation == self.manager._resources.generation
+                and invocation is not None and invocation.values["boundary_at"] is None)
+
+    def transient_result_available(self, job):
+        session = self.manager._activity.current.get()
+        return (job is not None and job.result is not None and session is not None
+                and session is self.manager._activity.sessions.get(job.context.agent_id)
+                and self.invocation_is_open(job))
+
     async def read_result(self, execution_id, *, actor=None, start_line=1, end_line=None,
                           start_character=1, character_count=None, expected_file_version=None):
         owner = self.actor(actor)
@@ -135,13 +189,12 @@ class QueryMixin:
         if result is None:
             raise ToolBusinessError("No confirmed result is available for this execution.")
         body = result.values["content"]["content"]
+        job = None
         if body is None:
             job = self.jobs.get(execution_id)
-            if job is None or job.result is None:
-                raise ToolBusinessError("This transient result was not retained across runtime replacement; no source was reread.")
+            if not self.transient_result_available(job):
+                raise ToolBusinessError("This foreground transient result is available only in its original invocation.")
             body = job.result.content
-            session = self.manager._activity.current.get()
-            job.transient_delivery_invocation = session.invocation_id if session is not None else None
         from ai_team_team.gated_reader import FileReadRangeError, FileSourceSlice, FileVersionChangedError
 
         def source_reader(_path, **selection):
@@ -171,4 +224,6 @@ class QueryMixin:
         with self.manager._resources.mutation():
             if self.actor(owner) is not owner or not self.result_authorized(row, owner):
                 raise PermissionError("Result authority changed while the content was being read.")
+            if job is not None and not self.transient_result_available(job):
+                raise ToolBusinessError("The foreground transient result's invocation has ended.")
         return delivered

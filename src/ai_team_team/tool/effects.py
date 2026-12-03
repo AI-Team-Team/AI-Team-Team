@@ -44,6 +44,6 @@ def declare_builtin_effects(tools):
             cancellation="none",
         )
         tool._builtin = True
-        if name in {"read_private_file", "recall_memory"}:
+        if name in {"read_private_file", "list_private_files", "recall_memory"}:
             tool.result_storage = "transient"
     return tools

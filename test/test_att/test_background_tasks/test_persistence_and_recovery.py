@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock
 from contextlib import closing
 
-from ai_team_team import Agent, StateRestoreError, ToolBusinessError
+from ai_team_team import Agent, StateRestoreError
 from test.test_att.test_agent_activity._support import idle
 from test.test_att.test_runtime_contracts._fixtures import ModelStep
 
@@ -82,17 +82,25 @@ class PersistenceTests(BackgroundTestCase):
         self.assertTrue(all(job.tool.name == "set_activity_intent"
             and job.context.generation == restored._resources.generation for job in restored._executions.jobs.values()))
         self.assertTrue(any(row.values["execution_id"] == handle.execution_id for row in self.records("recovery_incidents")))
+        control = await restored.cancel_background_task(handle.execution_id, actor=restored.root_ai)
+        self.assertEqual(control.status, "UNCONFIRMED")
+        execution = self.manager._records.index[("executions", (handle.execution_id,))]
+        self.assertEqual(control.state_version, execution.version)
+        stop = next(row for row in self.records("execution_controls") if row.values["execution_id"] == handle.execution_id)
+        self.assertEqual(stop.values["acknowledgement"], "uncertain")
 
-    async def test_transient_result_does_not_reappear_or_reread_after_restore(self):
+    async def test_private_background_result_restores_without_rereading_original_file(self):
         await self.durable()
         library = self.manager.libraries[self.root.private_doc_library_id]
         library.write_file("private.txt", "TRANSIENT_RESULT_BODY")
         handle = await self.start("read_private_file", {"path": "private.txt"})
         await self.finish(handle)
+        library.delete_file("private.txt")
         await self.manager.save_state()
         await self.manager.load_state(self.manager.db_path)
-        with self.assertRaisesRegex(ToolBusinessError, "not retained"):
-            await self.manager.read_background_task_result(handle.execution_id, actor=self.manager.root_ai)
+        result = await self.manager.read_background_task_result(handle.execution_id, actor=self.manager.root_ai)
+        self.assertIn("TRANSIENT_RESULT_BODY", result.content)
+        self.assertNotIn(handle.execution_id, self.manager._executions.jobs)
 
     async def test_schema_thirteen_is_rejected_before_any_database_mutation(self):
         await self.durable()

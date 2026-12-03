@@ -150,7 +150,7 @@ Durable sessions require an explicit database path; the Host may explicitly choo
 
 The current [personal activity](docs/Personal_Activity.md), [conversation](docs/Personal_Conversations.md), and [background-task](docs/Background_Tasks.md) guides describe these implemented contracts.
 
-[Persistence and recovery](docs/State_Persistence.md) use incompatible schema 16, exact commit receipts, validated publication, and stale-worker fencing.
+[Persistence and recovery](docs/State_Persistence.md) use incompatible schema 17, exact commit receipts, validated publication, and stale-worker fencing.
 
 The [autonomous Agent runtime architecture](docs/Autonomous_Agent_Runtime_Architecture/Concurrency_and_Observers.md) explains these coordination boundaries, and the [historical archive](docs_archive/README.md) retains the original development records.
 

@@ -257,8 +257,8 @@ Position-history prerequisites include the corresponding cooldown records, and s
 
 ## Schema policy
 
-- The current persistence schema version is `16`.
-- Compatibility with schema `15` and earlier SQLite layouts is intentionally unsupported.
+- The current persistence schema version is `17`.
+- Compatibility with schema `16` and earlier SQLite layouts is intentionally unsupported.
 - Create a new database when upgrading.
 
 For current integration examples and public result semantics, see [Quickstart](user/Quickstart.md), [Personal Activity](Personal_Activity.md), [Personal Conversations](Personal_Conversations.md), and [Background Tasks](Background_Tasks.md).

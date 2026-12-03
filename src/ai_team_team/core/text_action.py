@@ -6,6 +6,14 @@ from typing import Any, Dict, List, Tuple
 from .exceptions import ToolArgumentError
 
 
+_ACTION_START = re.compile(r"^[ \t]*(?:Action[ \t]*:|(?P<xml><action\b))", re.MULTILINE | re.IGNORECASE)
+
+
+def has_text_action(response: str) -> bool:
+    """Recognizes the same line-delimited directive as the action parser."""
+    return _ACTION_START.search(response) is not None
+
+
 @dataclass(frozen=True)
 class ParsedTextAction:
     name: str
@@ -17,7 +25,7 @@ def _strip_fence(value: str) -> str:
     if not stripped.startswith("```"):
         return stripped
     lines = stripped.splitlines()
-    if not lines or not lines[-1].strip().endswith("```"):
+    if len(lines) < 2 or lines[-1].strip() != "```":
         raise ToolArgumentError("The Markdown action fence is not closed.")
     return "\n".join(lines[1:-1]).strip()
 
@@ -73,29 +81,18 @@ def _scan_balanced_call(text: str, start: int) -> Tuple[str, int]:
 def parse_text_action(response: str) -> ParsedTextAction:
     """Extracts exactly one XML or Python-call Text ReAct action."""
     response = _strip_fence(response)
-    xml = list(
-        re.finditer(
-            r'<action\s+name="([A-Za-z_]\w*)"\s*>(.*?)</action>',
-            response,
-            re.DOTALL | re.IGNORECASE,
-        )
-    )
-    action_markers = list(re.finditer(r"Action\s*:", response, re.IGNORECASE))
-    external_action_markers = [
-        marker
-        for marker in action_markers
-        if not any(match.start() <= marker.start() < match.end() for match in xml)
-    ]
-    if xml and external_action_markers:
-        raise ToolArgumentError("The response contains ambiguous action formats.")
-    if len(xml) > 1:
-        raise ToolArgumentError("The response contains more than one action.")
-    if xml:
-        return ParsedTextAction(xml[0].group(1), _strip_fence(xml[0].group(2)))
-    if not action_markers:
+    marker = _ACTION_START.search(response)
+    if marker is None:
         raise ToolArgumentError("No Action was found in the response.")
+    if marker.group("xml") is not None:
+        directive = response[marker.start("xml"):]
+        xml = re.match(r'<action\s+name="([A-Za-z_]\w*)"\s*>(.*?)</action>', directive,
+                       re.DOTALL | re.IGNORECASE)
+        if xml is None or directive[xml.end():].strip():
+            raise ToolArgumentError("The response must contain one complete XML action.")
+        return ParsedTextAction(xml.group(1), _strip_fence(xml.group(2)))
 
-    tail = response[action_markers[0].end() :].lstrip()
+    tail = response[marker.end():].lstrip()
     fenced = tail.startswith("```")
     if fenced:
         first_newline = tail.find("\n")

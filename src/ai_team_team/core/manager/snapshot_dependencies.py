@@ -29,8 +29,14 @@ def capture_execution_dependencies(manager, agent_ids, memory_records):
     for invocation_id in invocation_ids:
         row = _require(manager._records.index, ("activity_invocations", (invocation_id,)), "memory invocation")
         selected.append(row)
-    for execution_id in execution_ids:
-        _require(manager._records.index, ("executions", (execution_id,)), "observation execution")
+    pending = list(execution_ids)
+    while pending:
+        execution_id = pending.pop()
+        execution = _require(manager._records.index, ("executions", (execution_id,)), "observation execution")
+        for reference in execution.values["source_references"] or ():
+            if reference["kind"] == "execution_result" and reference["execution_id"] not in execution_ids:
+                execution_ids.add(reference["execution_id"])
+                pending.append(reference["execution_id"])
     for row in manager._records.snapshot():
         if row.table_name in {"executions", "execution_attempts", "execution_payloads", "execution_observations", "execution_controls"} and row.values["execution_id"] in execution_ids:
             selected.append(row)
@@ -46,7 +52,8 @@ def capture_execution_dependencies(manager, agent_ids, memory_records):
             elif target == "teams":
                 teams.update(values)
         if record.table_name == "executions":
-            libraries.update(source["lib_id"] for source in record.values["source_references"] or () if source["kind"] == "library")
+            libraries.update(source["lib_id"] for source in record.values["source_references"] or ()
+                             if source["kind"] in {"library", "public_library"})
     return records, agents, teams, libraries
 
 

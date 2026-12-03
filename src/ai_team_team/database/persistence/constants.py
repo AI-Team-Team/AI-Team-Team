@@ -1,3 +1,3 @@
 """Persistence schema constants."""
 
-STATE_SCHEMA_VERSION = "16"
+STATE_SCHEMA_VERSION = "17"

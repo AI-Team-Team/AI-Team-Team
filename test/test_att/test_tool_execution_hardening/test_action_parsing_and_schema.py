@@ -97,6 +97,8 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
             '```python\nAction: tool(text="fenced (value)")\n```',
             'Action: ```python\ntool(text="inner fence", data={"code": "```x```"})\n```',
             'Action: tool(text="Action: remains inside the literal")',
+            'Use the inline notation Action: in prose.\nAction: tool(text="Unicode ）")',
+            'Use the inline notation <action> in prose.\n<action name="tool">text="valid"</action>',
         ]
         for sample in samples:
             with self.subTest(sample=sample):
@@ -105,6 +107,38 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
                 args, kwargs = parse_tool_arguments(action.arguments)
                 self.assertFalse(args)
                 self.assertIn("text", kwargs)
+
+    async def test_standalone_validation_rejects_nonfinite_arguments_and_flattens_keywords(self):
+        called = []
+
+        async def collect(**fields: float):
+            called.append(fields)
+
+        tool = Tool(collect, schema={"type": "object", "properties": {"amount": {"type": "number"}},
+            "required": ["amount"], "additionalProperties": False})
+        await tool.invoke(amount=1.25)
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ToolArgumentError):
+                await tool.invoke(amount=value)
+        self.assertEqual(called, [{"amount": 1.25}])
+
+    async def test_extra_keywords_cannot_shadow_a_positional_only_parameter(self):
+        calls = []
+
+        def calculate(amount: int = 2, /, **fields: int):
+            calls.append((amount, fields))
+
+        tool = Tool(calculate, schema={"type": "object", "properties": {
+            "amount": {"type": "integer", "maximum": 5},
+            "other": {"type": "integer"},
+        }, "additionalProperties": False})
+        for positional in ((9,), ()):
+            with self.subTest(positional=positional), self.assertRaises(ToolArgumentError) as error:
+                await tool.invoke(*positional, amount=1)
+            self.assertEqual(error.exception.error_kind, "signature_binding")
+        await tool.invoke(3, other=1)
+        self.assertEqual(calls, [(3, {"other": 1})])
+
     def test_text_action_parser_rejects_ambiguous_or_unsafe_calls(self):
         invalid = [
             "Action: tool(value=(1, 2)",

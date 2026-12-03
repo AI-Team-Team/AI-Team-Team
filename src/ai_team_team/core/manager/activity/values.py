@@ -52,6 +52,7 @@ class Session:
     last_checkpoint_invocation_id: str | None = None
     frame_id: str | None = None
     frame_notices: tuple = ()
+    last_request_id: str | None = None
     pending_intent: Any = None
     pending_scope: Any = None
     answer: str = ""

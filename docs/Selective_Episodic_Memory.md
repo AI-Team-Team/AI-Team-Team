@@ -116,7 +116,7 @@ Private DocLib and episodic-memory tools are always metadata-only, and their tra
 
 ## Persistence and Restore
 
-Schema 16 stores Working Context, Journal events, source-linked segments, Memory Cards, normalized tags, retained references, and the FTS5 search index in separate structures.
+Schema 17 stores Working Context, Journal events, source-linked segments, Memory Cards, normalized tags, retained references, and the FTS5 search index in separate structures.
 
 Full saves never delete Journal rows, while incremental journal updates are insert-only and reject attempts to modify an existing event ID.
 

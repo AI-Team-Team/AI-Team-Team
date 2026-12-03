@@ -2,6 +2,8 @@
 
 from typing import Any, Tuple
 
+from ..core.exceptions import ToolPermissionError
+
 
 def _resolve_actual_team(caller_node: Any, att_manager: Any) -> Any:
     from ..core import Agent, AgentTeam
@@ -34,22 +36,24 @@ def _resolve_actual_agent(caller_node: Any, att_manager: Any) -> Any:
 def _resolve_communication_context(att_manager: Any) -> Tuple[Any, Any]:
     """Resolves a fail-closed invocation-scoped AgentTeam and actor Agent."""
     if att_manager is None:
-        raise RuntimeError("ATTManager is not available.")
+        raise ToolPermissionError("ATTManager is not available.")
     att_manager._resources.check_authority()
     team = att_manager._active_team.get()
     agent = att_manager._active_tool_agent.get()
     if team is None or agent is None:
-        raise RuntimeError(
+        raise ToolPermissionError(
             "Peer communication requires an active AgentTeam invocation context."
         )
-    if att_manager.teams.get(team.team_id) is not team:
-        raise RuntimeError("The active AgentTeam is not registered.")
+    if (att_manager.teams.get(team.team_id) is not team
+            or team.team_kind != "ordinary" or getattr(team, "_lifecycle_state", "active") != "active"
+            or getattr(team, "_publication_pending", False)):
+        raise ToolPermissionError("The active AgentTeam is not registered and active.")
     if (
         att_manager._agents_by_id.get(agent.agent_id) is not agent
         or agent.lifecycle_state != "active"
         or all(member.agent_id != agent.agent_id for member in team.members)
     ):
-        raise RuntimeError(
+        raise ToolPermissionError(
             "The active Agent is not an active member of the current AgentTeam."
         )
     return team, agent

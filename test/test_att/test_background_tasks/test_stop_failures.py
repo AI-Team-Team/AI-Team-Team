@@ -1,6 +1,7 @@
 """Provider uncertainty cannot swallow authoritative framework failures."""
 
 import asyncio
+import inspect
 import threading
 
 from ai_team_team import DatabaseOwnershipError, StatePersistenceError, StateRestoreError
@@ -150,6 +151,37 @@ class StopFailureTests(BackgroundTestCase):
         self.assertIn(failure, self.manager._executions.errors)
         with self.assertRaises(StatePersistenceError):
             await self.manager.close()
+
+    async def test_late_coroutine_from_sync_stop_hook_is_closed(self):
+        self.manager.config.executions.cancellation_grace_seconds = 0.02
+        entered, release = threading.Event(), threading.Event()
+        continued = []
+
+        async def acknowledge():
+            continued.append(True)
+            return True
+
+        def stop(execution_id):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Stop hook was not released.")
+            return acknowledge()
+
+        handle = await self.provider(stop)
+        try:
+            result = await self.manager.cancel_background_task(handle.execution_id, actor=self.root)
+            self.assertEqual(result.status, "UNCONFIRMED")
+            self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+            thread = next(task for task in self.manager._executions.tasks if task.get_name() == "att-executor-stop-thread")
+        finally:
+            release.set()
+        continuation = await thread
+        try:
+            self.assertEqual(inspect.getcoroutinestate(continuation), inspect.CORO_CLOSED)
+            self.assertFalse(continued)
+        finally:
+            continuation.close()
+        self.assertTrue(self.manager.inspect_background_task(handle.execution_id, actor=self.root).outcome_unconfirmed)
 
     async def test_stop_failure_is_not_erased_by_a_concurrent_factual_completion(self):
         entered, release = asyncio.Event(), asyncio.Event()

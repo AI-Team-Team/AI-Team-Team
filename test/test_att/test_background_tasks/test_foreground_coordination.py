@@ -24,11 +24,11 @@ class ForegroundCoordinationTests(BackgroundTestCase):
             self.assertIsNotNone(self.manager._activity.current.get())
             return "CONFIRMED_PERSONAL_CONTROL"
 
-        async def delayed(tool, result):
-            if tool.name == "personal_control":
+        async def delayed(result, *, transient):
+            if result.name == "personal_control":
                 entered.set()
                 await release.wait()
-            return await prepare(tool, result)
+            return await prepare(result, transient=transient)
 
         self.manager.register_tool("personal_control", func=personal_control,
             execution_contract=personal_control_contract())
@@ -50,18 +50,19 @@ class ForegroundCoordinationTests(BackgroundTestCase):
         result = await self.manager.read_background_task_result(row.values["execution_id"], actor=self.root)
         self.assertIn("CONFIRMED_PERSONAL_CONTROL", result.content)
 
-    async def test_transient_result_cleanup_drops_the_completed_finalizer_reference(self):
+    async def test_foreground_result_read_releases_its_finalizer_and_keeps_the_protected_source(self):
         self.manager.libraries[self.root.private_doc_library_id].write_file("private.txt", "TRANSIENT_BODY_SENTINEL")
         handle = await self.start("read_private_file", {"path": "private.txt"})
-        job = await self.finish(handle)
-        self.assertIsNotNone(job.outcome_task)
+        await self.finish(handle)
         self.steps(call("read_background_task_result", {"execution_id": handle.execution_id}), idle())
         admitted = await self.manager.activate_agent(self.root.agent_id)
         await self.wait(admitted)
+        job = next(job for job in self.manager._executions.jobs.values() if job.tool.name == "read_background_task_result")
         self.assertIsNone(job.result)
         self.assertIsNone(job.thread_outcome)
         self.assertIsNone(job.outcome_task)
         self.assertNotIn("TRANSIENT_BODY_SENTINEL", str(self.root.message_history))
+        self.assertIn("TRANSIENT_BODY_SENTINEL", (await self.manager.read_background_task_result(handle.execution_id, actor=self.root)).content)
 
     async def test_waiter_cannot_preempt_a_scheduler_reservation_before_its_worker_enters(self):
         resources = ResourceCoordinator()

@@ -153,7 +153,7 @@ class RuntimeBoundaryTests(ActivityTestCase):
         class Late:
             async def generate(inner, **kwargs):
                 self.clock.advance(2)
-                return LLMResponse(text="LATE_RESPONSE_MARKER", usage={"total_tokens": 3})
+                return LLMResponse(text="LATE_RESPONSE_MARKER", usage={"input_tokens": 40})
 
         client = Late()
         self.manager.register_llm_client("late", client)
@@ -162,7 +162,9 @@ class RuntimeBoundaryTests(ActivityTestCase):
         with self.assertRaises(ModelUnavailable):
             await self.wait(admitted)
         self.assertNotIn("LATE_RESPONSE_MARKER", str(self.root.message_history))
-        self.assertEqual(self.records("model_token_claims")[0].values["actual_usage"], 3)
+        expected = 40 + self.manager.count_tokens("LATE_RESPONSE_MARKER", "late")
+        self.assertGreater(expected, 40)
+        self.assertEqual(self.records("model_token_claims")[0].values["actual_usage"], expected)
         self.assertEqual(self.records("model_requests")[0].values["outcome"], "failed")
 
     async def test_failed_response_checkpoint_cannot_start_a_tool_and_close_reports_it(self):

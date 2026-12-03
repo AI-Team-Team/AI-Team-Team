@@ -18,7 +18,7 @@ from test.test_att.test_episodic_memory._support import (
     ScriptedMemoryClient,
 )
 from ai_team_team.core.memory import SystemMemoryEvent
-from ai_team_team.core.memory.sanitization import content_digest, render_recall_content
+from ai_team_team.core.memory.sanitization import TransientObservation, content_digest, render_recall_content
 
 
 
@@ -29,17 +29,9 @@ class TestPersistenceAndPrivacy(EpisodicMemoryTestCase):
         recalled_secret = "RECALLED-SNAPSHOT-SECRET"
         self.agent.messages.extend(
             [
-                {
-                    "role": "tool",
-                    "content": f"[ATT_PRIVATE_OBSERVATION]\n{private_secret}",
-                },
-                {
-                    "role": "tool",
-                    "content": (
-                        "[ATT_MEMORY_RECALL]\n"
-                        f'{{"memory_id":"MEM-test","content":"{recalled_secret}"}}'
-                    ),
-                },
+                TransientObservation({"role": "tool", "content": private_secret}, "[private tool result redacted]"),
+                TransientObservation({"role": "tool", "content": recalled_secret}, "[Historical memory recalled: MEM-test]"),
+                {"role": "user", "content": "Ordinary text mentions [ATT_PRIVATE_OBSERVATION] and [ATT_MEMORY_RECALL]."},
             ]
         )
         snapshot = self.manager._capture_state_snapshot(
@@ -54,7 +46,8 @@ class TestPersistenceAndPrivacy(EpisodicMemoryTestCase):
         self.assertNotIn(recalled_secret, repr(persisted))
         self.assertIn("[private tool result redacted]", repr(persisted))
         self.assertIn("[Historical memory recalled: MEM-test]", repr(persisted))
-        self.agent.messages = self.agent.messages[:-2]
+        self.assertIn("Ordinary text mentions [ATT_PRIVATE_OBSERVATION] and [ATT_MEMORY_RECALL].", repr(persisted))
+        self.agent.messages = self.agent.messages[:-3]
 
     async def test_schema_six_is_rejected_without_modification(self):
         db_path = os.path.join(self.tmpdir, "schema-six.db")

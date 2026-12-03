@@ -142,9 +142,21 @@ def validate_graph(graph, *, current_memberships=None, partial_memberships=False
         require(row["context_version"] >= invocation["context_version"], "frame context precedes invocation")
         require(type(row["summary_references"]) is list, "frame summaries require a reference list")
     for row in rows["model_requests"]:
-        frame = get("notification_frames", row["frame_id"])
-        require(row["agent_id"] == frame["agent_id"], "model request owner mismatch")
-        require(row["input_version"] == frame["context_version"], "model request context version mismatch")
+        framed = row["frame_id"] is not None
+        require(framed != (row["auxiliary_invocation_id"] is not None), "model request needs exactly one input origin")
+        if framed:
+            frame = get("notification_frames", row["frame_id"])
+            require(row["agent_id"] == frame["agent_id"], "model request owner mismatch")
+            require(row["input_version"] == frame["context_version"], "model request context version mismatch")
+            require(row["auxiliary_execution_id"] is None, "framed model request references a tool execution")
+        else:
+            invocation = get("activity_invocations", row["auxiliary_invocation_id"])
+            require(row["agent_id"] == invocation["agent_id"], "auxiliary model request owner mismatch")
+            require(row["input_version"] >= invocation["context_version"], "auxiliary request input precedes invocation")
+            if row["auxiliary_execution_id"] is not None:
+                execution = get("executions", row["auxiliary_execution_id"])
+                require(execution["invocation_id"] == invocation["invocation_id"]
+                        and execution["agent_id"] == invocation["agent_id"], "auxiliary model request execution mismatch")
     for name in ("model_requests", "audit_model_requests", "memory_index_requests"):
         for row in rows[name]:
             require(row["dispatched_at"] is None or (row["dispatch_state"] in {"sent", "unknown_sent"} and row["dispatched_at"] >= row["created_at"]), "request dispatch timestamp mismatch")
@@ -348,6 +360,8 @@ def validate_graph(graph, *, current_memberships=None, partial_memberships=False
         notice, request = get("agent_notifications", row["notification_id"]), get("model_requests", row["model_request_id"])
         require(notice["agent_id"] == request["agent_id"] and row["frame_id"] == request["frame_id"], "notification claim owner/frame mismatch")
         require(row["status"] != "presented" or (request["dispatch_state"] == "sent" and request["outcome"] == "completed"), "presentation lacks confirmed request evidence")
+        require(request["dispatch_state"] not in {"unsent", "confirmed_unsent"} or row["status"] == "reserved", "undispatched request claims notification dispatch")
+        require(request["dispatch_state"] != "unknown_sent" or row["status"] == "uncertain", "uncertain request lacks uncertain notification evidence")
     for row in rows["chat_reminder_previews"]:
         notice, revision = get("agent_notifications", row["notification_id"]), get("chat_revisions", row["revision_id"])
         require(notice["agent_id"] == row["agent_id"] and notice["chat_message_id"] == revision["message_id"], "reminder preview source mismatch")

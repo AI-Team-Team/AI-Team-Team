@@ -401,7 +401,8 @@ Loading a SQLite checkpoint adopts durable mode after successful publication.
 * **`register_tool(name, description=None, func=None, schema=None, *, memory_capture="metadata_only", execution_contract=None, executor="callable", resource_resolver=None, retry_safe=False, result_storage="protected")`**
   Registers a custom utility tool globally and requires explicit `memory_capture="content"` before its observation body may enter episodic recall content.
   Background execution requires an affirmative execution contract, while executor and resource-resolver bindings remain Host-only runtime objects.
-  `result_storage="transient"` prevents the task body from being persisted without changing the tool's independent retry declaration.
+
+  `result_storage="transient"` keeps a foreground observation body within its invocation, and accepted background results always use protected storage.
 * **`register_agent(agent: Agent, *, auto_save: bool = True) -> Agent`**
   Registers one stable identity and creates its unique private DocLib.
   Direct mutation of `manager.agents` is unsupported.

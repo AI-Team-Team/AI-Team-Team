@@ -47,6 +47,8 @@ class Job:
     suspended: bool = False
     pending_threads: set = field(default_factory=set)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
+    outcome_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    cooperative_stop_observed: bool = False
     control_id: str | None = None
     health_samples: dict = field(default_factory=dict)
     health_updated: asyncio.Event = field(default_factory=asyncio.Event)
@@ -56,7 +58,6 @@ class Job:
     awaiting_thread_result: bool = False
     outcome_task: Any = None
     attempts: int = 0
-    transient_delivery_invocation: str | None = None
 
 
 class CallableExecutor:

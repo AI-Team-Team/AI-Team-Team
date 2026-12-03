@@ -4,15 +4,39 @@ import asyncio
 import threading
 from unittest.mock import patch
 
-from ai_team_team import ResourceClaim, ToolBusinessError
+from ai_team_team import LLMResponse, ResourceClaim, ToolBusinessError, ToolCall
 from ai_team_team.core.activity.contracts import AgentTeamScope
 from ai_team_team.doc_library import DocumentLibrary
+from test.test_att.test_agent_activity._support import idle
 
 from . import test_resources_and_privacy as fixtures
 from ._support import BackgroundTestCase, contract
 
 
 class BindingBoundaryTests(BackgroundTestCase):
+    async def test_missing_sources_share_typed_redacted_foreground_failure_handling(self):
+        def missing(scope, arguments):
+            raise FileNotFoundError("SENSITIVE_EXECUTOR_PATH")
+
+        def unreachable() -> str:
+            self.fail("A tool must not run without its required source.")
+
+        calls = []
+        for background_allowed in (False, True):
+            name = f"read_missing_{background_allowed}"
+            self.manager.register_tool(name, func=unreachable,
+                execution_contract=contract(background_allowed=background_allowed), resource_resolver=missing)
+            calls.append(ToolCall(name, name, {}))
+        self.steps(LLMResponse(tool_calls=calls), idle())
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+        observations = [message for message in self.client.requests[-1].prompt if message.get("role") == "tool"]
+        self.assertEqual(len(observations), 2)
+        self.assertTrue(all(item["tool_error_kind"] == "not_found" for item in observations))
+        self.assertTrue(all(item["tool_status"] == "business_error" for item in observations))
+        self.assertNotIn("SENSITIVE_EXECUTOR_PATH", repr(observations))
+        self.assertFalse(any(row.values["tool_name"].startswith("read_missing_") for row in self.records("executions")))
+
     async def linked_libraries(self):
         source, reader, old = fixtures.RetainedResultTests.teams(self)
         alias = await self.manager._library_service.create_team_library(source, "Alias", "Link fixture")

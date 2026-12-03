@@ -14,6 +14,43 @@ async def observed(predicate):
 
 
 class ModelRequestTests(ActivityTestCase):
+    async def test_confirmed_unsent_settles_mail_selection_without_marking_presentation(self):
+        from ai_team_team.core.manager.activity.values import ModelUnavailable
+
+        self.manager.config.activity.llm.max_retries = 0
+        error = TransientLLMError("provider confirmed no send")
+        error.request_sent = False
+        self.steps(error)
+        receipt = await self.manager.deliver_agent_mail(self.root.agent_id, message_type="note", payload={})
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        with self.assertRaises(ModelUnavailable):
+            await self.wait(admission)
+        request = self.records("model_requests")[0]
+        self.assertEqual(request.values["dispatch_state"], "confirmed_unsent")
+        self.assertIsNone(request.values["dispatched_at"])
+        claim = self.records("model_token_claims")[0]
+        self.assertEqual(claim.values["settlement"], "confirmed_unsent")
+        notice = next(row for row in self.records("notification_claims") if row.values["notification_id"] in receipt.notification_ids)
+        self.assertEqual(notice.values["status"], "reserved")
+        self.assertIsNone(self.root.agent_inbox[0]["read_at"])
+
+    async def test_accepted_usage_overrun_emits_factual_event_and_blocks_new_requests(self):
+        limit = 1_000_000
+        self.manager.config.model_token_limits["fixture"] = limit
+        events = []
+        self.manager.on_system_event = lambda event, data: events.append((event, data))
+        response = idle()
+        response.usage = {"total_tokens": limit + 7}
+        self.steps(response)
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+        await self.manager.flush_callbacks()
+        overrun = [data for event, data in events if event == "token_budget_overrun"]
+        self.assertEqual(len(overrun), 1)
+        self.assertEqual(overrun[0]["actual_usage"], limit + 7)
+        self.assertEqual(overrun[0]["settled_usage"], limit + 7)
+        self.assertEqual(self.manager.token_budget.available("fixture"), 0)
+
     async def test_full_jitter_bounds_per_model_deadline_and_exact_framework_attempts(self):
         self.manager.register_runtime_clock(self.clock)
         policy = self.manager.config.activity.llm

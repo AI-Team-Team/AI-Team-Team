@@ -195,7 +195,19 @@ manager.register_tool(
 
 `memory_capture="metadata_only"` is the default and prevents observation bodies or tool arguments from becoming episodic recall content.
 
-Only an explicit `memory_capture="content"` opt-in permits a tool observation body to enter the sanitized Journal segment used for a Memory Card.
+An explicit `memory_capture="content"` opt-in permits a protected observation body to enter the sanitized Journal segment used for a Memory Card.
+
+A foreground `result_storage="transient"` observation is available to the model during its invocation.
+
+ATT substitutes a placeholder in durable Working Context snapshots, message history, and Journal evidence, even when the tool opts into content capture.
+
+Operational callbacks receive metadata about the result.
+
+Explicit and automatically detached background executions store their accepted results as protected records, and the owner's tool observation when reading a retained result remains transient.
+
+The built-in `read_chat_message()` publishes the authorized body with its read acknowledgement in the personal checkpoint, and generic execution evidence carries only the read status.
+
+A transient custom tool that reads chat commits its read acknowledgement with the redacted observation placeholder.
 
 ### Private workspace tools
 
@@ -205,8 +217,11 @@ They resolve the current Agent from invocation `ContextVar` state and fail close
 
 `publish_private_file` copies an ordinary private file to the current team's built-in DocLib after a live target `WRITE` check; `move_library_file` requires `WRITE` on both team-library paths.
 
-Tool observations may contain content only when the owner explicitly reads a private file.
-That observation expires when the current reasoning invocation ends and is replaced by a redacted marker before the shared AI can run for another team.
+Explicit private file reads and filename listings produce transient observations when the tools finish in the foreground.
+
+ATT redacts proposed task arguments before saving a `start_background_task` action whose target is private, malformed, or ambiguous.
+
+After the invocation, reusable Working Context contains the redacted observation marker.
 
 Optional episodic-memory recall uses the same transient-observation boundary and replaces the body with `[Historical memory recalled: <memory_id>]` at the end of the invocation.
 
@@ -374,7 +389,9 @@ See [Lifecycle and Recovery](Autonomous_Agent_Runtime_Architecture/Lifecycle_and
 
 Heartbeat and progress timeout decisions serialize with accepted samples and retain crossed deadlines during slow observation commits, preventing stale stalls and lost monitor wakeups.
 
-Private reads remain transient, and source revocation prevents new source access even when the default retained-result policy permits reading a previously lawfully committed personal result.
+Running private read and listing tools in the background stores accepted results for their authorized owner.
+
+Source revocation prevents new source access even when the default retained-result policy permits reading a previously committed result.
 
 ## 10. Persistence & Serialization
 

@@ -159,9 +159,11 @@ class RetainedResultTests(BackgroundTestCase):
             await self.manager.read_background_task_result(handle.execution_id, actor=owner)
         self.assertEqual(original, (owner.agent_id, owner.system_instructions, owner.llm_client, owner.private_doc_library_id, list(owner.message_history)))
 
-    async def test_transient_private_read_never_persists_its_body_as_a_task_payload(self):
-        self.manager.libraries[self.root.private_doc_library_id].write_file("private.txt", "TRANSIENT_PRIVATE_CONTENT")
+    async def test_background_private_read_is_a_protected_owner_result(self):
+        self.manager.libraries[self.root.private_doc_library_id].write_file("private.txt", "PRIVATE_BACKGROUND_CONTENT")
         handle = await self.start("read_private_file", {"path": "private.txt"})
         await self.finish(handle)
-        self.assertNotIn("TRANSIENT_PRIVATE_CONTENT", str([thaw(row.values) for row in self.records("execution_payloads")]))
-        self.assertIn("TRANSIENT_PRIVATE_CONTENT", (await self.manager.read_background_task_result(handle.execution_id, actor=self.root)).content)
+        payload = self.manager._records.index[("execution_payloads", (f"RESULT-{handle.execution_id}",))]
+        self.assertFalse(payload.values["content"]["transient"])
+        self.assertIn("PRIVATE_BACKGROUND_CONTENT", payload.values["content"]["content"])
+        self.assertIn("PRIVATE_BACKGROUND_CONTENT", (await self.manager.read_background_task_result(handle.execution_id, actor=self.root)).content)

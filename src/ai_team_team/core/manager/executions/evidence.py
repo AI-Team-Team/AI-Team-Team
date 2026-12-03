@@ -29,9 +29,13 @@ class EvidenceMixin:
                 execution_id=execution_id, content_kind="input", content=inputs, digest=input_digest),
         )
 
-    async def prepare_result(self, tool, result):
-        transient = tool.result_storage == "transient"
-        content = {"status": result.status.value, "content": None if transient else result.content,
+    async def prepare_result(self, result, *, transient):
+        body = None if transient else result.content
+        if not transient and result._chat_read_acknowledgement is not None:
+            # Only the personal checkpoint can publish this observation and
+            # its read acknowledgement together. Keep generic evidence safe.
+            body = "Personal chat content is delivered through its read checkpoint."
+        content = {"status": result.status.value, "content": body,
                    "error_kind": result.error_kind, "attempts": result.attempts, "transient": transient}
         return content, await asyncio.to_thread(digest, content)
 

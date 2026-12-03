@@ -1,10 +1,10 @@
 # Current Database Schema
 
-ATT schema `16` comprises the following 83 declared relational tables.
+ATT schema `17` comprises the following 83 declared relational tables.
 
 The catalogue includes retained core state and all personal-runtime domains, with the most important keys and relationships summarized below.
 
-The complete [SQL reference](Schema.sql) records every declared column, check, foreign-key action, unique key, and index for schema `16`.
+The complete [SQL reference](Schema.sql) records every declared column, check, foreign-key action, unique key, and index for schema `17`.
 
 The [relational constraint reference](Relational_Constraints.md) lists exact primary/unique keys and explains which invariants require graph or domain validation.
 
@@ -106,7 +106,7 @@ Successful position changes finalize their event time, cooldown, resolution, and
 | `activity_admissions` | Admission identity, owner, generation, originally requested scope, disposition, and accepted version; partial uniqueness prevents simultaneous live owner admissions. |
 | `activity_invocations` | Invocation identity, admission/owner, captured personal/team scope, context version, boundaries, and interruption evidence. |
 | `notification_frames` | Frame identity, invocation/owner, context version, arrival cutoff, and sanitized summary references. |
-| `model_requests` | Request identity, frame/owner, alias, attempt, input version, factual dispatch/outcome, retry boundary, and request/sequence budgets. |
+| `model_requests` | Request identity, owner, ordinary frame or auxiliary invocation and optional execution, alias, attempt, input version, factual dispatch/outcome, retry boundary, and request/sequence budgets. |
 | `memory_index_requests` | Maintenance request identity, matching beneficiary and segment, source version, alias, bounded dispatch/outcome facts, and input digest. |
 | `model_token_claims` | Claim identity with exactly one ordinary/audit/index request FK, alias, prompt/output reservation, and idempotent settlement evidence. |
 | `model_availability` | Owner/alias resource boundary, retry sequence, status/reason, budgets, earliest admission, and last-confirmed evidence. |
@@ -225,7 +225,9 @@ Detector windows expire samples rather than incidents; incident records have no 
 
 Optional FTS5 structures are derived search indexes rather than additional authoritative declared tables or a prerequisite for ordinary messaging.
 
-Personal memory remains Agent-owned across memberships, and transient private-read/recall bodies do not become durable content merely because a checkpoint occurs.
+Personal memory remains Agent-owned across memberships.
+
+Foreground transient observations are omitted from durable content even when a checkpoint occurs before their invocation ends.
 
 ## Receipts and Recoverable Publication
 

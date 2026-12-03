@@ -88,7 +88,7 @@ flowchart TB
     subgraph Durability["Durability, Recovery, and Observation"]
         Delta["Immutable Entity and Domain Deltas"]
         Writer["One Exclusive Coalescing Writer"]
-        Database[(SQLite Schema 16)]
+        Database[(SQLite Schema 17)]
         Restore["Validated Staging and Atomic Recovery<br/>causal references, no external replay"]
         Events["Ordered Metadata-Only System Events"]
         Delta --> Writer --> Database --> Restore

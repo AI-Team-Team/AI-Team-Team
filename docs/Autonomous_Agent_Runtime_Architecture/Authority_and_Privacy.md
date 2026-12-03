@@ -102,9 +102,9 @@ Rejoining adds another eligible interval while preserving the gap during which t
 
 Friendship removal, refusal, and blocking govern current direct deliveries without erasing previously authorized correspondence.
 
-Private-file reads and episodic recall have a separate transient-body policy.
+Foreground private-file reads, private filename listings, episodic recall, and explicit reads of background results use transient observation storage.
 
-Their raw observations are available in the current invocation and are redacted from reusable context and durable generic evidence at the applicable boundary.
+The model can use the raw observation in that invocation while durable snapshots, message history, and the Journal use a placeholder.
 
 The owner can deliberately write a conclusion into an authorized artifact, but the framework does not automatically publish private observations into team chat or audit input.
 
@@ -115,6 +115,8 @@ Retained historical references consequently do not imply unrestricted retention 
 An execution captures its original owner, scope, tool declaration, resource claims, and runtime generation before side effects begin.
 
 Detachment lets the owner proceed with other activity while that same execution continues with its captured authority.
+
+Every accepted background result is stored as a protected record, including results of tools declared transient for foreground use.
 
 Current membership, lifecycle, library identity, source bindings, and ACLs are still checked where the operation accesses or publishes protected resources.
 

@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 from ai_team_team import LLMResponse, ToolPermissionError, RetryableToolError
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
@@ -10,6 +13,43 @@ from ._support import ActivityTestCase, call, idle
 
 
 class NotificationAndToolTests(ActivityTestCase):
+    async def test_invalid_background_target_is_a_redacted_correctable_call_in_both_modes(self):
+        secret = "INVALID_TASK_PRIVATE_CONTENT"
+        target = ["write_private_file"]
+        arguments = {"path": "note.txt", "content": secret}
+        for native in (True, False):
+            with self.subTest(native=native):
+                self.manager.config.tool_calling_mode = "native" if native else "react"
+                if native:
+                    action = call("start_background_task", {"tool_name": target, "arguments": arguments})
+                else:
+                    action = LLMResponse(text=f"Action: start_background_task(tool_name={target!r}, arguments={arguments!r})")
+                self.steps(action, idle(native=native))
+                admission = await self.manager.activate_agent(self.root.agent_id)
+                await self.wait(admission)
+                await self.settle()
+                prompt = self.client.requests[-1].prompt
+                self.assertEqual(prompt[-1]["tool_status"], "invalid_arguments")
+                self.assertNotIn(secret, repr(prompt))
+                self.assertFalse(any(row.values["tool_name"] == "start_background_task" for row in self.records("executions")))
+
+    async def test_ambiguous_text_task_target_never_persists_private_input(self):
+        self.manager.config.tool_calling_mode = "react"
+        secret = "REJECTED_PRIVATE_WRITE_BODY"
+        self.steps(LLMResponse(text='Action: start_background_task("write_private_file", '
+            f'tool_name="list_public_libraries", arguments={{"path":"note.txt","content":"{secret}"}})'), idle(native=False))
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+        await self.settle()
+        self.assertTrue(any(message.get("tool_status") == "invalid_arguments" for message in self.client.requests[-1].prompt))
+        self.assertFalse(any(row.values["tool_name"] == "write_private_file" for row in self.records("executions")))
+        self.assertNotIn(secret, repr(self.root.message_history))
+        path = str(Path(self.workspace.name) / "rejected-action.sqlite")
+        await self.manager.save_state(path)
+        with closing(sqlite3.connect(path)) as database:
+            for table in ("agent_messages", "system_memory_events", "execution_payloads"):
+                self.assertNotIn(secret, repr(database.execute(f"SELECT * FROM {table}").fetchall()))
+
     async def test_native_and_text_failures_remain_observations_not_idle_or_team_failure(self):
         for native in (True, False):
             self.manager.config.tool_calling_mode = "native" if native else "text_react"

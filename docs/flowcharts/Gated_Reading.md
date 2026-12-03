@@ -71,7 +71,7 @@ flowchart TD
     Kind -- "team" --> ACL["Check current AgentTeam READ or WRITE ACL"]
     ACL --> Managed["Resolve managed file links and recheck every target ACL"]
     Kind -- "agent_private" --> Owner["Require active Agent owner"]
-    Owner --> PrivateRead["Private read result is transient and later redacted"]
+    Owner --> PrivateRead["Foreground private read remains within the invocation"]
     Owner --> Publish{"Explicit publish?"}
     Publish -- "Yes" --> Membership["Require membership in current AgentTeam"]
     Membership --> TargetACL["Require WRITE on built-in team DocLib target"]

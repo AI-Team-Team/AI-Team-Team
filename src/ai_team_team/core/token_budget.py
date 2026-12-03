@@ -106,35 +106,49 @@ class TokenBudgetLedger:
         if outcome is not None and outcome not in {"completed", "failed", "cancelled", "uncertain"}:
             raise ValueError("Invalid model-request outcome evidence.")
         async with self._claim_lock:
-            previous = self._manager._records.index.get(("model_token_claims", (claim_id,)))
+            manager = self._manager
+            store = manager._records
+            previous = store.index.get(("model_token_claims", (claim_id,)))
             if previous is None:
                 raise ValueError("Unknown concrete token claim.")
+            field, table = next((field, table) for field, table in (
+                ("model_request_id", "model_requests"), ("audit_request_id", "audit_model_requests"),
+                ("index_request_id", "memory_index_requests")) if previous.values[field] is not None)
+            request = store.index[(table, (previous.values[field],))]
             if previous.values["settlement"] != "reserved":
                 if previous.values["settlement"] == settlement and previous.values["actual_usage"] == actual_usage:
-                    if outcome is not None:
-                        field, table = next((field, table) for field, table in (
-                            ("model_request_id", "model_requests"), ("audit_request_id", "audit_model_requests"),
-                            ("index_request_id", "memory_index_requests")) if previous.values[field] is not None)
-                        if self._manager._records.index[(table, (previous.values[field],))].values["outcome"] != outcome:
-                            raise RuntimeError("A settled request cannot report a different outcome.")
+                    if outcome is not None and request.values["outcome"] != outcome:
+                        raise RuntimeError("A settled request cannot report a different outcome.")
                     return
                 raise RuntimeError("A settled claim cannot be settled differently.")
             values = thaw(previous.values)
             values.update(settlement=settlement, actual_usage=actual_usage, settled_at=time.time(), state_version=previous.version + 1)
-            captured = [DomainRecord.capture("model_token_claims", values)]
-            if settlement in {"confirmed_unsent", "unknown_sent", "known_usage"}:
-                field, table = next((field, table) for field, table in (
-                    ("model_request_id", "model_requests"), ("audit_request_id", "audit_model_requests"),
-                    ("index_request_id", "memory_index_requests")) if values[field] is not None)
-                request = self._manager._records.index[(table, (values[field],))]
-                request_values = thaw(request.values)
-                request_values.update(dispatch_state="sent" if settlement == "known_usage" else settlement,
-                                      outcome=outcome or ("completed" if settlement == "known_usage" else "cancelled" if settlement == "confirmed_unsent" else "uncertain"),
-                                      state_version=request.version + 1)
-                if settlement == "confirmed_unsent":
-                    request_values["dispatched_at"] = None
-                captured.append(DomainRecord.capture(table, request_values))
-            await self._manager._records.commit(captured, allow_closing=allow_closing)
+            claim = DomainRecord.capture("model_token_claims", values)
+            request_values = thaw(request.values)
+            request_values.update(dispatch_state="sent" if settlement == "known_usage" else settlement,
+                                  outcome=outcome or {"known_usage": "completed", "confirmed_unsent": "cancelled", "unknown_sent": "uncertain"}[settlement],
+                                  state_version=request.version + 1)
+            if settlement == "confirmed_unsent":
+                request_values["dispatched_at"] = None
+            captured = [claim, DomainRecord.capture(table, request_values)]
+            if table == "model_requests" and request.values["frame_id"] and request_values["outcome"] != "completed":
+                status = "reserved" if settlement == "confirmed_unsent" else "uncertain"
+                for notice in store.index.values():
+                    if (notice.table_name == "notification_claims"
+                            and notice.values["model_request_id"] == request.values["model_request_id"]
+                            and notice.values["status"] != status):
+                        notice_values = thaw(notice.values)
+                        notice_values.update(status=status, observed_at=manager._activity.clock.wall_time(),
+                                             state_version=notice.version + 1)
+                        captured.append(DomainRecord.capture("notification_claims", notice_values))
+            try:
+                await store.commit(captured, allow_closing=allow_closing)
+            finally:
+                if actual_usage is not None and store.index.get(claim.identity) == claim:
+                    alias = values["model_alias"]
+                    known, _ = self._durable_totals(alias)
+                    settled = int(manager.model_token_usage.get(alias, 0)) + known
+                    self._report_overrun(alias, settled, values["prompt_budget"] + values["output_budget"], actual_usage)
 
     def reserve(
         self,
@@ -211,6 +225,10 @@ class TokenBudgetLedger:
             self._manager.model_token_usage[alias] = new_usage
 
         self._manager._auto_save(configs=True)
+        self._report_overrun(alias, new_usage, active.reserved_tokens, actual_tokens)
+        return new_usage
+
+    def _report_overrun(self, alias, new_usage, reservation, actual_tokens):
         limit = self._manager.config.model_token_limits.get(alias)
         if limit is not None and new_usage > limit:
             self._manager._emit_callback(
@@ -220,11 +238,10 @@ class TokenBudgetLedger:
                     "model_name": alias,
                     "limit": limit,
                     "actual_usage": new_usage,
-                    "reservation": active.reserved_tokens,
+                    "reservation": reservation,
                     "settled_usage": actual_tokens,
                 },
             )
-        return new_usage
 
     def release(self, reservation: Optional[TokenReservation]) -> None:
         """Releases a request that was never dispatched without charging it."""

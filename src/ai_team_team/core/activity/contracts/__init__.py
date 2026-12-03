@@ -28,7 +28,7 @@ from .notifications import (
 )
 from .scope import AgentTeamScope, InvocationScope, OperationScope, PersonalScope
 
-TARGET_STATE_SCHEMA_VERSION = "16"
+TARGET_STATE_SCHEMA_VERSION = "17"
 
 __all__ = [
     "ActivityAdmission",

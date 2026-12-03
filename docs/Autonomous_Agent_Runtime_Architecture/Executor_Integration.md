@@ -60,6 +60,12 @@ Omitting the entire execution contract gives a custom tool `effects=("undeclared
 
 Retry declarations such as `retry_safe` and `tool_execution_retry_policy`, and result storage such as `result_storage="protected"` or `"transient"`, remain separate registration fields.
 
+Foreground transient observations expire with their invocation and are omitted from automatic durable capture.
+
+Explicitly started and automatically detached executions use protected storage at result acceptance, including when the tool declares transient storage.
+
+Both storage modes use the same owner and source authorization checks.
+
 For example, writing a private research note changes an owned artifact and can use managed mutation leases in the background.
 
 Replacing the owner's instructions or Working Context changes the person that is currently choosing actions and must remain coordinated with foreground personal activity.
@@ -108,6 +114,8 @@ The service applies the captured typed retry policy around actual attempts, so a
 Stop hooks may be asynchronous, or synchronous where supported by the cancellation binding; synchronous stop work runs off the event loop.
 
 `executions.cancellation_grace_seconds` bounds external hook waiting without imposing a persistence flush deadline.
+
+If a synchronous hook returns a coroutine after its wait expires, ATT closes the returned coroutine and preserves the unconfirmed outcome.
 
 A false result, missing acknowledgement, timeout, or local wait cancellation leaves factual uncertainty rather than proving a stopped external operation.
 

@@ -330,7 +330,7 @@ self.assertIn(
 )
 ```
 
-The current schema is 16; schema 15 and earlier databases must be rejected before DDL.
+The current schema is 17, and databases using schema 16 or earlier must be rejected before DDL.
 
 ### Reliability
 

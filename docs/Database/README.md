@@ -4,7 +4,7 @@ ATT stores accepted identities, relationships, personal activity, execution fact
 
 This section describes the implemented database as a complete system rather than successive schema extensions.
 
-The current schema version is `16`.
+The current schema version is `17`.
 
 Unsupported versions and layouts are rejected before writable connections or schema changes, without migration or compatibility loading.
 
@@ -15,7 +15,7 @@ Unsupported versions and layouts are rejected before writable connections or sch
 | [Current Schema](Schema.md) | All current table groups, identity references, ordering, and relational constraints. |
 | [Relational Constraints](Relational_Constraints.md) | Exact primary/unique keys, partial indexes, cross-row authority, delete actions, and dependency order. |
 | [Conversation Projections](Conversation_Projections.md) | Shared sources, ordered relationships, live/frozen personal views, read delivery, retained previews, and exact command evidence. |
-| [SQL Reference](Schema.sql) | Complete schema 16 column, check, foreign-key, unique-key, and index declarations. |
+| [SQL Reference](Schema.sql) | Complete schema 17 column, check, foreign-key, unique-key, and index declarations. |
 | [Request and Token States](Request_and_Token_States.md) | Shared ordinary/audit/index request matrices, token settlement, presentation evidence, and interruption handling. |
 | [Ownership and Evidence](Ownership_and_Evidence.md) | Ordinary identities, temporary audits, private data, historical authority, and runtime-only bindings. |
 | [Transactions and Validation](Transactions_and_Validation.md) | Immutable capture, dependency closure, writer ownership, exact receipts, cancellation, and validation reuse. |
