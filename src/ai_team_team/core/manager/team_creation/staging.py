@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ai_team_team.doc_library import DocumentLibrary
 
-from ...adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
+from ...adapters import ManagerDefaultClientAdapter
 from ...agent import Agent
 from ...team import AgentTeam
 
@@ -66,19 +66,13 @@ class TeamCreationStagingMixin:
             if team_kind == "supervisory" and alias in {None, "default"}:
                 return ManagerDefaultClientAdapter(manager)
             if alias and alias != "default":
-                if alias in manager.llm_clients:
-                    return manager.llm_clients[alias]
-                if alias in manager.model_configs and manager.generator_handler:
-                    adapter = HandlerClientAdapter(alias, manager.generator_handler)
-                    adapter._supports_native = (
-                        manager.model_configs.get(alias, {}).get("supports_native_tool_calling")
-                        is True
-                    )
-                    return adapter
+                client = manager._runtime.client_for_alias(alias)
+                if client is not None:
+                    return client
                 raise ValueError(f"Model {alias!r} is not registered.")
             if "default" in manager.llm_clients:
                 return manager.llm_clients["default"]
-            if manager.root_ai.llm_client:
+            if manager.root_ai.llm_client is not None:
                 return manager.root_ai.llm_client
             return ManagerDefaultClientAdapter(manager)
 

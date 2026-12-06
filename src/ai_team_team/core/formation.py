@@ -224,8 +224,8 @@ class FormationStatusSummary(BaseModel):
     eligibility_reason: str = ""
     created_team_id: Optional[str] = None
     note: str = (
-        "Only accepted invited Agents join; declined, explicitly ignored, and no-response "
-        "invitations all mean that the Agent does not join."
+        "Founding invitees must be eligible and have accepted this proposal revision. "
+        "Declined, explicitly ignored, and no-response invitations all mean that the Agent does not join."
     )
 
 

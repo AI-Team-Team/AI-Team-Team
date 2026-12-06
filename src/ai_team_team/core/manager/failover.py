@@ -2,11 +2,12 @@
 
 import asyncio
 import contextvars
+from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
 from typing import Literal
 
-from ..adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
+from ..adapters import HandlerClientAdapter
 from ..communication import ApprovalPrincipal
 from ..exceptions import RuntimeAdmissionClosedError, StateRestoreError
 from .activity.values import capture, identifier
@@ -23,6 +24,15 @@ class ResourceDecisionResult(BaseModel):
 
 class _ResourceBindingChanged(Exception):
     """A resource request belongs to a superseded provider binding."""
+
+
+@dataclass(frozen=True)
+class _PendingResourceBinding:
+    provider: tuple
+    monotonic_deadline: float
+
+    def expired(self, row, clock):
+        return clock.wall_time() >= row.values["deadline"] or clock.monotonic() >= self.monotonic_deadline
 
 
 def _same_provider(left, right):
@@ -63,16 +73,7 @@ class FailoverService:
         return remaining is None or remaining > 0
 
     def binding(self, alias):
-        manager = self.manager
-        if alias in manager.llm_clients:
-            return manager.llm_clients[alias]
-        if alias in manager.model_configs and manager.generator_handler:
-            client = HandlerClientAdapter(alias, manager.generator_handler)
-            client._supports_native = manager.model_configs[alias].get("supports_native_tool_calling") is True
-            return client
-        if alias == "default" and manager.generator_handler:
-            return ManagerDefaultClientAdapter(manager)
-        return None
+        return self.manager._runtime.client_for_alias(alias)
 
     def candidates(self, old, required):
         aliases = sorted(set(self.manager.llm_clients) | set(self.manager.model_configs))
@@ -122,7 +123,7 @@ class FailoverService:
                 and team._position_revision == row.values["scope_position_revision"]
                 and all(voter.agent_id != owner for voter in manager._governance.electorate(principal)))
 
-    def memberships_changed(self, team_ids):
+    def organization_changed(self, team_ids):
         for row in self.manager._records.snapshot():
             if (row.table_name == "resource_decisions" and row.values["status"] == "pending"
                     and team_ids.intersection((row.values["principal_team_id"], row.values["scope_team_id"]))
@@ -186,31 +187,36 @@ class FailoverService:
             manager._emit_callback("on_system_event", "model_binding_changed",
                 {"agent_id": agent.agent_id, "old_model": old, "model_alias": alias, "policy": "auto"})
             return ResourceDecisionResult(status="APPLIED", model_alias=alias)
-        principal = team.organizational_parent if team is not None else None
-        if principal is None:
-            return ResourceDecisionResult(status="UNAVAILABLE", reason="No explicit organizational parent supplies resources.")
-        electorate = manager._governance.electorate(principal)
-        if not electorate or any(voter.agent_id == agent.agent_id for voter in electorate):
-            return ResourceDecisionResult(status="UNAVAILABLE", reason="The required parent electorate cannot decide without self-reentry.")
         while True:
             async with self.lock, manager._activity.lock:
                 self._require_current_binding(agent, binding)
+                principal = team.organizational_parent if team is not None else None
+                if principal is None:
+                    return ResourceDecisionResult(status="UNAVAILABLE", reason="No explicit organizational parent supplies resources.")
+                electorate = manager._governance.electorate(principal)
+                if not electorate or any(voter.agent_id == agent.agent_id for voter in electorate):
+                    return ResourceDecisionResult(status="UNAVAILABLE", reason="The required parent electorate cannot decide without self-reentry.")
                 existing = next((row for row in manager._records.snapshot() if row.table_name == "resource_decisions"
                     and row.values["agent_id"] == agent.agent_id and row.values["status"] == "pending"), None)
                 if existing is None:
                     return await self._admit_parent_attempt(agent, team, principal, binding, required)
                 attempt_id = existing.values["attempt_id"]
-                pending_binding = self._pending_bindings.get(attempt_id)
-                if pending_binding is not None and self._binding_is_current(agent, pending_binding):
+                pending = self._pending_bindings.get(attempt_id)
+                expired = pending is not None and pending.expired(existing, manager._activity.clock)
+                if (pending is not None and not expired and self._binding_is_current(agent, pending.provider)
+                        and self.has_parent_authority(existing, self.principal(existing))):
                     return ResourceDecisionResult(status="PENDING", attempt_id=attempt_id)
-            await self.finish(attempt_id, "cancelled")
+            await self.finish(attempt_id, "expired" if expired else "cancelled")
 
     async def _admit_parent_attempt(self, agent, team, principal, binding, required):
         manager = self.manager
         candidates = self.candidates(binding[0], required)
         if not candidates:
             return ResourceDecisionResult(status="UNAVAILABLE", reason="No eligible live resource remains.")
-        now = manager._activity.clock.wall_time()
+        clock = manager._activity.clock
+        now = clock.wall_time()
+        duration = manager.config.parent_failover_timeout_seconds
+        pending = _PendingResourceBinding(binding, clock.monotonic() + duration)
         attempt_id = identifier("FAILOVER")
         row = capture(manager, "resource_decisions", attempt_id=attempt_id, agent_id=agent.agent_id,
             scope_team_id=team.team_id, exhausted_alias=binding[0],
@@ -218,7 +224,7 @@ class FailoverService:
             principal_agent_id=principal.principal_id if principal.kind == "agent" else None,
             principal_team_id=principal.principal_id if principal.kind == "agent_team" else None,
             candidates=candidates, required_tokens=required, created_at=now,
-            deadline=now + manager.config.parent_failover_timeout_seconds, status="pending")
+            deadline=now + duration, status="pending")
 
         def authorized():
             self._require_current_binding(agent, binding)
@@ -226,33 +232,35 @@ class FailoverService:
                     or not self.has_parent_authority(row, principal) or not manager._governance.electorate(principal)):
                 raise PermissionError("The resource requester or explicit parent changed before admission.")
 
-        self._pending_bindings[attempt_id] = binding
+        self._pending_bindings[attempt_id] = pending
         try:
             await manager._records.commit((row,), operation_id=f"RESOURCE-{attempt_id}", authority_check=authorized)
         finally:
             if row.identity in manager._records.index:
-                self.arm_deadline(row)
+                self.arm_deadline(attempt_id, pending.monotonic_deadline)
                 self.track(f"prepare:{attempt_id}", self.prepare(attempt_id))
             else:
                 self._pending_bindings.pop(attempt_id, None)
         return ResourceDecisionResult(status="PENDING", attempt_id=attempt_id)
 
-    def arm_deadline(self, row):
-        clock = self.manager._activity.clock
-        deadline = clock.monotonic() + max(0.0, row.values["deadline"] - clock.wall_time())
+    def arm_deadline(self, attempt_id, deadline):
         generation = self.manager._resources.generation
-        self.track(f"deadline:{row.values['attempt_id']}", self.expire_at(row.values["attempt_id"], deadline, generation))
+        self.track(f"deadline:{attempt_id}", self.expire_at(attempt_id, deadline, generation))
 
     async def prepare(self, attempt_id):
         row = self.manager._records.index[("resource_decisions", (attempt_id,))]
         if row.values["status"] != "pending":
             return
         agent = self.manager._agents_by_id.get(row.values["agent_id"])
-        binding = self._pending_bindings.get(attempt_id)
-        if agent is None or binding is None or not self._binding_is_current(agent, binding):
+        pending = self._pending_bindings.get(attempt_id)
+        principal = self.principal(row)
+        if (agent is None or pending is None or not self._binding_is_current(agent, pending.provider)
+                or not self.has_parent_authority(row, principal)):
             await self.finish(attempt_id, "cancelled")
             return
-        principal = self.principal(row)
+        if pending.expired(row, self.manager._activity.clock):
+            await self.finish(attempt_id, "expired")
+            return
         await self.manager.broker.decision_provider.request_model_choice(principal, attempt_id,
             "Explicitly choose an eligible replacement model for resource request " + attempt_id,
             list(row.values["candidates"]), expires_at=row.values["deadline"])
@@ -334,17 +342,20 @@ class FailoverService:
         if agent is None:
             await self.finish(attempt_id, "cancelled")
             return
-        async with agent.invocation_guard(), agent.lifecycle_lock, self.lock, manager._activity.lock:
+        async with (agent.invocation_guard(), agent.lifecycle_lock, self.lock,
+                    manager._governance.lock, manager._activity.lock, manager._governance.stage() as cases):
             row = manager._records.index[("resource_decisions", (attempt_id,))]
             if row.values["status"] != "pending":
                 return
-            binding = self._pending_bindings.get(attempt_id)
+            pending = self._pending_bindings.get(attempt_id)
             expected = self.principal(row)
             # An existing application task can wait across case renewal.
             # Select the accepted case after acquiring its publication locks.
             case = manager._governance.latest("failover", attempt_id, expected)
-            now = max(manager._activity.clock.wall_time(), row.values["created_at"])
-            if now < row.values["deadline"] and self.has_parent_authority(row, expected) and (
+            clock = manager._activity.clock
+            now = max(clock.wall_time(), row.values["created_at"])
+            expired = now >= row.values["deadline"] or pending is not None and pending.expired(row, clock)
+            if not expired and self.has_parent_authority(row, expected) and (
                 case is None or case.status != "APPROVED" or not manager._governance.electorate_valid(case)
             ):
                 return
@@ -354,39 +365,46 @@ class FailoverService:
             def eligible():
                 return (not manager._closing and self.has_parent_authority(row, expected)
                     and case is not None and agent.agent_id not in case.voter_agent_ids
-                    and binding is not None and self._binding_is_current(agent, binding)
+                    and pending is not None and self._binding_is_current(agent, pending.provider)
                     and manager._governance.latest("failover", attempt_id, expected) is case
                     and row.values["decision_case_id"] == case.case_id
                     and manager._governance.electorate_valid(case) and (live is None or live.done())
                     and alias in self.candidates(row.values["exhausted_alias"], row.values["required_tokens"]))
-            status = "expired" if now >= row.values["deadline"] else "applied" if eligible() else "cancelled"
+            status = "expired" if expired else "applied" if eligible() else "cancelled"
             dirty = manager._new_dirty_state()
+            agent_models = None
+            application_deadline = None
             if status == "applied":
-                dirty["agents"].add(agent.agent_id)
+                agent_models = {agent.agent_id: (alias, self.binding(alias))}
+                application_deadline = pending.monotonic_deadline
+                records = (capture(manager, "resource_decisions", attempt_id=attempt_id,
+                    status=status, selected_alias=alias, resolved_at=now),)
+            else:
+                records = self.finish_records((row,), status, dirty, reason=f"Resource attempt {status} before model publication.")
+
             def authorized():
                 if status == "applied":
-                    self._require_current_binding(agent, binding)
-                    if not eligible() or manager._activity.clock.wall_time() >= row.values["deadline"]:
-                        raise PermissionError("The resource authority, deadline, or atomic quota changed before model publication.")
+                    self._require_current_binding(agent, pending.provider)
+                    if not eligible():
+                        raise PermissionError("The resource authority or atomic quota changed before model publication.")
 
             operation_id = f"RESOURCE-APPLY-{attempt_id}"
             try:
-                await manager._records.commit((capture(manager, "resource_decisions", attempt_id=attempt_id,
-                    status=status, selected_alias=alias if status == "applied" else None, resolved_at=now),),
-                    dirty=dirty, agent_models={agent.agent_id: (alias, self.binding(alias))} if status == "applied" else None,
-                    operation_id=operation_id, authority_check=authorized)
+                await manager._records.commit(records, dirty=dirty, agent_models=agent_models,
+                    governance_state=cases if dirty["governance_cases"] else None,
+                    operation_id=operation_id, authority_check=authorized, resource_application_deadline=application_deadline)
             except _ResourceBindingChanged:
                 pass
             else:
                 return
             finally:
                 if operation_id in manager._records.receipts:
-                    self._pending_bindings.pop(attempt_id, None)
-                    if status == "applied":
+                    self.stop_attempt_tasks(attempt_id)
+                    final_status = manager._records.index[row.identity].values["status"]
+                    if final_status == "applied":
                         manager._activity.schedule_activation(agent.agent_id)
-                    self.cancel_deadline(attempt_id)
                     manager._emit_callback("on_system_event", "resource_decision_resolved",
-                        {"attempt_id": attempt_id, "agent_id": agent.agent_id, "status": status})
+                        {"attempt_id": attempt_id, "agent_id": agent.agent_id, "status": final_status})
         await self.finish(attempt_id, "cancelled")
 
     async def interrupt_pending(self):

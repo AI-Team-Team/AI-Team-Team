@@ -5,7 +5,6 @@ import json
 import logging
 from typing import Any, Dict
 
-from ...adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
 from ...agent import Agent
 from ...config import ATTConfig
 from ...exceptions import StateRestoreError
@@ -29,12 +28,7 @@ class RestoreHydrationMixin:
             if row.get("lifecycle_state", "active") == "active"
             and row.get("model_alias") != "default"
         }
-        missing_aliases = sorted(
-            alias
-            for alias in required_aliases
-            if alias not in manager.llm_clients
-            and not (manager.generator_handler and alias in manager.model_configs)
-        )
+        missing_aliases = sorted(alias for alias in required_aliases if not manager._runtime.has_model_binding(alias))
         if missing_aliases:
             raise StateRestoreError(
                 "Missing runtime bindings for model aliases: " + ", ".join(missing_aliases)
@@ -45,20 +39,8 @@ class RestoreHydrationMixin:
         for row in state["agents"]:
             alias = row.get("model_alias")
             lifecycle_state = row.get("lifecycle_state", "active")
-            if lifecycle_state != "active":
-                client = None
-            elif alias in manager.llm_clients:
-                client = manager.llm_clients[alias]
-            elif (
-                alias != "default" and alias in manager.model_configs and manager.generator_handler
-            ):
-                client = HandlerClientAdapter(alias, manager.generator_handler)
-                client._supports_native = manager.model_configs.get(alias, {}).get(
-                    "supports_native_tool_calling", False
-                )
-            elif alias == "default" and manager.generator_handler:
-                client = ManagerDefaultClientAdapter(manager)
-            else:
+            client = manager._runtime.client_for_alias(alias) if lifecycle_state == "active" else None
+            if lifecycle_state == "active" and client is None:
                 raise StateRestoreError(
                     f"No runtime binding is available for agent {row['name']!r}."
                 )

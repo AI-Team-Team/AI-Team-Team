@@ -69,7 +69,6 @@ class GovernanceSchedulingMixin:
         self.track(f"resolve:{item.case_id}", self.resolve(item.case_id))
 
     def memberships_changed(self, team_ids):
-        self.manager._failover.memberships_changed(team_ids)
         for item in tuple(self.cases.values()):
             if (item.principal.kind == "agent_team" and item.principal.principal_id in team_ids
                     and self.business_pending(item) and not self.electorate_valid(item)

@@ -5,8 +5,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ai_team_team import ATTConfig, Agent, ParentApprovalCommunicationConfig, StatePersistenceError
-from test.governance_client import PersonalGovernanceClient, settle_governance_activity
+from test.governance_client import PersonalGovernanceClient, settle_governance_activity, submit_case_ballots
 from test.test_att.test_agent_activity._support import ActivityTestCase
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
 
 
 class InstitutionalCommunicationTests(ActivityTestCase):
@@ -112,3 +113,59 @@ class InstitutionalCommunicationTests(ActivityTestCase):
         self.assertEqual(len(self.manager.broker.agreements), 1)
         approval = self.manager.broker.approvals_for_request(result.request_id)[0]
         self.assertEqual(self.manager._governance.cases[approval.case_id].principal.principal_id, self.root.agent_id)
+
+    async def test_agreement_publishes_latest_accepted_electorate_with_its_ballots(self):
+        self.manager = self.make_manager(self.root, durable=True, config=self.manager.config)
+        manager = self.manager
+        first_parent, second_parent = [manager.create_agent_team(self.root) for _ in range(2)]
+        sender = manager.create_agent_team(first_parent, parent=first_parent)
+        recipient = manager.create_agent_team(second_parent, parent=second_parent)
+        with patch.object(manager._activity, "schedule_notice"):
+            result = await manager.broker.request_peer_communication(sender, recipient, sender.members[0].agent_id,
+                "Both electorates must approve this channel.")
+            request_id = result.request_id
+            await settle_governance_activity(manager)
+            original, other = [next(case for case in manager._governance.cases.values()
+                if case.principal.principal_id == parent.team_id) for parent in (first_parent, second_parent)]
+            await submit_case_ballots(manager, original)
+            await settle_governance_activity(manager)
+            first_case = manager._governance.cases[original.case_id]
+            self.assertEqual(first_case.status, "APPROVED")
+            extra = manager.register_agent(Agent("New voter", "Reviewer", self.root.llm_client))
+            await manager._messaging.replace_members(first_parent, [*first_parent.members, extra], actor=self.root)
+            await settle_governance_activity(manager)
+            renewed = manager._governance.latest("communication", request_id, original.principal)
+            self.assertNotEqual(renewed.case_id, original.case_id)
+
+            barrier = AsyncBarrier()
+            resolve = manager._governance.resolve
+
+            async def wait_for_other_principal(case_id):
+                if case_id == renewed.case_id:
+                    await barrier.pause()
+                return await resolve(case_id)
+
+            with patch.object(manager._governance, "resolve", wait_for_other_principal):
+                try:
+                    await submit_case_ballots(manager, renewed)
+                    await barrier.wait_entered()
+                    await submit_case_ballots(manager, other)
+                    resolution = manager._governance.tasks.get(f"resolve:{other.case_id}")
+                    if resolution is not None:
+                        await resolution
+
+                    state = await manager._persistence.read(manager.db_path)
+                    self.assertEqual(len(state["communication_agreements"]), 1)
+                    approval, = [row for row in state["communication_approvals"]
+                        if row["principal"]["principal_id"] == first_parent.team_id]
+                    self.assertEqual(approval["case_id"], renewed.case_id)
+                    self.assertEqual({row["voter_agent_id"] for row in state["communication_ballots"]
+                        if row["principal"]["principal_id"] == first_parent.team_id}, set(renewed.voter_agent_ids))
+                finally:
+                    barrier.release()
+                await settle_governance_activity(manager)
+
+            await manager.load_state(manager.db_path)
+        approvals = {approval.principal: approval.case_id for approval in manager.broker.approvals_for_request(request_id)}
+        self.assertEqual(approvals[original.principal], renewed.case_id)
+        self.assertEqual(manager._governance.cases[original.case_id], first_case)

@@ -1,6 +1,6 @@
 """Membership proposals, ballot visibility, and accepted relationship effects."""
 
-from ..adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
+from ..adapters import ManagerDefaultClientAdapter
 from ..agent import Agent
 from ..exceptions import ToolArgumentError, ToolBusinessError, ToolPermissionError
 from ..membership import MEMBERSHIP_VOTE_CHOICES, MEMBERSHIP_VOTE_MAIL, MembershipVoteVisibility, membership_majority
@@ -219,14 +219,9 @@ class MembershipService:
         action, target = proposal["action"], proposal["target"]
         if action == "add":
             alias = details.get("model") or "default"
-            if alias == "default":
-                client = ManagerDefaultClientAdapter(self.manager)
-            elif alias in self.manager.llm_clients:
-                client = self.manager.llm_clients[alias]
-            elif alias in self.manager.model_configs and self.manager.generator_handler:
-                client = HandlerClientAdapter(alias, self.manager.generator_handler)
-                client._supports_native = self.manager.model_configs[alias].get("supports_native_tool_calling") is True
-            else:
+            client = (ManagerDefaultClientAdapter(self.manager) if alias == "default"
+                      else self.manager._runtime.client_for_alias(alias))
+            if client is None:
                 proposal["status"] = "rejected"
                 return "The proposed model alias is not available."
             person = Agent(self.manager.unique_agent_name(f"Dynamic_{target}", team), target, client,

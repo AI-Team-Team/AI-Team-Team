@@ -61,6 +61,13 @@ async def _transition(manager, owner):
     committed = False
     event = None
     tasks = []
+
+    def published_memberships():
+        with manager._topology_lock:
+            return sorted((team for team in manager.teams.values()
+                           if agent in team.members and not getattr(team, "_publication_pending", False)),
+                          key=lambda team: team.team_id)
+
     try:
         while True:
             outcomes = manager._executions.pending_owner_outcomes(owner)
@@ -68,7 +75,7 @@ async def _transition(manager, owner):
                 # These are already returned facts, never external waits. Keep
                 # the live owner and memberships until their exact receipts.
                 await settle_commit(asyncio.gather(*outcomes))
-            teams = sorted((team for team in manager.teams.values() if agent in team.members), key=lambda team: team.team_id)
+            teams = published_memberships()
             async with AsyncExitStack() as locks:
                 for team in teams:
                     await locks.enter_async_context(team.state_lock)
@@ -77,7 +84,8 @@ async def _transition(manager, owner):
                 await locks.enter_async_context(manager._governance.lock)
                 await locks.enter_async_context(manager._topology.transition_lock)
                 await locks.enter_async_context(manager._activity.lock)
-                if any(agent in team.members and team not in teams for team in manager.teams.values()):
+                # A formation receipt or membership change can settle while the locks queue.
+                if teams != published_memberships():
                     continue
                 if manager._executions.pending_owner_outcomes(owner):
                     # An outcome can arrive while team/lifecycle locks are

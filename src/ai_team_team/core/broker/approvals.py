@@ -132,6 +132,18 @@ class BrokerApprovalMixin:
                 self.manager._governance.track(f"expire:{case.case_id}",
                     self.manager._governance.expire(case.case_id, "The originating request is resolved or stale."))
 
+    def _project_approval_outcome(self, approval, outcome):
+        decided = approval.model_copy(update={
+            "case_id": outcome.case_id,
+            "status": CommunicationApprovalStatus.APPROVED if outcome.status == "approved" else CommunicationApprovalStatus.DENIED,
+            "reason": outcome.reason,
+            "resolved_at": time.time(),
+        })
+        self.communication_approvals[decided.key] = decided
+        self.ballots[approval.request_id] = [
+            ballot for ballot in self.ballots.get(approval.request_id, ()) if ballot.principal != approval.principal
+        ] + list(outcome.ballots)
+
     async def _complete_approval(self, request_id, principal, outcome):
         manager = self.manager
         async with self._transaction_lock, manager._governance.lock, manager._topology.transition_lock, manager._activity.lock:
@@ -158,15 +170,7 @@ class BrokerApprovalMixin:
                 if self.route_changed(request):
                     successor = self.stale_candidate(request, dirty)
                 else:
-                    decided = approval.model_copy(deep=True)
-                    decided.case_id = case.case_id
-                    decided.status = (CommunicationApprovalStatus.APPROVED if outcome.status == "approved"
-                        else CommunicationApprovalStatus.DENIED)
-                    decided.reason, decided.resolved_at = outcome.reason, time.time()
-                    self.communication_approvals[decided.key] = decided
-                    self.ballots[request_id] = [
-                        ballot for ballot in self.ballots.get(request_id, ()) if ballot.principal != principal
-                    ] + list(outcome.ballots)
+                    self._project_approval_outcome(approval, outcome)
                     if outcome.status == "denied":
                         request.status = CommunicationRequestStatus.DENIED
                         request.decision_reason, request.resolved_at = outcome.reason, time.time()
@@ -177,11 +181,11 @@ class BrokerApprovalMixin:
                                     CommunicationApprovalStatus.CANCELLED, "Another principal explicitly denied.", time.time())
                                 self.communication_approvals[item.key] = item
                     else:
-                        approvals = self.approvals_for_request(request_id)
-                        for item in approvals:
+                        for item in self.approvals_for_request(request_id):
+                            if item.status is not CommunicationApprovalStatus.APPROVED:
+                                continue
                             voted = manager._governance.latest("communication", request_id, item.principal)
-                            if item.status is CommunicationApprovalStatus.APPROVED and (
-                                    voted is None or voted.status != "APPROVED" or not manager._governance.electorate_valid(voted)):
+                            if voted is None or voted.status != "APPROVED" or not manager._governance.electorate_valid(voted):
                                 item = item.model_copy(deep=True)
                                 item.status, item.reason, item.resolved_at = CommunicationApprovalStatus.PENDING, "A new electorate case is required.", None
                                 item.case_id = None
@@ -189,6 +193,9 @@ class BrokerApprovalMixin:
                                     if ballot.principal != item.principal]
                                 self.communication_approvals[item.key] = item
                                 needs_renewal = True
+                            elif item.case_id != voted.case_id:
+                                # The latest ballots may already be accepted while their own finalizer waits.
+                                self._project_approval_outcome(item, TeamDecisionProvider.outcome(voted))
                         if all(item.status is CommunicationApprovalStatus.APPROVED for item in self.approvals_for_request(request_id)):
                             request.status = CommunicationRequestStatus.APPROVED
                             request.decision_reason, request.resolved_at = "All required principals explicitly approved.", time.time()

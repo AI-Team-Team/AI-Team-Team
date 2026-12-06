@@ -6,7 +6,6 @@ from typing import Any, Dict, Optional
 from ....agent import Agent
 from ....formation import (
     FormationOperationResult,
-    InvitationAttitude,
     TeamFormationRequest,
     TeamFormationStatus,
 )
@@ -95,48 +94,16 @@ class FormationCreationMixin:
             )
         if request.status is TeamFormationStatus.ABANDONED:
             raise ValueError("An abandoned formation cannot be created.")
-        summary = self.formation_summary(request.request_id)
-        if not summary.can_create:
-            raise ValueError(summary.eligibility_reason or "The formation is not eligible for creation.")
-        creator = self._resolve_request_creator(request)
-        parent = self._resolve_request_parent(request)
-        initiator = manager._agents_by_id.get(request.initiator_agent_id)
-        if initiator is None or initiator.lifecycle_state != "active":
-            raise ValueError("The initiating Agent is no longer active.")
-        if isinstance(creator, AgentTeam) and all(
-            member.agent_id != initiator.agent_id for member in creator.members
-        ):
-            raise ValueError(
-                "The initiating Agent is no longer a member of the creator AgentTeam."
-            )
-        if isinstance(creator, Agent) and isinstance(parent, AgentTeam) and all(
-            member.agent_id != creator.agent_id for member in parent.members
-        ):
-            raise ValueError(
-                "The initiating Agent is no longer a member of the intended parent AgentTeam."
-            )
-        accepted_invitations = [
-            item
-            for item in self._request_invitations(request.request_id)
-            if item.attitude is InvitationAttitude.ACCEPTED
-        ]
-        missing_accepted = [
-            item.agent_id
-            for item in accepted_invitations
-            if item.agent_id not in manager._agents_by_id
-        ]
-        if missing_accepted:
-            raise ValueError(
-                "Accepted Agent identities are no longer registered: "
-                + ", ".join(sorted(missing_accepted))
-            )
-        accepted = [manager._agents_by_id[item.agent_id] for item in accepted_invitations]
-        if request.initiator_joins:
-            accepted.append(initiator)
-        if len({agent.agent_id for agent in accepted}) != len(accepted):
-            raise ValueError("The resolved founding membership contains duplicate Agents.")
-        for agent in accepted:
-            self._require_active_agent(agent)
+        accepted = self._eligible_founding_agents(request)
+        try:
+            creator, parent = self._validate_founding_plan(request, accepted)
+        except (KeyError, PermissionError, TypeError) as exc:
+            raise ValueError(str(exc)) from exc
+
+        def validate_founding_members():
+            self._require_settled_founding_lifecycles(accepted)
+            if accepted != self._eligible_founding_agents(request):
+                raise ValueError("The eligible founding membership changed before creation acceptance.")
 
         old_request = request.model_copy(deep=True)
         old_invitations = {
@@ -219,7 +186,7 @@ class FormationCreationMixin:
                 )
             finally:
                 manager._persistence_batch.reset(batch_token)
-            await manager._commit_dirty_state(dirty, operation_id=operation_id)
+            await manager._commit_dirty_state(dirty, operation_id=operation_id, authority_check=validate_founding_members)
         except BaseException:
             committed = operation_id in manager._records.receipts
             if committed:
@@ -258,7 +225,7 @@ class FormationCreationMixin:
                 inherit_context=False,
             ).event_id
             for agent in team.members
-            if agent.agent_id not in {member.agent_id for member in accepted}
+            if agent.agent_id not in founding_ids
         }
         if registration_event_ids and manager.db_path:
             # These identities already committed. Their immutable Journal

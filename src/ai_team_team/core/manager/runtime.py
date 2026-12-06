@@ -23,7 +23,7 @@ from ai_team_team.gated_reader import (
 )
 from ai_team_team.tool import Tool
 
-from ..adapters import HandlerClientAdapter, _read_native_tool_capability
+from ..adapters import HandlerClientAdapter, ManagerDefaultClientAdapter, _read_native_tool_capability
 from ..agent import Agent
 from ..team import AgentTeam
 
@@ -111,6 +111,29 @@ class RuntimeRegistry:
         """Registers a global callback handler for generating text from a model alias."""
         manager = self.manager
         manager.generator_handler = handler
+
+    def _generator_binds_alias(self, alias: str, model_configs: Mapping[str, Any] | None = None) -> bool:
+        manager = self.manager
+        configs = manager.model_configs if model_configs is None else model_configs
+        return callable(manager.generator_handler) and (alias == "default" or alias in configs)
+
+    def has_model_binding(self, alias: str, *, model_configs: Mapping[str, Any] | None = None) -> bool:
+        """Check a stable alias against live providers and the relevant configuration."""
+        return self.manager.llm_clients.get(alias) is not None or self._generator_binds_alias(alias, model_configs)
+
+    def client_for_alias(self, alias: str) -> Any:
+        """Resolve a configured alias through the same rule used to validate it."""
+        manager = self.manager
+        client = manager.llm_clients.get(alias)
+        if client is not None:
+            return client
+        if not self._generator_binds_alias(alias):
+            return None
+        if alias == "default":
+            return ManagerDefaultClientAdapter(manager)
+        adapter = HandlerClientAdapter(alias, manager.generator_handler)
+        adapter._supports_native = manager.model_configs[alias].get("supports_native_tool_calling") is True
+        return adapter
 
     def register_token_counter(
         self,
@@ -316,8 +339,6 @@ class RuntimeRegistry:
     def resolve_model_alias(self, llm_client: Any) -> str:
         """Returns a stable alias or fails instead of collapsing to default."""
         manager = self.manager
-        from ..adapters import ManagerDefaultClientAdapter
-
         if isinstance(llm_client, ManagerDefaultClientAdapter):
             return "default"
         if isinstance(llm_client, HandlerClientAdapter):
@@ -347,8 +368,6 @@ class RuntimeRegistry:
     def resolve_runtime_model_alias(self, llm_client: Any) -> str:
         """Resolves operational budgets without making an alias persistable."""
         manager = self.manager
-        from ..adapters import ManagerDefaultClientAdapter
-
         if isinstance(llm_client, ManagerDefaultClientAdapter) and manager.generator_handler is None:
             forwarded = manager.root_ai.llm_client
             if forwarded is llm_client or isinstance(forwarded, ManagerDefaultClientAdapter):
@@ -363,7 +382,6 @@ class RuntimeRegistry:
 
     def provider_binding(self, client):
         """Resolve the quota alias and concrete provider together."""
-        from ..adapters import ManagerDefaultClientAdapter
         if isinstance(client, ManagerDefaultClientAdapter):
             if self.manager.generator_handler is not None:
                 client = HandlerClientAdapter("default", self.manager.generator_handler)

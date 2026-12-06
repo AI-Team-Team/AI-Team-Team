@@ -1,4 +1,4 @@
-"""Worker-prepared timestamp templates for one atomic position transition."""
+"""Worker-prepared records bound to the time of atomic acceptance."""
 
 import hashlib
 import json
@@ -13,14 +13,18 @@ from .records import DomainRecord, FrozenObject, thaw
 @dataclass(frozen=True)
 class AcceptanceTimeBinding:
     operation_id: str
-    request_id: str
-    template: "PreparedAcceptanceTime"
+    template: "PreparedAcceptanceTime | PreparedResourceApplication"
+    migration_request_id: str | None = None
 
 
 @dataclass(frozen=True)
 class AcceptanceClockReading:
     wall_time: float
     monotonic: float
+
+    def __post_init__(self):
+        if not math.isfinite(self.wall_time) or not math.isfinite(self.monotonic):
+            raise ValueError("An accepted transition requires a finite clock reading.")
 
 
 @dataclass(frozen=True)
@@ -53,14 +57,11 @@ class AcceptanceClockSource:
 
         def sample():
             try:
-                timestamp = float(self.reader())
-                monotonic = float(self.monotonic())
-                if not math.isfinite(timestamp) or not math.isfinite(monotonic):
-                    raise ValueError("An accepted transition requires a finite clock reading.")
+                reading = AcceptanceClockReading(float(self.reader()), float(self.monotonic()))
             except BaseException as error:
                 result.set_exception(error)
             else:
-                result.set_result(AcceptanceClockReading(timestamp, monotonic))
+                result.set_result(reading)
 
         self.loop.call_soon_threadsafe(sample, context=Context())
         return result.result()
@@ -83,6 +84,8 @@ class PreparedAcceptanceTime:
             "team_topology_events": {"created_at": 0.0},
             "team_position_cooldowns": {"sampled_at": 0.0, "deadline": 600.0},
         }
+        if len(records) == 1 and records[0].table_name == "resource_decisions":
+            allowed = {"resource_decisions": {"resolved_at": 0.0}}
         if len(records) > 3 or len({row.table_name for row in records}) != len(records):
             raise ValueError("Acceptance-time binding requires one position transition.")
         prefix = f"ATT_ACCEPTANCE_TIME_{uuid.uuid4().hex}_"
@@ -113,8 +116,11 @@ class PreparedAcceptanceTime:
         return cls(tuple(records), tuple(fields), tuple(parts),
             tuple(offsets[int(match.group(1))] for match in matches))
 
-    def bind(self, timestamp):
+    def bind(self, reading):
         """Bind at final admission without another await or JSON deep copy."""
+        return self._bind_timestamp(reading.wall_time)
+
+    def _bind_timestamp(self, timestamp):
         timestamp = float(timestamp)
         if not math.isfinite(timestamp) or not math.isfinite(timestamp + 600):
             raise ValueError("An accepted transition requires a finite clock reading.")
@@ -128,3 +134,32 @@ class PreparedAcceptanceTime:
             digest.update(json.dumps(timestamp + offset, allow_nan=False).encode())
         digest.update(self.parts[-1])
         return records, digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class PreparedResourceApplication:
+    """One approved model choice can settle as applied or expired at acceptance."""
+
+    applied: PreparedAcceptanceTime
+    expired: PreparedAcceptanceTime
+    monotonic_deadline: float
+
+    @classmethod
+    def prepare(cls, records, monotonic_deadline):
+        if (len(records) != 1 or records[0].table_name != "resource_decisions"
+                or records[0].values["status"] != "applied" or not math.isfinite(monotonic_deadline)):
+            raise ValueError("Timed resource application requires one approved model choice and a finite deadline.")
+        row = records[0]
+        expired = DomainRecord.capture(row.table_name, {**row.values, "status": "expired", "selected_alias": None})
+        return cls(PreparedAcceptanceTime.prepare(records), PreparedAcceptanceTime.prepare((expired,)), monotonic_deadline)
+
+    @property
+    def records(self):
+        return self.applied.records
+
+    def bind(self, reading):
+        row = self.records[0]
+        timestamp = max(reading.wall_time, row.values["resolved_at"])
+        template = (self.expired if timestamp >= row.values["deadline"] or reading.monotonic >= self.monotonic_deadline
+                    else self.applied)
+        return template._bind_timestamp(timestamp)

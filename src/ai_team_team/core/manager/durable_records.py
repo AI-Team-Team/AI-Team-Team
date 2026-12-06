@@ -126,7 +126,7 @@ class DurableRecordService:
                 and row.values["leave_event_id"] is None))
         return dependency_closure(merge_records(prerequisites, captured), candidate)
 
-    async def commit(self, records, *, operation_id=None, notifications=(), dirty=None, allow_closing=False, agent_contexts=None, team_memberships=None, team_lifecycles=None, agent_registrations=None, team_proposals=None, team_parents=None, agent_models=None, broker_state=None, team_inboxes=None, governance_state=None, migration_state=None, read_compensations=(), authority_check=None, record_factory=None, bind_acceptance_time=None, agent_lifecycles=None, permission_changes=None, team_metadata=None):
+    async def commit(self, records, *, operation_id=None, notifications=(), dirty=None, allow_closing=False, agent_contexts=None, team_memberships=None, team_lifecycles=None, agent_registrations=None, team_proposals=None, team_parents=None, agent_models=None, broker_state=None, team_inboxes=None, governance_state=None, migration_state=None, read_compensations=(), authority_check=None, record_factory=None, bind_acceptance_time=None, agent_lifecycles=None, permission_changes=None, team_metadata=None, resource_application_deadline=None):
         """Commit a domain delta without flushing unrelated queued changes.
 
         Notification dispatch contains IDs and transition metadata only. A
@@ -134,6 +134,7 @@ class DurableRecordService:
         after a successful accepted operation.
         """
         manager = self.manager
+        timed_resource_application = resource_application_deadline is not None
         from .agent_lifecycle.publication import validate_changes, library_state
         lifecycle_aliases = validate_changes(manager, agent_lifecycles)
         lifecycle_aliases.update({owner: alias for owner, (alias, _client) in (agent_models or {}).items() if owner in lifecycle_aliases})
@@ -152,7 +153,7 @@ class DurableRecordService:
             raise ValueError("Lifecycle publication requires an authoritative team delta.")
         if team_metadata and (dirty is None or not set(team_metadata).issubset(dirty["teams"])):
             raise ValueError("Metadata publication requires an authoritative team delta.")
-        if agent_models and (dirty is None or not set(agent_models).issubset(dirty["agents"])):
+        if agent_models and not timed_resource_application and (dirty is None or not set(agent_models).issubset(dirty["agents"])):
             raise ValueError("Model publication requires an authoritative Agent delta.")
         if team_parents and (dirty is None or not set(team_parents).issubset(dirty["teams"])):
             raise ValueError("Parent publication requires an authoritative team delta.")
@@ -171,6 +172,11 @@ class DurableRecordService:
         records = (*records, *manager._activity.invalid_sleep_conditions(team_memberships=team_memberships,
             team_lifecycles=team_lifecycles, agent_lifecycles=agent_lifecycles))
         records = tuple(DomainRecord.capture(record.table_name, record.values) for record in records)
+        if timed_resource_application and (bind_acceptance_time is not None or record_factory is not None
+                or len(records) != 1 or records[0].table_name != "resource_decisions"
+                or set(agent_models or ()) != {records[0].values["agent_id"]}
+                or agent_models[records[0].values["agent_id"]][0] != records[0].values["selected_alias"]):
+            raise ValueError("A timed model publication requires exactly its own resource decision and Agent binding.")
         if record_factory is not None and (records or notifications or read_compensations):
             raise ValueError("An admission-time record factory cannot replace supplied records or delivery references.")
         if bind_acceptance_time is not None and record_factory is None:
@@ -226,6 +232,9 @@ class DurableRecordService:
                 if bind_acceptance_time is not None:
                     from ai_team_team.database.persistence.acceptance_time import PreparedAcceptanceTime
                     time_template = await asyncio.to_thread(PreparedAcceptanceTime.prepare, records)
+                elif timed_resource_application:
+                    from ai_team_team.database.persistence.acceptance_time import PreparedResourceApplication
+                    time_template = await asyncio.to_thread(PreparedResourceApplication.prepare, records, resource_application_deadline)
                 if operation_id in self.receipts:
                     previous, _previous_records = self.receipts[operation_id]
                     if previous.record_digest != digest:
@@ -295,7 +304,8 @@ class DurableRecordService:
                     dirty["team_parents"] = team_parents
                 if team_inboxes:
                     dirty["team_inboxes"] = team_inboxes
-                if agent_models:
+                # A timed resource choice updates the persistent alias only at writer acceptance.
+                if agent_models and not timed_resource_application:
                     dirty["agent_models"] = {owner: alias for owner, (alias, _client) in agent_models.items()}
                 if registrations:
                     dirty["_staged_agents"] = {owner: item.agent for owner, item in registrations.items()}
@@ -339,11 +349,14 @@ class DurableRecordService:
                     if authority_check is not None:
                         authority_check()
                     if time_template is not None and not manager.db_path:
-                        timestamp = manager._activity.clock.wall_time()
-                        records, digest = time_template.bind(timestamp)
+                        from ai_team_team.database.persistence.acceptance_time import AcceptanceClockReading
+                        clock = manager._activity.clock
+                        reading = AcceptanceClockReading(clock.wall_time(), clock.monotonic())
+                        records, digest = time_template.bind(reading)
                         replacements = {row.identity: row for row in records}
                         captured = tuple(replacements.get(row.identity, row) for row in captured)
-                        bind_acceptance_time(timestamp, manager._activity.clock.monotonic())
+                        if bind_acceptance_time is not None:
+                            bind_acceptance_time(reading.wall_time, reading.monotonic)
                         # The preflight graph proved the static relationships.
                         # Its earlier timestamp values are not an accepted cache.
                         validation_candidate = None
@@ -375,10 +388,12 @@ class DurableRecordService:
                         snapshot["_operations"] = (receipt,)
                         if time_template is not None:
                             from ai_team_team.database.persistence.acceptance_time import AcceptanceTimeBinding
-                            if len(dirty["migration_requests"]) != 1:
+                            migration_request_id = None
+                            if not timed_resource_application and len(dirty["migration_requests"]) != 1:
                                 raise ValueError("A timed position commit requires one migration request.")
-                            snapshot["_acceptance_times"] = (AcceptanceTimeBinding(operation_id,
-                                next(iter(dirty["migration_requests"])), time_template),)
+                            if not timed_resource_application:
+                                migration_request_id = next(iter(dirty["migration_requests"]))
+                            snapshot["_acceptance_times"] = (AcceptanceTimeBinding(operation_id, time_template, migration_request_id),)
                             future = asyncio.wrap_future(manager._persistence.submit(manager.db_path, snapshot,
                                 acceptance_clock=manager._activity.clock))
                         else:
@@ -391,13 +406,13 @@ class DurableRecordService:
                     return await self._settle_publication(future, receipt, records, operation_id, notifications,
                         validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication,
                         time_template if manager.db_path else None, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes,
-                        frozenset(dirty["memory_events"]), agent_inbox_reads, team_metadata)
+                        frozenset(dirty["memory_events"]), agent_inbox_reads, team_metadata, timed_resource_application)
                 finally:
                     with manager._snapshot_lock:
                         self.publishing_proposals.difference_update(team_proposals or ())
 
     async def _settle_publication(self, future, receipt, records, operation_id, notifications,
-            validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication, time_template, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes, memory_event_ids, agent_inbox_reads, team_metadata):
+            validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication, time_template, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes, memory_event_ids, agent_inbox_reads, team_metadata, timed_resource_application):
         manager = self.manager
         accepted = None
 
@@ -413,7 +428,7 @@ class DurableRecordService:
             reading = dict(result.timestamps).get(operation_id)
             if reading is None:
                 raise RuntimeError("The transition's acceptance time is missing from its acknowledgement.")
-            committed_records, digest = time_template.bind(reading.wall_time)
+            committed_records, digest = time_template.bind(reading)
             actual = replace(receipt, record_digest=digest)
             if actual not in result:
                 raise RuntimeError("The timed writer acknowledgement has different authoritative values.")
@@ -425,8 +440,10 @@ class DurableRecordService:
         finally:
             if future.done() and not future.cancelled() and future.exception() is None:
                 receipt, records, reading = accepted or acknowledged(future.result())
-                if reading is not None:
+                if reading is not None and bind_acceptance_time is not None:
                     bind_acceptance_time(reading.wall_time, reading.monotonic)
+                if timed_resource_application and records[0].values["status"] != "applied":
+                    agent_models = None
                 def publish():
                     # Never retain resource authority while waiting for an
                     # unrelated topology reader. An accepted commit survives cancellation.
@@ -499,6 +516,9 @@ class DurableRecordService:
                         manager._topology.schedule_notices(records)
                         if team_parents or team_lifecycles:
                             manager.broker.schedule_route_review()
+                        changed_teams = set(team_parents or ()) | set(team_lifecycles or ()) | set(team_memberships or ())
+                        if changed_teams:
+                            manager._failover.organization_changed(changed_teams)
                         if team_memberships:
                             manager._governance.memberships_changed(set(team_memberships))
                         for notification_id in notifications:

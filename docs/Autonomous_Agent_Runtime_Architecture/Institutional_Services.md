@@ -98,6 +98,8 @@ People may continue other work while approvals remain outstanding.
 
 Once all required decisions exist, final acceptance checks the relevant route again and either establishes the Agreement or marks the outdated request stale with a successor.
 
+The Agreement receipt records the current validated case and its ballots for each approval, including a replacement case whose own finalizer is still waiting.
+
 This avoids using permission granted for an organizational path that has since changed.
 
 For example, independent P parenting A and independent Q parenting B are real authorities for an A-to-B lineage request.

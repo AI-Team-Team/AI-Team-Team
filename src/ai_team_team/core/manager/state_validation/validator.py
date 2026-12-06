@@ -29,7 +29,6 @@ class SnapshotValidationMixin:
             manager,
             payload,
             agent_ids,
-            active_agent_ids,
             team_ids,
         )
         library_ids, library_kinds, files_by_library = validate_libraries(

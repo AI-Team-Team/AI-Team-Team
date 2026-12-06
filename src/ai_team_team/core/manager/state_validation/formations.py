@@ -22,11 +22,18 @@ from ...formation import (
 from ...membership import MEMBERSHIP_VOTE_MAIL
 
 
+def _formation_authority_survives(proposal, dead_agent_ids, dissolved_team_ids):
+    """Immutable authorities may be temporarily unavailable or permanently lost."""
+    return (proposal.initiator_agent_id not in dead_agent_ids
+            and proposal.parent_agent_id not in dead_agent_ids
+            and proposal.parent_team_id not in dissolved_team_ids
+            and (proposal.creator_kind != "agent_team" or proposal.creator_id not in dissolved_team_ids))
+
+
 def validate_formations(
     manager: Any,
     payload: Any,
     agent_ids: Set[str],
-    _active_agent_ids: Set[str],
     team_ids: Set[str],
 ) -> None:
     try:
@@ -91,6 +98,8 @@ def validate_formations(
         invitation_map.setdefault(invitation.request_id, []).append(invitation)
 
     team_rows = {row["team_id"]: row for row in payload.teams}
+    dead_agent_ids = {row["agent_id"] for row in payload.agents if row["lifecycle_state"] == "dead"}
+    dissolved_team_ids = {team_id for team_id, row in team_rows.items() if row.get("lifecycle_state") == "dissolved"}
     for request in requests:
         if request.initiator_agent_id not in agent_ids:
             raise StateRestoreError(
@@ -185,7 +194,8 @@ def validate_formations(
                 f"Formation {request.request_id!r} has an inconsistent current revision snapshot."
             )
         _validate_request_configuration(
-            manager, payload, request, require_binding=request.status in {
+            manager, payload, request,
+            require_binding=_formation_authority_survives(request, dead_agent_ids, dissolved_team_ids) and request.status in {
                 TeamFormationStatus.COLLECTING_RESPONSES, TeamFormationStatus.READY_FOR_CONFIRMATION,
             },
         )
@@ -413,6 +423,8 @@ def validate_formations(
         revision_map,
         agent_ids,
         team_ids,
+        dead_agent_ids=dead_agent_ids,
+        dissolved_team_ids=dissolved_team_ids,
     )
     membership_proposals = {
         (team["team_id"], proposal["proposal_id"])
@@ -494,6 +506,9 @@ def _validate_drafts(
     revision_map: Dict[tuple[str, int], TeamFormationRevision],
     agent_ids: Set[str],
     team_ids: Set[str],
+    *,
+    dead_agent_ids: Set[str],
+    dissolved_team_ids: Set[str],
 ) -> None:
     revisions_by_source_draft: Dict[str, list[TeamFormationRevision]] = {}
     for revision in revision_map.values():
@@ -575,7 +590,8 @@ def _validate_drafts(
                 manager,
                 payload,
                 candidate,
-                require_binding=draft.status is FormationDraftStatus.READY,
+                require_binding=draft.status is FormationDraftStatus.READY
+                and _formation_authority_survives(draft, dead_agent_ids, dissolved_team_ids),
             )
             if draft.request_id is not None and draft.status is FormationDraftStatus.READY:
                 current = request_map[draft.request_id]
@@ -750,7 +766,8 @@ def _validate_request_configuration(
                 f"Formation {request.request_id!r} has invalid role model data."
             )
         aliases.add(alias)
-    if require_binding and (missing := aliases - manager._team_creation.bound_creation_aliases(payload.model_configs)):
+    if require_binding and (missing := manager._team_creation.missing_creation_model_bindings(
+            aliases, model_configs=payload.model_configs)):
         raise StateRestoreError(
             f"Formation {request.request_id!r} has unavailable model aliases: " + ", ".join(sorted(missing))
         )

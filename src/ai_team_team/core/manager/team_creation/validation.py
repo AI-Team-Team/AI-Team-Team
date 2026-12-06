@@ -17,6 +17,14 @@ class TeamCreationValidationMixin:
                 f"Maximum delegation depth ({self.manager.config.max_delegation_depth}) would be exceeded."
             )
 
+    def is_eligible_existing_member(self, agent: Agent, *, include_lifecycle=True) -> bool:
+        manager = self.manager
+        return (manager._agents_by_id.get(agent.agent_id) is agent
+                and manager.agents.get(agent.name) is agent
+                and agent.lifecycle_state == "active"
+                and not manager.supervisor.is_supervisory_agent(agent.agent_id)
+                and not manager._topology.is_agent_pending(agent.agent_id, include_lifecycle=include_lifecycle))
+
     def _resolve_existing_team_members(
         self,
         existing_members: Optional[List[Agent]],
@@ -33,13 +41,7 @@ class TeamCreationValidationMixin:
         for agent in existing_members or []:
             if not isinstance(agent, Agent):
                 raise TypeError("existing_members must contain only Agent instances.")
-            if (
-                manager._agents_by_id.get(agent.agent_id) is not agent
-                or manager.agents.get(agent.name) is not agent
-                or agent.lifecycle_state != "active"
-                or manager.supervisor.is_supervisory_agent(agent.agent_id)
-                or manager._topology.is_agent_pending(agent.agent_id)
-            ):
+            if not self.is_eligible_existing_member(agent):
                 raise ValueError(
                     f"Existing Agent {agent.name!r} must be actively registered with this manager."
                 )
@@ -49,13 +51,7 @@ class TeamCreationValidationMixin:
             if not isinstance(agent_id, str) or not agent_id:
                 raise ValueError("existing_member_ids must contain non-empty strings.")
             agent = manager._agents_by_id.get(agent_id)
-            if (
-                agent is None
-                or manager.agents.get(agent.name) is not agent
-                or agent.lifecycle_state != "active"
-                or manager.supervisor.is_supervisory_agent(agent.agent_id)
-                or manager._topology.is_agent_pending(agent.agent_id)
-            ):
+            if agent is None or not self.is_eligible_existing_member(agent):
                 raise ValueError(f"Existing Agent ID {agent_id!r} is not actively registered.")
             resolved.append(agent)
 
@@ -161,16 +157,12 @@ class TeamCreationValidationMixin:
                     raise TypeError(f"Initial document content for {path!r} must be a string.")
             file_namespace(paths)
 
-    def bound_creation_aliases(self, model_configs=None):
-        """Return aliases with providers, including the ordinary root-backed default."""
-        manager = self.manager
-        aliases = set(manager.llm_clients) | {"default"}
-        if manager.generator_handler is not None:
-            aliases.update(manager.model_configs if model_configs is None else model_configs)
-        return aliases
+    def missing_creation_model_bindings(self, aliases, *, model_configs=None):
+        """Validate explicit aliases while allowing new Agents to inherit the Root default."""
+        return {alias for alias in aliases if alias != "default"
+                and not self.manager._runtime.has_model_binding(alias, model_configs=model_configs)}
 
     def validate_creation_models(self, roles_and_models, member_configs):
-        available_models = self.bound_creation_aliases()
         aliases = set()
         if roles_and_models is not None:
             if not isinstance(roles_and_models, dict):
@@ -209,7 +201,7 @@ class TeamCreationValidationMixin:
             for field in {"role_description", "system_instructions"}:
                 if field in config and not isinstance(config[field], str):
                     raise TypeError(f"{field} for {role!r} must be a string.")
-        if missing := aliases - available_models:
+        if missing := self.missing_creation_model_bindings(aliases):
             if len(missing) == 1 and (alias := next(iter(missing))) not in self.manager.model_configs:
                 raise ValueError(f"Model {alias!r} is not registered.")
             raise ValueError("Model aliases have no usable runtime binding: " + ", ".join(sorted(missing)))
@@ -275,15 +267,10 @@ class TeamCreationValidationMixin:
                 )
         if len(team.members) < manager.config.min_subagent_team_size:
             raise ValueError("The founding membership no longer meets the minimum team size.")
-        if missing := stage.get("model_aliases", set()) - self.bound_creation_aliases():
+        if missing := self.missing_creation_model_bindings(stage.get("model_aliases", ())):
             raise ValueError("Model aliases have no usable runtime binding: " + ", ".join(sorted(missing)))
         for agent in stage["existing_agents"]:
-            if (
-                manager._agents_by_id.get(agent.agent_id) is not agent
-                or manager.agents.get(agent.name) is not agent
-                or agent.lifecycle_state != "active"
-                or manager._topology.is_agent_pending(agent.agent_id)
-            ):
+            if not self.is_eligible_existing_member(agent):
                 raise ValueError(
                     f"Existing Agent {agent.name!r} changed during team staging."
                 )

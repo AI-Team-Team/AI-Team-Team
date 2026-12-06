@@ -12,6 +12,10 @@ from ....formation import (
 
 
 class FormationInvitationResponseMixin:
+    def _unanimously_accepted(self, request):
+        return all(item.attitude is InvitationAttitude.ACCEPTED and item.proposal_revision == request.proposal_revision
+                   for item in self._request_invitations(request.request_id))
+
     async def respond_team_invitation(
         self,
         request_id: str,
@@ -57,11 +61,19 @@ class FormationInvitationResponseMixin:
                 and invitation.attitude is InvitationAttitude.NO_RESPONSE
             )
             if normalized is invitation.attitude and not explicit_no_response:
+                reason = "The public invitation attitude is unchanged."
+                if (normalized is InvitationAttitude.ACCEPTED
+                        and request.unanimous_acceptance_action is UnanimousAcceptanceAction.AUTO_CREATE
+                        and self._unanimously_accepted(request)):
+                    try:
+                        return await self._finalize_locked(request, automatic=True)
+                    except ValueError as exc:
+                        reason = f"Automatic creation could not commit: {exc}"
                 return FormationOperationResult(
                     status="INVITATION_UPDATED",
                     request_id=request_id,
                     summary=self.formation_summary(request_id),
-                    reason="The public invitation attitude is unchanged.",
+                    reason=reason,
                 )
 
             old_request = request.model_copy(deep=True)
@@ -74,10 +86,7 @@ class FormationInvitationResponseMixin:
             invitation.responded_at = now if normalized is not InvitationAttitude.NO_RESPONSE else None
             invitation.proposal_revision = request.proposal_revision
             request.updated_at = now
-            all_accepted = all(
-                item.attitude is InvitationAttitude.ACCEPTED
-                for item in self._request_invitations(request_id)
-            )
+            all_accepted = self._unanimously_accepted(request)
             if (
                 all_accepted
                 and request.unanimous_acceptance_action

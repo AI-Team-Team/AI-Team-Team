@@ -134,67 +134,60 @@ class FormationStateMixin:
             return len(request.roles_and_presets)
         return 0
 
-    def _live_creation_error(self, request: TeamFormationRequest) -> str:
+    def _eligible_founding_agents(self, request: TeamFormationRequest) -> list[Agent]:
+        """Count founders against the published lifecycle and recorded consent."""
+        manager = self.manager
+        accepted_ids = [item.agent_id for item in self._request_invitations(request.request_id)
+                        if item.proposal_revision == request.proposal_revision and item.attitude is InvitationAttitude.ACCEPTED]
+        if request.initiator_joins:
+            accepted_ids.append(request.initiator_agent_id)
+        if len(set(accepted_ids)) != len(accepted_ids):
+            raise ValueError("The resolved founding membership contains duplicate Agents.")
+        eligible = []
+        for agent_id in accepted_ids:
+            agent = manager._agents_by_id.get(agent_id)
+            if agent is None:
+                raise ValueError(f"Accepted founding Agent {agent_id!r} is no longer registered.")
+            if manager._team_creation.is_eligible_existing_member(agent, include_lifecycle=False):
+                eligible.append(agent)
+        return eligible
+
+    def _require_settled_founding_lifecycles(self, founders):
+        pending = self.manager._agent_registry.lifecycle_pending
+        if any(agent.agent_id in pending for agent in founders):
+            raise ValueError("A founding Agent has a pending lifecycle transition. Retry after it settles.")
+
+    def _validate_founding_plan(self, request: TeamFormationRequest, eligible: list[Agent]):
         if request.status not in {
             TeamFormationStatus.COLLECTING_RESPONSES,
             TeamFormationStatus.READY_FOR_CONFIRMATION,
         }:
-            return f"A formation in {request.status.value!r} status cannot be created."
-        try:
-            creator = self._resolve_request_creator(request)
-            parent = self._resolve_request_parent(request)
-            initiator = self.manager._agents_by_id.get(request.initiator_agent_id)
-            if initiator is None or initiator.lifecycle_state != "active":
-                raise ValueError("The initiating Agent is no longer active.")
-            self._require_active_agent(initiator)
-            if isinstance(creator, AgentTeam) and all(
-                member.agent_id != initiator.agent_id for member in creator.members
-            ):
-                raise ValueError(
-                    "The initiating Agent is no longer a member of the creator AgentTeam."
-                )
-            if isinstance(creator, Agent) and isinstance(parent, AgentTeam) and all(
-                member.agent_id != creator.agent_id for member in parent.members
-            ):
-                raise ValueError(
-                    "The initiating Agent is no longer a member of the intended parent AgentTeam."
-                )
-            accepted = []
-            for invitation in self._request_invitations(request.request_id):
-                if invitation.attitude is not InvitationAttitude.ACCEPTED:
-                    continue
-                agent = self.manager._agents_by_id.get(invitation.agent_id)
-                if agent is None:
-                    raise ValueError(
-                        f"Accepted Agent identity {invitation.agent_id!r} is no longer registered."
-                    )
-                self._require_active_agent(agent)
-                accepted.append(agent)
-            if request.initiator_joins:
-                accepted.append(initiator)
-            if len({agent.agent_id for agent in accepted}) != len(accepted):
-                raise ValueError("The resolved founding membership contains duplicate Agents.")
-            self.manager._validate_team_creation_inputs(
-                creator=creator,
-                member_count=request.member_count,
-                roles_and_presets=(
-                    [tuple(item) for item in request.roles_and_presets]
-                    if request.roles_and_presets is not None
-                    else None
-                ),
-                roles_and_models=request.roles_and_models,
-                member_configs=request.member_configs,
-                existing_members=accepted,
-                existing_member_ids=None,
-                initial_docs=request.initial_docs,
-                preset_name=request.preset_name,
-                system_instructions=request.system_instructions,
-                team_purpose=request.team_purpose,
-                is_public_visible=request.is_public_visible,
-            )
-        except (KeyError, PermissionError, TypeError, ValueError) as exc:
-            return str(exc)
-        return ""
+            raise ValueError(f"A formation in {request.status.value!r} status cannot be created.")
+        self._require_settled_founding_lifecycles(eligible)
+        minimum = self.manager.config.min_subagent_team_size
+        count = self._new_member_count(request) + len(eligible)
+        if count < minimum:
+            raise ValueError(f"The active founding membership has {count} members and requires at least {minimum}.")
+        creator, parent = self._require_proposal_authority(request)
+        self.manager._validate_team_creation_inputs(
+            creator=creator,
+            member_count=request.member_count,
+            roles_and_presets=(
+                [tuple(item) for item in request.roles_and_presets]
+                if request.roles_and_presets is not None
+                else None
+            ),
+            roles_and_models=request.roles_and_models,
+            member_configs=request.member_configs,
+            existing_members=eligible,
+            existing_member_ids=None,
+            initial_docs=request.initial_docs,
+            preset_name=request.preset_name,
+            system_instructions=request.system_instructions,
+            team_purpose=request.team_purpose,
+            is_public_visible=request.is_public_visible,
+        )
+        return creator, parent
 
     def formation_summary(self, request_id: str) -> FormationStatusSummary:
         request = self.requests.get(request_id)
@@ -204,14 +197,17 @@ class FormationStateMixin:
         counts = {attitude: 0 for attitude in InvitationAttitude}
         for invitation in invitations:
             counts[invitation.attitude] += 1
-        eligible = (
-            self._new_member_count(request)
-            + counts[InvitationAttitude.ACCEPTED]
-            + int(request.initiator_joins)
-        )
-        minimum = self.manager.config.min_subagent_team_size
-        size_eligible = eligible >= minimum
-        live_error = self._live_creation_error(request) if size_eligible else ""
+        eligible = self._new_member_count(request)
+        reason = ""
+        try:
+            founders = self._eligible_founding_agents(request)
+            eligible += len(founders)
+            self._validate_founding_plan(request, founders)
+        except (KeyError, PermissionError, TypeError, ValueError) as exc:
+            reason = str(exc)
+            can_create = False
+        else:
+            can_create = True
         return FormationStatusSummary(
             request_id=request_id,
             status=request.status,
@@ -220,18 +216,9 @@ class FormationStateMixin:
             explicitly_ignored=counts[InvitationAttitude.EXPLICITLY_IGNORED],
             no_response=counts[InvitationAttitude.NO_RESPONSE],
             eligible_member_count=eligible,
-            minimum_member_count=minimum,
-            can_create=size_eligible and not live_error,
-            eligibility_reason=(
-                live_error
-                if live_error
-                else ""
-                if size_eligible
-                else (
-                    f"The accepted founding membership has {eligible} members; "
-                    f"at least {minimum} are required."
-                )
-            ),
+            minimum_member_count=self.manager.config.min_subagent_team_size,
+            can_create=can_create,
+            eligibility_reason=reason,
             created_team_id=request.created_team_id,
         )
 
@@ -277,7 +264,7 @@ class FormationStateMixin:
     def _emit_event(self, event_type: str, payload: Dict[str, Any]) -> None:
         self.manager._emit_callback("on_system_event", event_type, payload)
 
-    def _require_proposal_authority(self, proposal) -> None:
+    def _require_proposal_authority(self, proposal) -> tuple[Agent | AgentTeam, Agent | AgentTeam | None]:
         """Creation and publication both require the current creator relationship."""
         initiator = self.manager._agents_by_id.get(proposal.initiator_agent_id)
         if initiator is None:
@@ -295,6 +282,7 @@ class FormationStateMixin:
                 raise PermissionError("An Agent creator must be the formation initiator.")
             if isinstance(parent, AgentTeam) and initiator not in parent.members:
                 raise PermissionError("The initiating Agent is no longer a member of the intended parent AgentTeam.")
+        return creator, parent
 
     def _require_active_agent(self, actor: Agent) -> None:
         self.manager._resources.check_authority()

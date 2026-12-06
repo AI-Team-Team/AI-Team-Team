@@ -216,17 +216,25 @@ A token limit of zero disables that alias.
 
 Parent failover is a separate durable resource attempt with a total `parent_failover_timeout_seconds=120` deadline.
 
+The deadline includes waiting for the SQLite writer and preparing the application transaction.
+
+An approved choice that expires at acceptance retains its ballots and leaves the current model binding in place.
+
 An AgentTeam parent requires a valid eligible-alias ballot from every frozen member and a strict majority for one alias.
 
 A new eligible electorate decides in a fresh case, while the preceding ballots remain attached to their original case.
 
 If the requester joins the deciding parent team, this ends the attempt with its existing vote history preserved.
 
+An organizational change that invalidates the captured parent or position closes the old attempt and frees the requester to ask its current parent.
+
 An Agent parent uses its own personal inbox and activity, never an implicit representative.
 
 The request returns `PENDING` while choices are outstanding and does not hold the initiating Agent's model lock waiting for parent work.
 
 Timeout, shared-Agent conflicts, missing majority, invalid aliases, changed topology, stale model bindings, or unavailable quota fail closed without falling back to auto.
+
+Settlement closes any still-pending voting cases with the terminal resource attempt and preserves their accepted ballots.
 
 Restore expires interrupted attempts instead of replaying them.
 

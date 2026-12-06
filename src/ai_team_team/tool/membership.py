@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, Optional
 
+from ..core.adapters import ManagerDefaultClientAdapter
 from ..core.exceptions import ToolArgumentError, ToolBusinessError, ToolPermissionError
 from ..core.membership import MembershipVoteVisibility
 from .context import _resolve_actual_agent, _resolve_actual_team
@@ -45,28 +46,12 @@ def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
         child, actor, validate = parent_authority(team_id)
 
         from ..core import Agent
-        client = None
-        if model_name and model_name != "default":
-            if model_name in att_manager.llm_clients:
-                client = att_manager.llm_clients[model_name]
-            elif model_name in att_manager.model_configs and att_manager.generator_handler:
-                from ..core import HandlerClientAdapter
-                client = HandlerClientAdapter(model_name, att_manager.generator_handler)
-                client._supports_native = (
-                    att_manager.model_configs.get(model_name, {}).get(
-                        "supports_native_tool_calling"
-                    )
-                    is True
-                )
-            else:
-                available = list(att_manager.model_configs.keys()) + list(att_manager.llm_clients.keys())
-                raise ToolArgumentError(
-                    f"Model {model_name!r} is not registered. Available models: {available}."
-                )
-        else:
-            from ..core import ManagerDefaultClientAdapter
-            client = ManagerDefaultClientAdapter(att_manager)
-            
+        client = (att_manager._runtime.client_for_alias(model_name) if model_name and model_name != "default"
+                  else ManagerDefaultClientAdapter(att_manager))
+        if client is None:
+            available = sorted(set(att_manager.model_configs) | set(att_manager.llm_clients))
+            raise ToolArgumentError(f"Model {model_name!r} is not registered. Available models: {available}.")
+
         async with att_manager._messaging.membership_transaction(child, actor=actor, authority_check=validate) as change:
             new_agent = Agent(
                 name=att_manager.unique_agent_name(

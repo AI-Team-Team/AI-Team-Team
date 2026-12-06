@@ -83,7 +83,7 @@ The response tool explicitly offers `None` as the choice for withholding a publi
 An Agent that chooses `None` and an Agent that has not processed the invitation are intentionally indistinguishable as `no_response`; declined, explicitly ignored, and no response have the same membership effect but retain different social meaning.
 
 The initiator and invitees may inspect the proposal.
-The summary reports all four counts, the membership count that would actually commit, the live configured minimum, `can_create`, and an eligibility reason when creation is currently blocked.
+The summary reports all four attitude counts independently of the current eligible founding count, the live configured minimum, and the reason when `can_create` is false.
 
 ## Proposal Revisions and Exact Consent
 
@@ -147,16 +147,26 @@ Candidate preparation, voluntary feedback, and mail read state never accept anot
 
 ## Creation and Completion
 
-Only accepted invitees are included.
-New-Agent specifications and an explicitly joining initiator also count toward `ATTConfig.min_subagent_team_size`.
+Founding invitees must be currently eligible and have accepted the exact proposal revision.
+
+New-Agent specifications and an eligible initiator who explicitly chooses to join also count toward `ATTConfig.min_subagent_team_size`.
+
+An inactive invitee keeps their recorded acceptance and can be left outside the founding membership while the eligible subset proceeds.
+
+When an eligible founder has a pending death transition, the summary keeps counting that person and creation can be retried after the transition settles.
 
 The initiator may create early from an accepted subset as soon as the real founding membership satisfies every live creation rule.
-ATT revalidates Agent activity, creator authority, intended parent, uniqueness, model aliases, document inputs, team size, and registry conflicts before publishing the team.
+
+ATT revalidates the eligible roster, creator authority, intended parent, uniqueness, model aliases, document inputs, team size, and registry conflicts before publishing the team.
 
 The proposal chooses one unanimous-acceptance behavior:
 
 - `auto_create` creates through the same validated commit path when every invitee accepts.
 - `require_confirmation` enters `ready_for_confirmation` and lets the initiator create or abandon the proposal.
+
+If a temporary constraint prevents automatic creation, an invitee can reaffirm their acceptance on the same revision to retry once the constraint clears.
+
+The retry uses the existing consent and leaves the invitation decision history intact.
 
 When a proposal has no external invitees, includes the initiator, selects `auto_create`, and already satisfies every live team-creation constraint, ATT schedules the same validated formation commit immediately because no invitation response exists to trigger it.
 
@@ -172,6 +182,8 @@ Non-founding invitees may join later only when the stored policy allows it and o
 - `disabled` rejects late joining.
 - `open` adds the consenting Agent after live validation.
 - `require_initiator_confirmation` records a pending late-join request, then requires the original initiator to approve it.
+
+An invitee who becomes active again after formation uses this same late-joining process, including a fresh explicit choice for that team.
 
 Late joining changes only the team membership relation.
 It does not copy, replace, or clear the Agent, memory, model, Private DocLib, Agent inbox, or other memberships; the workflow may append an outcome notification to the existing Agent inbox.
@@ -216,9 +228,11 @@ Persistence schema 17 stores Agent inbox messages, current formation projections
 
 Restore validates complete contiguous revision history, exact fingerprints and material fields, creator provenance, decision-to-revision membership, draft publication provenance, and every related identity reference in detached staging; malformed data raises `StateRestoreError` without changing the current manager or its Agent inboxes and DocLibs.
 
-Historical revisions and terminal formations preserve the original model alias as evidence.
+Historical revisions, terminal formations, and proposals and candidates that have permanently lost their initiator, creator team, or explicit parent preserve the original model alias as evidence.
 
-Current proposals that can create a team and ready candidates require a usable binding, which ATT checks again when accepting creation.
+Open proposals and ready candidates still require a usable binding when their authorization can be restored, including when an initiator or explicit Agent parent can reactivate from retirement.
+
+ATT checks the live binding again when accepting creation.
 
 Personal inbox delivery, opening, and read receipts remain independent of all four formation attitudes.
 

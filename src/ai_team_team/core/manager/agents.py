@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Dict, Optional, Tuple
 from ai_team_team.doc_library import DocumentLibrary
 from ai_team_team.database.models import ACTIVITY_TABLES
 
-from ..adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
 from ..agent import Agent
 from ..exceptions import StateRestoreError
 
@@ -444,22 +443,10 @@ class AgentRegistry:
             raise ValueError("Only retained or archived Agents can be reactivated; death is terminal.")
         if self.active_by_name.get(agent.name) not in {None, agent}:
             raise ValueError(f"Agent name {agent.name!r} is already active.")
-        if model_alias == "default":
-            if "default" in manager.llm_clients:
-                client = manager.llm_clients["default"]
-            elif manager.generator_handler is not None:
-                client = ManagerDefaultClientAdapter(manager)
-            else:
+        client = manager._runtime.client_for_alias(model_alias)
+        if client is None:
+            if model_alias == "default":
                 raise ValueError("The default model alias has no runtime binding.")
-        elif model_alias in manager.llm_clients:
-            client = manager.llm_clients[model_alias]
-        elif model_alias in manager.model_configs and manager.generator_handler:
-            client = HandlerClientAdapter(model_alias, manager.generator_handler)
-            client._supports_native = (
-                manager.model_configs.get(model_alias, {}).get("supports_native_tool_calling")
-                is True
-            )
-        else:
             raise ValueError(f"Model alias {model_alias!r} has no runtime binding.")
         lib_id = self.get_private_library_id(agent_id)
         library = manager.libraries[lib_id]
