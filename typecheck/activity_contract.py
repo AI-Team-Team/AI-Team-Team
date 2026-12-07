@@ -4,7 +4,7 @@ from typing import Any, Literal
 from typing_extensions import assert_type
 
 from ai_team_team import ATTManager, Agent, PersonalActivityConfig, ConversationConfig, ChatMessagePage, ChatReadResult, ChatOperationResult, ChatRelationship
-from ai_team_team import ExecutionConfig, TaskPage, TaskView, TaskControlResult, FileReadResult
+from ai_team_team import ExecutionConfig, ExecutionHistoryEntry, TaskPage, TaskView, TaskControlResult, FileReadResult
 from ai_team_team.core.activity.contracts import BackgroundTaskHandle
 
 from ai_team_team.core.activity.contracts import (
@@ -85,6 +85,9 @@ async def task_runtime(manager: ATTManager, person: Agent) -> None:
     handle = await manager.start_background_task("registered_operation", {}, actor=person)
     assert_type(handle, BackgroundTaskHandle)
     assert_type(manager.list_background_tasks(actor=person), TaskPage)
+    for entry in manager.list_agent_execution_history(person.agent_id):
+        assert_type(entry, ExecutionHistoryEntry)
+        assert_type(entry.stop_confirmed, bool)
     view = manager.inspect_background_task(handle.execution_id, actor=person)
     assert_type(view, TaskView)
     assert_type(view.suspended, bool)

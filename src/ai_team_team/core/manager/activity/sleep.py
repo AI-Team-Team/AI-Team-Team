@@ -21,7 +21,9 @@ class SleepMixin:
         if session.intent != "sleep" or session.sleep_deadline is None or session.sleep_deadline > self.clock.monotonic():
             return
         async with self.lock:
-            if self.sessions.get(session.agent_id) is not session:
+            if (self.sessions.get(session.agent_id) is not session or not self.countdown_owner_active(session.agent_id)
+                    or session.intent != "sleep" or session.sleep_deadline is None
+                    or session.sleep_deadline > self.clock.monotonic()):
                 return
             previous = session.intent, session.availability
             session.intent, session.availability = "continuing", "unavailable"
@@ -203,8 +205,28 @@ class SleepMixin:
         self.timers[session.agent_id] = task
         self.ensure_countdown_sampler()
 
+    def retirement_countdowns(self, owner):
+        """Capture the live deadlines for an atomic retirement snapshot."""
+        session = self.sessions.get(owner)
+        now = self.clock.monotonic()
+        records, deadlines = [], {}
+        for row in self.manager._records.snapshot():
+            values = row.values
+            if row.table_name == "sleep_plans" and values["agent_id"] == owner and values["status"] == "active":
+                identity = {"sleep_id": values["sleep_id"]}
+                deadline = session.sleep_deadline if session is not None and session.sleep_id == values["sleep_id"] else None
+            elif (row.table_name == "notification_suppression" and values["agent_id"] == owner
+                    and values["status"] == "active" and not values["permanent"]):
+                identity = {"preference_id": values["preference_id"]}
+                deadline = self.suppression_deadlines.get(values["preference_id"])
+            else:
+                continue
+            records.append(capture(self.manager, row.table_name, **identity))
+            deadlines[row.identity] = deadline if deadline is not None else now + values["remaining_seconds"]
+        return records, deadlines
+
     async def sample_sleep(self, session):
-        if session.sleep_id and session.sleep_deadline is not None:
+        if self.countdown_owner_active(session.agent_id) and session.sleep_id and session.sleep_deadline is not None:
             record = capture(
                 self.manager,
                 "sleep_plans",

@@ -246,6 +246,7 @@ The fields below include inherited fields and are checked against the actual mod
 | `BackgroundTaskHandle` | `status`, `execution_id`, `durability`, `state_version` | `BACKGROUND` identifies admitted work, not its outcome. |
 | `TaskView` | `execution_id`, `owner_agent_id`, `scope`, `tool_name`, `description`, `labels`, `execution_state`, `health_state`, `attention_state`, `visibility`, `outcome_unconfirmed`, `created_at`, `started_at`, `finished_at`, `cancellation_requested`, `result_available`, `suspended` | Independent execution, health, attention, and control evidence without a body. |
 | `TaskPage` | `items`, `total_count`, `next_cursor` | Owner-filtered metadata with opaque pagination. |
+| `ExecutionHistoryEntry` | `execution_id`, `owner_agent_id`, `execution_state`, `outcome_unconfirmed`, `created_at`, `started_at`, `finished_at`, `stop_status` | Host-only retained execution metadata with derived `stop_requested` and `stop_confirmed` flags. |
 | `TaskControlResult` | `execution_id`, `status`, `durability`, `state_version` | Reports cancellation, acknowledgement, uncertainty, suspension, or terminal evidence. |
 | `ChatReadResult` | `status`, `content`, `start_line`, `start_character`, `next_line`, `next_character`, `file_version`, `model_alias`, `content_token_count`, `max_read_tokens`, `token_count_method`, `estimated`, `message_id`, `version`, `withdrawn`, `frozen`, `reply_message_id` | Token-bounded authorized content with independent personal read semantics. |
 | `ChatMessagePage` | `items`, `total_count`, `unread_count`, `next_cursor` | Authorized live or frozen personal views filtered before metadata. |
@@ -979,7 +980,9 @@ They always use the current invocation identity, so a model cannot name another 
 
 See [Executor Integration](../Autonomous_Agent_Runtime_Architecture/Executor_Integration.md) for the complete `ToolExecutionContract`, `ExecutorCall`, resource resolver, cancellation/suspension, and health-report contracts.
 
-Host methods require an explicit registered `actor`, while model tools derive the owner from the current personal invocation and accept no actor, sender, executor, or policy override.
+Owner-scoped Host methods take an explicit registered `actor`.
+
+Model tools derive the owner and authority from the current personal invocation.
 
 | Host method | Result and contract |
 | --- | --- |
@@ -987,6 +990,7 @@ Host methods require an explicit registered `actor`, while model tools derive th
 | `await start_background_task(tool_name, arguments, *, actor, scope=None, description="", labels=())` | Returns `BackgroundTaskHandle` after admission commits, without waiting for queued or running execution to finish. |
 | `list_background_tasks(*, actor, status=None, query=None, limit=50, cursor=None, include_foreground=False)` | Returns an owner-filtered `TaskPage`; search covers metadata, never protected result bodies. |
 | `inspect_background_task(execution_id, *, actor)` | Returns `TaskView` with independent execution, health, attention, and uncertainty facts, without a body. |
+| `list_agent_execution_history(agent_id)` | Returns a tuple of `ExecutionHistoryEntry` values for a retained, archived, or dead Agent, including after restore. This read-only method requires Host authority. |
 | `await read_background_task_result(execution_id, *, actor, start_line=1, end_line=None, start_character=1, character_count=None, expected_file_version=None)` | Returns a token-bounded `FileReadResult` after source-policy and owner revalidation; does not acknowledge attention. |
 | `await cancel_background_task(execution_id, *, actor)` | Returns `TaskControlResult` distinguishing confirmed cancellation, an unconfirmed stop, and an already terminal outcome. |
 | `await acknowledge_background_task(execution_id, *, actor)` | Acknowledges attention without changing outcome, reading a source message, or deleting history. |

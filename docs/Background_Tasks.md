@@ -153,6 +153,22 @@ An acknowledged terminal record remains available to explicit queries even when 
 
 Result bodies are retrieved separately through the owner-authorized, version-bound content reader, which applies the configured retained-source policy.
 
+### Host Queries for Retained Execution History
+
+The Host can call `manager.list_agent_execution_history(agent_id)` to query the retained execution records of a retained, archived, or dead Agent by their stable ID.
+
+The method returns a tuple of immutable `ExecutionHistoryEntry` values in creation order, including previously committed records restored from a checkpoint.
+
+The view contains execution IDs, status, timing, outcome uncertainty, and stop evidence.
+
+A stop request without an accepted acknowledgement appears as `stop_status="unconfirmed"` even when a separate result has already established the execution's outcome.
+
+A confirmed stop is retained as separate evidence if the execution completes while the stop hook is still answering.
+
+`stop_requested` and `stop_confirmed` distinguish a recorded request from confirmed stopping.
+
+The query preserves the Agent's lifecycle state, and execution parameters and result bodies remain subject to their respective access rules.
+
 ## Model-Visible Task Summary
 
 Every ordinary personal model request includes a lightweight task summary, including when all counts are zero.

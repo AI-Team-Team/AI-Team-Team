@@ -386,6 +386,7 @@ class StateCoordinator:
         sleep_deadlines = {
             session.sleep_id: session.sleep_deadline for session in activity.sessions.values()
             if session.intent == "sleep" and session.sleep_id is not None and session.sleep_deadline is not None
+            and activity.countdown_owner_active(session.agent_id)
         }
         rows = []
         for row in snapshot.get("records", ()):
@@ -395,7 +396,8 @@ class StateCoordinator:
                 remaining = max(0.0, sleep_deadlines[values["sleep_id"]] - now)
             elif row.table_name == "tool_cooldowns" and values["accounting_mode"] == "remaining":
                 remaining = activity.cooldown_remaining(row)
-            elif row.table_name == "notification_suppression" and values["status"] == "active" and not values["permanent"]:
+            elif (row.table_name == "notification_suppression" and values["status"] == "active"
+                    and not values["permanent"] and activity.countdown_owner_active(values["agent_id"])):
                 remaining = activity.suppression_remaining(row)
             elif row.table_name == "team_position_cooldowns" and values["accounting_mode"] == "remaining":
                 remaining = self.manager._migration.remaining_cooldown(values["team_id"])

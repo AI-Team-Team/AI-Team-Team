@@ -126,36 +126,56 @@ class PersonalActivityService(
             worker = getattr(session, "worker", None)
             if worker is not None:
                 worker.cancel()
-        timer = self.timers.pop(owner, None)
-        if timer is not None:
-            timer.cancel()
+        self.suspend_inactive_timers(owner)
         self.models.cancel_owner(owner)
-        for row in self.manager._records.snapshot():
-            if row.table_name == "notification_suppression" and row.values["agent_id"] == owner:
-                self.cancel_suppression_timer(row.values["preference_id"])
+
+    def countdown_owner_active(self, owner: str) -> bool:
+        agent = self.manager._agents_by_id.get(owner)
+        return agent is not None and agent.lifecycle_state == "active"
 
     def suspend_inactive_timers(self, owner):
         timer = self.timers.pop(owner, None)
         if timer is not None:
             timer.cancel()
+        session = self.sessions.get(owner)
+        if session is not None:
+            session.sleep_deadline = None
         for row in self.manager._records.snapshot():
             if row.table_name == "notification_suppression" and row.values["agent_id"] == owner:
-                self.cancel_suppression_timer(row.values["preference_id"])
+                preference_id = row.values["preference_id"]
+                self.cancel_suppression_timer(preference_id)
+                self.suppression_deadlines.pop(preference_id, None)
 
     def resume_owner_activity(self, owner):
-        agent = self.manager._agents_by_id.get(owner)
-        if (self.closing or self.manager._closing or self.manager._restore_in_progress
-                or agent is None or agent.lifecycle_state != "active" or self.manager._topology.is_agent_pending(owner)):
+        if not self.countdown_owner_active(owner):
             return
+
+        # Accepted reactivation restarts elapsed accounting even while a
+        # provisional lifecycle transition prevents scheduling this owner.
+        now = self.clock.monotonic()
         session = self.sessions.get(owner)
-        if session is not None and session.intent == "sleep" and session.sleep_deadline is not None:
-            self.arm_timer(session, max(0, session.sleep_deadline - self.clock.monotonic()))
-        if session is not None and session.intent == "continuing" and not session.active:
-            self.resume_continuation(session)
-        for row in self.manager._records.snapshot():
-            if (row.table_name == "notification_suppression" and row.values["agent_id"] == owner
-                    and row.values["status"] == "active" and not row.values["permanent"]):
-                self.arm_suppression(row)
+        if session is not None and session.intent == "sleep" and session.sleep_deadline is None:
+            sleep = self.manager._records.index.get(("sleep_plans", (session.sleep_id,)))
+            if sleep is not None and sleep.values["status"] == "active":
+                session.sleep_deadline = now + sleep.values["remaining_seconds"]
+        preferences = tuple(
+            row for row in self.manager._records.snapshot()
+            if row.table_name == "notification_suppression" and row.values["agent_id"] == owner
+            and row.values["status"] == "active" and not row.values["permanent"]
+        )
+        for row in preferences:
+            self.suppression_deadlines.setdefault(row.values["preference_id"], now + row.values["remaining_seconds"])
+
+        if (self.closing or self.manager._closing or self.manager._restore_in_progress
+                or self.manager._topology.is_agent_pending(owner)):
+            return
+        if session is not None:
+            if session.intent == "sleep" and session.sleep_deadline is not None:
+                self.arm_timer(session, max(0, session.sleep_deadline - now))
+            elif session.intent == "continuing" and not session.active:
+                self.resume_continuation(session)
+        for row in preferences:
+            self.arm_suppression(row)
         for notice in self.pending_notices(owner):
             self.schedule_notice(notice.values["notification_id"])
         self.ensure_countdown_sampler()

@@ -31,7 +31,7 @@ from .config import (
 )
 from .health import HealthSubject, HealthFinding, HealthAssessmentAdmission
 from .chat import ChatOperationResult, ChatReadResult, ChatRelationship, FriendshipRequestView, ChatReminderPage, ChatReminderSummary
-from .execution import ResourceClaim, TaskControlResult, TaskPage, TaskView
+from .execution import ExecutionHistoryEntry, ResourceClaim, TaskControlResult, TaskPage, TaskView
 from .activity.contracts.api import ChatMessagePage, ChatMessageSummary
 from .memory import (
     AgentMemoryCard,

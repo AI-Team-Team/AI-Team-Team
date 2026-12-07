@@ -23,10 +23,11 @@ class CountdownMixin:
             self.countdown_handoffs.discard(token)
 
     def has_active_countdowns(self):
-        active = {owner for owner, agent in self.manager._agents_by_id.items() if agent.lifecycle_state == "active"}
-        return any(owner in active and session.intent == "sleep" for owner, session in self.sessions.items()) or any(
-            row.table_name == "notification_suppression" and row.values["agent_id"] in active
-            and row.values["status"] == "active" and not row.values["permanent"] for row in self.manager._records.snapshot())
+        return any(self.countdown_owner_active(owner) and session.intent == "sleep"
+                   for owner, session in self.sessions.items()) or any(
+            row.table_name == "notification_suppression" and row.values["status"] == "active"
+            and not row.values["permanent"] and self.countdown_owner_active(row.values["agent_id"])
+            for row in self.manager._records.snapshot())
 
     def cancel_suppression_timer(self, preference_id):
         task = self.suppression_timers.pop(preference_id, None)
@@ -65,7 +66,8 @@ class CountdownMixin:
         rows = [capture(self.manager, "notification_suppression", preference_id=row.values["preference_id"],
                     remaining_seconds=self.suppression_remaining(row), sampled_at=self.clock.wall_time())
             for row in self.manager._records.snapshot() if row.table_name == "notification_suppression"
-            and row.values["status"] == "active" and not row.values["permanent"]]
+            and row.values["status"] == "active" and not row.values["permanent"]
+            and self.countdown_owner_active(row.values["agent_id"])]
         if rows:
             await self.manager._records.commit(rows, allow_closing=self.closing)
 
@@ -95,13 +97,12 @@ class CountdownMixin:
     def restore_suppression_deadlines(self, restoration_start):
         self.suppression_deadlines = {row.values["preference_id"]: restoration_start + row.values["remaining_seconds"]
             for row in self.manager._records.snapshot() if row.table_name == "notification_suppression"
-            and row.values["status"] == "active" and not row.values["permanent"]}
+            and row.values["status"] == "active" and not row.values["permanent"]
+            and self.countdown_owner_active(row.values["agent_id"])}
 
     def resume_suppression_timers(self):
         for row in self.manager._records.snapshot():
             if (row.table_name == "notification_suppression" and row.values["status"] == "active"
-                    and not row.values["permanent"]):
-                owner = self.manager._agents_by_id.get(row.values["agent_id"])
-                if owner is not None and owner.lifecycle_state == "active":
-                    self.arm_suppression(row)
+                    and not row.values["permanent"] and self.countdown_owner_active(row.values["agent_id"])):
+                self.arm_suppression(row)
         self.ensure_countdown_sampler()

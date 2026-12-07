@@ -217,7 +217,8 @@ class ActivityRecoveryMixin:
             )
             if sleep is not None:
                 session.sleep_id = sleep.values["sleep_id"]
-                session.sleep_deadline = restoration_start + sleep.values["remaining_seconds"]
+                if agent.lifecycle_state == "active":
+                    session.sleep_deadline = restoration_start + sleep.values["remaining_seconds"]
             if agent.lifecycle_state == "active":
                 self._restored_actions.append((session, owner in affected))
         self.recovery_required = False

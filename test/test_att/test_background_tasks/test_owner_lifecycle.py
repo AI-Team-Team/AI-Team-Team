@@ -59,6 +59,8 @@ class ExecutionLifecycleTests(ActivityTestCase):
         self.assertIsNone(row.values["finished_at"])
         controls = self.records("execution_controls")
         self.assertEqual([(row.values["operation"], row.values["acknowledgement"]) for row in controls], [("suspend", "acknowledged")])
+        entry, = self.manager.list_agent_execution_history(self.person.agent_id)
+        self.assertEqual(entry.stop_status, "not_requested")
 
     async def test_unacknowledged_suspension_falls_back_to_supported_termination(self):
         binding = PausableExecutor(acknowledge=False)

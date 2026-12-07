@@ -1,10 +1,10 @@
-"""Host APIs use an explicit actor; model tools cannot select another owner."""
+"""Owner-scoped execution methods and Host-only lifecycle inspection."""
 
 from typing import Any
 
 from ...agent import Agent
 from ...activity.contracts import BackgroundTaskHandle, OperationScope
-from ...execution import TaskControlResult, TaskPage, TaskView
+from ...execution import ExecutionHistoryEntry, TaskControlResult, TaskPage, TaskView
 from ai_team_team.gated_reader import FileReadResult
 
 
@@ -25,6 +25,10 @@ class ExecutionAPI:
 
     def inspect_background_task(self, execution_id: str, *, actor: Agent) -> TaskView:
         return self._executions.inspect(execution_id, actor=actor)
+
+    def list_agent_execution_history(self, agent_id: str) -> tuple[ExecutionHistoryEntry, ...]:
+        """Read Host-only operational history for a retained, archived, or dead Agent."""
+        return self._executions.history_for_host(agent_id)
 
     async def read_background_task_result(self, execution_id: str, *, actor: Agent, start_line: int = 1,
                                           end_line: int | None = None, start_character: int = 1,

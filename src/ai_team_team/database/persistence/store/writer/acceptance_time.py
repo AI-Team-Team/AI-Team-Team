@@ -17,11 +17,12 @@ class AcceptanceTimeWriteMixin:
         bindings = snapshot.get("_acceptance_times", ())
         operations = tuple(snapshot.get("_operations", ()))
         if not bindings:
-            return operations, ()
+            return operations, (), ()
         if reader is None:
             raise StatePersistenceError("A timed domain commit has no registered clock source.")
         captured = {row.identity: row for row in snapshot.get("records", ())}
         timestamps = []
+        projections = []
         for binding in bindings:
             if read_receipt(session, binding.operation_id) is not None:
                 raise StatePersistenceError("An accepted transition cannot acquire a new acceptance time.")
@@ -40,6 +41,7 @@ class AcceptanceTimeWriteMixin:
                 changes = {name: value for name, value in row.values.items() if value != original.values[name]}
                 if changes:
                     session.execute(table.update().where(predicate).values(**changes))
+                projections.append((table, thaw(row.values)))
             if isinstance(binding.template, PreparedResourceApplication):
                 decision = records[0]
                 if decision.values["status"] == "applied":
@@ -48,15 +50,40 @@ class AcceptanceTimeWriteMixin:
                         raise StatePersistenceError("A timed model choice requires an active Agent projection.")
                     agent.model_alias = decision.values["selected_alias"]
                     agent.state_version = max(agent.state_version, operation.state_version)
-            else:
+                    projections.append((AgentModel.__table__, {"agent_id": agent.agent_id,
+                        "lifecycle_state": "active", "model_alias": agent.model_alias, "state_version": agent.state_version}))
+            elif binding.migration_request_id is not None:
                 migration = session.get(MigrationRequestModel, binding.migration_request_id)
                 if migration is None or migration.state_version < operation.state_version:
                     raise StatePersistenceError("Acceptance-time binding requires this transaction's migration projection.")
                 migration.data = {**migration.data, "resolved_at": reading.wall_time}
+                projections.append((MigrationRequestModel.__table__, {"request_id": migration.request_id,
+                    "state_version": migration.state_version, "data": migration.data}))
+            elif binding.retired_agent_id is not None:
+                expected = next((row for row in snapshot.get("agents", ())
+                                 if row["agent_id"] == binding.retired_agent_id), None)
+                agent = session.get(AgentModel, binding.retired_agent_id)
+                if (agent is None or expected is None or expected["lifecycle_state"] not in {"retained", "archived"}
+                        or agent.lifecycle_state != expected["lifecycle_state"] or agent.state_version < operation.state_version):
+                    raise StatePersistenceError("A frozen countdown requires this transaction's retired Agent projection.")
+                projections.append((AgentModel.__table__, {"agent_id": agent.agent_id,
+                    "lifecycle_state": expected["lifecycle_state"], "state_version": agent.state_version}))
+            else:
+                raise StatePersistenceError("The timed operation has no owner projection.")
             session.flush()
             operations = tuple(replace(item, record_digest=digest) if item is operation else item for item in operations)
             timestamps.append((binding.operation_id, reading))
-        return operations, tuple(timestamps)
+        return operations, tuple(timestamps), tuple(projections)
+
+    @staticmethod
+    def _verify_timed_projections(session, projections):
+        """Compare the final SQL values with the facts certified by the receipt."""
+        for table, expected in projections:
+            predicate = and_(*(column == expected[column.name] for column in table.primary_key))
+            statement = select(*(table.c[name] for name in expected)).where(predicate)
+            stored = session.execute(statement).mappings().one_or_none()
+            if stored is None or dict(stored) != expected:
+                raise StatePersistenceError(f"Final {table.name} values do not match the timed acceptance.")
 
     @staticmethod
     def _accepted_write(receipts, timestamps):

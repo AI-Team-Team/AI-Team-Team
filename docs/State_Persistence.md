@@ -116,6 +116,8 @@ Volatile commits bulk-check changed record groups without repeatedly replaying e
 
 Database validation falls back to the full reference after connection or database-version changes, out-of-band store mutations, unknown SQL effects, full snapshots, or unmodelled triggers.
 
+Before committing a timed receipt, the writer compares the final SQL projections with the accepted values after all transaction writes and triggers have run.
+
 Governance dependencies use mapped table names, and derived FTS exemptions recognize only complete known writer statements; a table-name mention in a literal, comment, or CTE never proves a write safe to ignore.
 
 Replacing an active writer's database file is rejected rather than reusing its old connection and validation baseline.

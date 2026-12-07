@@ -122,7 +122,7 @@ class StoreWriteMixin(
             self._sync_current_memberships(session, snapshot.get("records", ()), team_dependencies + snapshot.get("teams", []))
             self._sync_current_topology(session, snapshot.get("records", ()), team_dependencies + snapshot.get("teams", []))
             candidate = self._validation.prepare(session)
-            operations, timestamps = self._bind_acceptance_times(session, snapshot, acceptance_reader)
+            operations, timestamps, timed_projections = self._bind_acceptance_times(session, snapshot, acceptance_reader)
             receipts = write_receipts(session, operations)
             for receipt in receipts:
                 if read_receipt(session, receipt.operation_id) != receipt:
@@ -131,6 +131,7 @@ class StoreWriteMixin(
                 # A trigger on receipt insertion may affect earlier domain
                 # facts. Validate those effects before the real commit too.
                 candidate = self._validation.prepare(session)
+            self._verify_timed_projections(session, timed_projections)
             session.commit()
             self._validation.finish(None if timestamps else candidate)
             return self._accepted_write(receipts, timestamps)

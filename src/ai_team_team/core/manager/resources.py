@@ -7,7 +7,7 @@ from typing import Any
 from pathlib import Path
 from contextlib import contextmanager
 
-from ..exceptions import StateRestoreError
+from ..exceptions import StateRestoreError, ToolPermissionError
 
 
 @dataclass
@@ -46,6 +46,14 @@ class ResourceGate:
                 if not authority.active or authority.generation != self.generation:
                     raise PermissionError("The captured tool execution authority is no longer active.")
                 authority = authority.parent
+
+    def require_host(self) -> None:
+        """Require a Host call outside Agent activity and executor authority."""
+        self.check_authority()
+        manager = self.manager
+        if (manager._active_tool_agent.get() is not None or manager._activity.current.get() is not None
+                or manager._executions.current.get() is not None or self._authority.get() is not None):
+            raise ToolPermissionError("This operation requires Host authority.")
 
     @contextmanager
     def execution(self):

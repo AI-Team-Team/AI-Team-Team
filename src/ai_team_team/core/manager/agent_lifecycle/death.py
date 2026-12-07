@@ -4,20 +4,14 @@ import asyncio
 import contextvars
 from contextlib import AsyncExitStack
 
-from ai_team_team.core.exceptions import StateRestoreError, ToolPermissionError
+from ai_team_team.core.exceptions import StateRestoreError
 from ai_team_team.database.persistence.receipts import settle_commit
 
 from ..activity.values import capture, identifier
 
 
-def require_host(manager):
-    manager._resources.check_authority()
-    if manager._active_tool_agent.get() is not None or manager._activity.current.get() is not None or manager._executions.current.get() is not None:
-        raise ToolPermissionError("Only the Host may change an ordinary Agent's retained death state.")
-
-
 def preview(manager, agent_id):
-    require_host(manager)
+    manager._resources.require_host()
     agent = manager._agents_by_id[agent_id]
     if agent is manager.root_ai:
         raise ValueError("The Root Agent is protected from death.")
@@ -31,7 +25,7 @@ def preview(manager, agent_id):
 
 
 async def mark_dead(manager, agent_id, *, confirm):
-    require_host(manager)
+    manager._resources.require_host()
     manager._activity.check_open()
     description = preview(manager, agent_id)
     if type(confirm) is not bool or not confirm:

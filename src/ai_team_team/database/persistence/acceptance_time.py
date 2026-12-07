@@ -15,6 +15,7 @@ class AcceptanceTimeBinding:
     operation_id: str
     template: "PreparedAcceptanceTime | PreparedResourceApplication"
     migration_request_id: str | None = None
+    retired_agent_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,15 @@ class AcceptanceClockSource:
 
 
 @dataclass(frozen=True)
+class _CountdownRemainder:
+    deadline: float
+    captured_remaining: float
+
+    def sample(self, reading):
+        return min(self.captured_remaining, max(0.0, self.deadline - reading.monotonic))
+
+
+@dataclass(frozen=True)
 class PreparedAcceptanceTime:
     """Only numeric time anchors change after expensive preparation completes."""
 
@@ -88,19 +98,50 @@ class PreparedAcceptanceTime:
             allowed = {"resource_decisions": {"resolved_at": 0.0}}
         if len(records) > 3 or len({row.table_name for row in records}) != len(records):
             raise ValueError("Acceptance-time binding requires one position transition.")
-        prefix = f"ATT_ACCEPTANCE_TIME_{uuid.uuid4().hex}_"
-        values, fields, offsets = [], [], []
-        for row in sorted(records, key=lambda row: row.table_name):
+        adjustments = {}
+        for row in records:
             if row.table_name not in allowed:
                 raise ValueError("This record domain does not support acceptance-time binding.")
-            body = thaw(row.values)
+            adjustments[row.identity] = allowed[row.table_name]
+        return cls._prepare(records, adjustments)
+
+    @classmethod
+    def prepare_countdown_pause(cls, records, owner, deadlines):
+        """Prepare the owner's finite countdown values in the retirement receipt."""
+        adjustments = {}
+        for row in records:
+            if row.identity not in deadlines:
+                continue
+            deadline = deadlines[row.identity]
+            if (row.table_name not in {"sleep_plans", "notification_suppression"}
+                    or row.values["agent_id"] != owner or row.values["status"] != "active"
+                    or row.values["remaining_seconds"] is None or not math.isfinite(deadline)):
+                raise ValueError("Only a retiring Agent's active finite countdown may be frozen.")
+            adjustments[row.identity] = {
+                "remaining_seconds": _CountdownRemainder(deadline, row.values["remaining_seconds"]),
+                "sampled_at": 0.0,
+            }
+        if adjustments.keys() != deadlines.keys():
+            raise ValueError("A retirement countdown has no prepared record.")
+        return cls._prepare(records, adjustments)
+
+    @classmethod
+    def _prepare(cls, records, adjustments):
+        prefix = f"ATT_ACCEPTANCE_TIME_{uuid.uuid4().hex}_"
+        values, fields, offsets = [], [], []
+        bodies = [(row, thaw(row.values)) for row in records]
+        # Countdown records sort by stable identity before any re-bound field.
+        # Match record_digest even when the receipt includes other rows of one table.
+        bodies.sort(key=lambda pair: (pair[0].table_name, json.dumps(pair[1], sort_keys=True)))
+        for row, body in bodies:
             row_fields = {}
-            for name, offset in allowed[row.table_name].items():
+            for name, offset in adjustments.get(row.identity, {}).items():
                 if body[name] is not None:
                     row_fields[name] = offset
                     body[name] = f"{prefix}{len(offsets)}"
                     offsets.append(offset)
-            fields.append((row.identity, tuple(row_fields.items())))
+            if row_fields:
+                fields.append((row.identity, tuple(row_fields.items())))
             values.append((row.table_name, body))
         serialized = json.dumps(values, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False).encode()
@@ -118,22 +159,23 @@ class PreparedAcceptanceTime:
 
     def bind(self, reading):
         """Bind at final admission without another await or JSON deep copy."""
-        return self._bind_timestamp(reading.wall_time)
+        def sample(offset):
+            if isinstance(offset, _CountdownRemainder):
+                return offset.sample(reading)
+            return reading.wall_time + offset
 
-    def _bind_timestamp(self, timestamp):
-        timestamp = float(timestamp)
-        if not math.isfinite(timestamp) or not math.isfinite(timestamp + 600):
-            raise ValueError("An accepted transition requires a finite clock reading.")
-        fields = {key: dict(values) for key, values in self.fields}
-        records = tuple(DomainRecord(row.table_name, FrozenObject(tuple(
-            (name, timestamp + fields[row.identity][name] if name in fields[row.identity] else value)
-            for name, value in row.values.items()))) for row in self.records)
+        fields = {key: {name: sample(offset) for name, offset in values} for key, values in self.fields}
+        records = []
+        for row in self.records:
+            updated = fields.get(row.identity)
+            records.append(row if updated is None else DomainRecord(row.table_name, FrozenObject(tuple(
+                (name, updated.get(name, value)) for name, value in row.values.items()))))
         digest = hashlib.sha256()
         for part, offset in zip(self.parts, self.offsets):
             digest.update(part)
-            digest.update(json.dumps(timestamp + offset, allow_nan=False).encode())
+            digest.update(json.dumps(sample(offset), allow_nan=False).encode())
         digest.update(self.parts[-1])
-        return records, digest.hexdigest()
+        return tuple(records), digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -162,4 +204,4 @@ class PreparedResourceApplication:
         timestamp = max(reading.wall_time, row.values["resolved_at"])
         template = (self.expired if timestamp >= row.values["deadline"] or reading.monotonic >= self.monotonic_deadline
                     else self.applied)
-        return template._bind_timestamp(timestamp)
+        return template.bind(AcceptanceClockReading(timestamp, reading.monotonic))

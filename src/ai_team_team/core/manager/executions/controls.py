@@ -180,6 +180,10 @@ class ControlMixin:
             async with self.manager._activity.lock:
                 row = self.manager._records.index[("executions", (job.execution_id,))]
                 if row.values["status"] in TERMINAL:
+                    if acknowledged:
+                        confirmation = self.stop_acknowledgement_record(job, terminal=True)
+                        if confirmation is not None:
+                            await self.commit_outcome((confirmation,))
                     return self.control_result(row, "CANCELLED" if row.values["status"] == "cancelled" else "ALREADY_TERMINAL")
                 outcome = job.outcome_task
                 if outcome is not None and outcome.done():
@@ -201,14 +205,27 @@ class ControlMixin:
             else:
                 await job.finished.wait()
 
+    def stop_acknowledgement_record(self, job, *, terminal=False):
+        """Record the stop independently of any already accepted execution outcome."""
+        if job.control_id is None:
+            return None
+        control = self.manager._records.index[("execution_controls", (job.control_id,))]
+        if control.values["acknowledgement"] == "acknowledged":
+            return None
+        evidence = {"stopped": True}
+        if terminal:
+            evidence["terminal"] = True
+        return capture(self.manager, "execution_controls", control_id=job.control_id,
+            acknowledgement="acknowledged", acknowledged_at=self.clock.wall_time(), outcome_race=evidence)
+
     async def cancelled_records(self, job):
         previous = self.manager._records.index[("executions", (job.execution_id,))]
         records = [capture(self.manager, "executions", execution_id=job.execution_id,
             status="cancelled", outcome_unconfirmed=0, attention="required",
             finished_at=max(self.clock.wall_time(), previous.values["started_at"] or previous.values["created_at"]))]
-        if job.control_id:
-            records.append(capture(self.manager, "execution_controls", control_id=job.control_id,
-                acknowledgement="acknowledged", acknowledged_at=self.clock.wall_time(), outcome_race={"stopped": True}))
+        confirmation = self.stop_acknowledgement_record(job)
+        if confirmation is not None:
+            records.append(confirmation)
         notices, ids = self.notice_records(job, "cancelled")
         await self.commit_outcome((*records, *notices), notifications=ids)
         job.result = ToolResult(job.call_id, job.tool.name, "The execution was confirmed cancelled.",

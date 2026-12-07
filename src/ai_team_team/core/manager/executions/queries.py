@@ -1,13 +1,48 @@
-"""Owner-filtered task metadata and independently authorized, bounded results."""
+"""Owner-scoped task queries, Host lifecycle history, and authorized result reads."""
 
 import secrets
 
 from ai_team_team.core.activity.contracts import AgentTeamScope, PersonalScope
 from ai_team_team.core.exceptions import ToolArgumentError, ToolBusinessError
-from ai_team_team.core.execution import TaskPage, TaskView
+from ai_team_team.core.execution import ExecutionHistoryEntry, TaskPage, TaskView
 
 
 class QueryMixin:
+    def history_for_host(self, agent_id: str) -> tuple[ExecutionHistoryEntry, ...]:
+        manager = self.manager
+        manager._resources.require_host()
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            raise ValueError("Execution history requires a nonblank Agent ID.")
+        with manager._resources.mutation(), manager._snapshot_lock:
+            owner = manager._agents_by_id[agent_id]
+            if owner.lifecycle_state not in {"retained", "archived", "dead"}:
+                raise ValueError("This history query requires a retained, archived, or dead Agent.")
+            records = manager._records.snapshot()
+
+        executions = []
+        stop_confirmations = {}
+        for row in records:
+            values = row.values
+            if row.table_name == "executions" and values["agent_id"] == agent_id:
+                executions.append(values)
+            if (row.table_name == "execution_controls" and values["requester_agent_id"] == agent_id
+                    and values["operation"] == "stop"):
+                execution_id = values["execution_id"]
+                stop_confirmations[execution_id] = (
+                    stop_confirmations.get(execution_id, False) or values["acknowledgement"] == "acknowledged"
+                )
+        history = []
+        for values in sorted(executions, key=lambda item: (item["created_at"], item["execution_id"])):
+            execution_id = values["execution_id"]
+            confirmed = stop_confirmations.get(execution_id)
+            history.append(ExecutionHistoryEntry(
+                execution_id=execution_id, owner_agent_id=agent_id, execution_state=values["status"],
+                outcome_unconfirmed=bool(values["outcome_unconfirmed"]),
+                created_at=values["created_at"], started_at=values["started_at"], finished_at=values["finished_at"],
+                stop_status="not_requested" if confirmed is None else "confirmed" if confirmed else "unconfirmed",
+            ))
+        return tuple(history)
+
     def owned(self, execution_id, owner):
         row = self.manager._records.index.get(("executions", (execution_id,)))
         if row is None or row.values["agent_id"] != owner.agent_id:

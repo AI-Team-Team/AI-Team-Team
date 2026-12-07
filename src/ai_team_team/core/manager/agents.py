@@ -315,14 +315,15 @@ class AgentRegistry:
                     staged=True,
                 )
                 parent_loss, parent_changes = manager._topology.parent_loss_records(agent, lifecycle_event.event_id)
+                countdowns, deadlines = manager._activity.retirement_countdowns(agent_id)
                 dirty = manager._new_dirty_state()
                 dirty["agents"].add(agent_id)
                 dirty["libraries"].add(lib_id)
                 dirty["memory_events"].add(lifecycle_event.event_id)
                 dirty["teams"].update(parent_changes)
-                await manager._records.commit(parent_loss, dirty=dirty,
+                await manager._records.commit((*parent_loss, *countdowns), dirty=dirty,
                     operation_id=f"RETIRE-{lifecycle_event.event_id}", team_parents=parent_changes,
-                    agent_lifecycles={agent_id: state})
+                    agent_lifecycles={agent_id: state}, countdown_pause_deadlines=deadlines)
             except BaseException:
                 if lifecycle_event is not None and f"RETIRE-{lifecycle_event.event_id}" in manager._records.receipts:
                     raise
@@ -428,7 +429,7 @@ class AgentRegistry:
         agent = self.by_id.get(agent_id)
         if agent is None:
             raise KeyError(f"Unknown agent ID {agent_id!r}.")
-        async with agent.lifecycle_lock:
+        async with agent.lifecycle_lock, self.manager._activity.lock:
             return await self.reactivate_locked(agent_id, model_alias)
 
     async def reactivate_locked(self, agent_id: str, model_alias: str) -> Agent:
@@ -477,8 +478,8 @@ class AgentRegistry:
             raise
         finally:
             if lifecycle_event is not None and f"REACTIVATE-{lifecycle_event.event_id}" in manager._records.receipts:
-                manager._memory.resume_pending()
                 manager._activity.resume_owner_activity(agent_id)
+                manager._memory.resume_pending()
                 manager._topology.schedule_notices()
         manager._emit_callback(
             "on_system_event",

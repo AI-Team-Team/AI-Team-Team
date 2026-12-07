@@ -126,7 +126,35 @@ class DurableRecordService:
                 and row.values["leave_event_id"] is None))
         return dependency_closure(merge_records(prerequisites, captured), candidate)
 
-    async def commit(self, records, *, operation_id=None, notifications=(), dirty=None, allow_closing=False, agent_contexts=None, team_memberships=None, team_lifecycles=None, agent_registrations=None, team_proposals=None, team_parents=None, agent_models=None, broker_state=None, team_inboxes=None, governance_state=None, migration_state=None, read_compensations=(), authority_check=None, record_factory=None, bind_acceptance_time=None, agent_lifecycles=None, permission_changes=None, team_metadata=None, resource_application_deadline=None):
+    async def commit(
+        self,
+        records,
+        *,
+        operation_id=None,
+        notifications=(),
+        dirty=None,
+        allow_closing=False,
+        agent_contexts=None,
+        team_memberships=None,
+        team_lifecycles=None,
+        agent_registrations=None,
+        team_proposals=None,
+        team_parents=None,
+        agent_models=None,
+        broker_state=None,
+        team_inboxes=None,
+        governance_state=None,
+        migration_state=None,
+        read_compensations=(),
+        authority_check=None,
+        record_factory=None,
+        bind_acceptance_time=None,
+        agent_lifecycles=None,
+        permission_changes=None,
+        team_metadata=None,
+        resource_application_deadline=None,
+        countdown_pause_deadlines=None,
+    ):
         """Commit a domain delta without flushing unrelated queued changes.
 
         Notification dispatch contains IDs and transition metadata only. A
@@ -135,6 +163,14 @@ class DurableRecordService:
         """
         manager = self.manager
         timed_resource_application = resource_application_deadline is not None
+        retired_agent_id = None
+        if countdown_pause_deadlines:
+            retiring = [owner for owner, state in (agent_lifecycles or {}).items() if state in {"retained", "archived"}]
+            if (len(retiring) != 1 or len(agent_lifecycles) != 1 or bind_acceptance_time is not None
+                    or record_factory is not None or timed_resource_application):
+                raise ValueError("Countdown freezing requires its own retirement commit.")
+            retired_agent_id = retiring[0]
+            countdown_pause_deadlines = dict(countdown_pause_deadlines)
         from .agent_lifecycle.publication import validate_changes, library_state
         lifecycle_aliases = validate_changes(manager, agent_lifecycles)
         lifecycle_aliases.update({owner: alias for owner, (alias, _client) in (agent_models or {}).items() if owner in lifecycle_aliases})
@@ -235,6 +271,10 @@ class DurableRecordService:
                 elif timed_resource_application:
                     from ai_team_team.database.persistence.acceptance_time import PreparedResourceApplication
                     time_template = await asyncio.to_thread(PreparedResourceApplication.prepare, records, resource_application_deadline)
+                elif retired_agent_id is not None:
+                    from ai_team_team.database.persistence.acceptance_time import PreparedAcceptanceTime
+                    time_template = await asyncio.to_thread(PreparedAcceptanceTime.prepare_countdown_pause,
+                        records, retired_agent_id, countdown_pause_deadlines)
                 if operation_id in self.receipts:
                     previous, _previous_records = self.receipts[operation_id]
                     if previous.record_digest != digest:
@@ -389,11 +429,12 @@ class DurableRecordService:
                         if time_template is not None:
                             from ai_team_team.database.persistence.acceptance_time import AcceptanceTimeBinding
                             migration_request_id = None
-                            if not timed_resource_application and len(dirty["migration_requests"]) != 1:
-                                raise ValueError("A timed position commit requires one migration request.")
-                            if not timed_resource_application:
+                            if bind_acceptance_time is not None:
+                                if len(dirty["migration_requests"]) != 1:
+                                    raise ValueError("A timed position commit requires one migration request.")
                                 migration_request_id = next(iter(dirty["migration_requests"]))
-                            snapshot["_acceptance_times"] = (AcceptanceTimeBinding(operation_id, time_template, migration_request_id),)
+                            snapshot["_acceptance_times"] = (AcceptanceTimeBinding(operation_id, time_template,
+                                migration_request_id=migration_request_id, retired_agent_id=retired_agent_id),)
                             future = asyncio.wrap_future(manager._persistence.submit(manager.db_path, snapshot,
                                 acceptance_clock=manager._activity.clock))
                         else:

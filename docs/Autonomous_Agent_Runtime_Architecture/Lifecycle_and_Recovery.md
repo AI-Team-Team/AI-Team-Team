@@ -136,6 +136,12 @@ The death of one member supplies no decision about other members' work or lifecy
 
 Retain/archive retirement provides an explicit reversible lifecycle path with stable-alias reactivation.
 
+The retirement receipt samples each finite sleep or notification-suppression countdown at acceptance and commits the remaining duration in the same transaction as the lifecycle change.
+
+Recovery preserves frozen durations for inactive owners, and reactivation establishes fresh monotonic deadlines from those durations.
+
+The countdowns accrue elapsed time from accepted reactivation even when a pending death transition delays wake or suppression-expiry scheduling.
+
 Terminal death preserves a different commitment, so the retained identity can support history and evidence while remaining permanently ineligible for activity.
 
 ## Shutdown

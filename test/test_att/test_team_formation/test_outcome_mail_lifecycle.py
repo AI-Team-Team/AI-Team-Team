@@ -66,10 +66,12 @@ class FormationOutcomeMailTests(ActivityTestCase):
             activity = ObservedLock(manager._activity.lock)
             with patch.object(manager._activity, "lock", activity):
                 async with activity:
+                    reactivation = asyncio.create_task(manager.reactivate_agent(inactive.agent_id, "fixture"))
+                    await activity.wait_for_attempt(reactivation)
                     creation = asyncio.create_task(manager.create_team_from_formation(request.request_id,
                         actor=self.root, proposal_revision=1))
                     await activity.wait_for_attempt(creation)
-                    await manager.reactivate_agent(inactive.agent_id, "fixture")
+                await reactivation
                 with self.assertRaisesRegex(ValueError, "eligible founding membership changed"):
                     await creation
 

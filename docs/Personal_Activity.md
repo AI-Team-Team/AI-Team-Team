@@ -226,7 +226,7 @@ Durable sessions require an explicit database path; intentionally volatile recei
 
 Restoration validates detached state and managed files, commits required recovery facts, publishes the new runtime, and only then schedules eligible people and timers.
 
-Saved sleep and timed-suppression remainders resume from restoration start without consuming offline time.
+For an active Agent, saved sleep and timed-suppression remainders resume from restoration start without consuming offline time.
 
 An admitted timer handoff excludes restore through its local lock waits and receipt settlement, while dormant timers wait for publication or rollback.
 
@@ -239,6 +239,10 @@ The Host must reacquire current objects, using `manager.root_ai` or its active A
 Host-confirmed Agent death is terminal, retains personal history and private artifacts, closes current relationships, and settles outstanding personal observers even if no worker started.
 
 `reactivate_agent()` applies only to retained or archived identities.
+
+Retiring an Agent with `retain` or `archive` freezes the remaining sleep and timed notification-suppression durations at the accepted retirement.
+
+Reactivation resumes those countdowns from their saved durations, including after a restart during retirement.
 
 Advanced episodic memory remains optional and disabled by default; personal activity and voting do not depend on indexing.
 
