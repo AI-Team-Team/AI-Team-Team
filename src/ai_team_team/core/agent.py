@@ -4,6 +4,8 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, List, Dict, Optional, Tuple, Any
 
+from .memory.sanitization import TransientObservation, sanitize_working_context_message
+
 if TYPE_CHECKING:
     from .formation import TeamFormationRequest
     from .manager import ATTManager
@@ -83,11 +85,13 @@ class Agent:
     @asynccontextmanager
     async def invocation_guard(self):
         """Atomically starts one serialized invocation against lifecycle changes."""
-        async with self.lifecycle_lock:
-            if self.lifecycle_state != "active":
-                raise RuntimeError("Inactive agents cannot execute model calls.")
-            await self.lock.acquire()
+        # A queued invocation must not retain the lifecycle gate while waiting
+        # for the current invocation, whose chat/relationship tools need it.
+        await self.lock.acquire()
         try:
+            async with self.lifecycle_lock:
+                if self.lifecycle_state != "active":
+                    raise RuntimeError("Inactive agents cannot execute model calls.")
             yield
         finally:
             self.lock.release()
@@ -98,7 +102,8 @@ class Agent:
         for message in self.messages:
             identity = id(message)
             if identity not in self._history_seen_ids:
-                self.message_history.append(message)
+                self.message_history.append(sanitize_working_context_message(message)
+                                            if isinstance(message, TransientObservation) else message)
                 self._history_seen_ids.add(identity)
                 if manager is not None:
                     team = manager._active_team.get()
@@ -113,7 +118,8 @@ class Agent:
         """Appends to the model window and the complete persistent history."""
         self.sync_message_history()
         self.messages.append(message)
-        self.message_history.append(message)
+        self.message_history.append(sanitize_working_context_message(message)
+                                    if isinstance(message, TransientObservation) else message)
         self._history_seen_ids.add(id(message))
         manager = self._manager
         if manager is not None:
@@ -145,6 +151,7 @@ class Agent:
         unanimous_acceptance_action: str = "require_confirmation",
         late_join_policy: str = "disabled",
         task: Optional[str] = None,
+        parent: Any = None,
     ) -> "AgentTeam | TeamFormationRequest":
         """Allows this agent to launch a dynamic sub-team (Level $N$)."""
         return manager.create_agent_team(
@@ -164,4 +171,5 @@ class Agent:
             unanimous_acceptance_action=unanimous_acceptance_action,
             late_join_policy=late_join_policy,
             task=task,
+            parent=parent,
         )

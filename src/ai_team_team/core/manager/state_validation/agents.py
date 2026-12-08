@@ -1,10 +1,10 @@
 """Agent reference and runtime-binding validation for restored state."""
 
-import json
 import uuid
 from typing import Any, Dict, Set, Tuple
 
 from ...exceptions import StateRestoreError
+from ..activity.persisted_context import decode_last_context
 from .payload import StateValidationPayload
 
 
@@ -36,6 +36,7 @@ def validate_agents(
             "active",
             "retained",
             "archived",
+            "dead",
         }:
             raise StateRestoreError(
                 f"Agent {row.get('agent_id')!r} has an invalid lifecycle state."
@@ -60,41 +61,16 @@ def validate_agents(
             "Every active persisted agent must reference an explicit model alias."
         )
 
-    missing_aliases = sorted(
-        {
-            row.get("model_alias")
-            for row in payload.agents
-            if row.get("lifecycle_state") == "active"
-            if row.get("model_alias") != "default"
-            and (
-                row.get("model_alias") not in manager.llm_clients
-                and not (
-                    manager.generator_handler and row.get("model_alias") in payload.model_configs
-                )
-            )
-        }
-    )
+    required_aliases = {row["model_alias"] for row in payload.agents if row["agent_id"] in active_agent_ids}
+    missing_aliases = sorted(alias for alias in required_aliases if alias != "default"
+        and not manager._runtime.has_model_binding(alias, model_configs=payload.model_configs))
     if missing_aliases:
         raise StateRestoreError(
             "Missing runtime bindings for model aliases: " + ", ".join(missing_aliases)
         )
-    has_default_binding = bool("default" in manager.llm_clients or manager.generator_handler)
-    if (
-        any(
-            row.get("model_alias") == "default"
-            for row in payload.agents
-            if row.get("lifecycle_state") == "active"
-        )
-        and not has_default_binding
-    ):
+    if "default" in required_aliases and not manager._runtime.has_model_binding("default", model_configs=payload.model_configs):
         raise StateRestoreError("No runtime binding is available for the default model alias.")
     for row in payload.agents:
-        if row.get("last_context"):
-            try:
-                json.loads(row["last_context"])
-            except Exception as exc:
-                raise StateRestoreError(
-                    f"Agent {row['name']!r} has invalid last_context JSON."
-                ) from exc
+        decode_last_context(row.get("last_context"), row["agent_id"])
 
     return agent_id_set, active_agent_ids, root_id

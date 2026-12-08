@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, Iterable, Set
 
-from ai_team_team.doc_library import DocumentLibrary
+from ai_team_team.library_paths import file_namespace, normalize_path
 
 from ...exceptions import StateRestoreError
 from ...formation import (
@@ -19,13 +19,21 @@ from ...formation import (
     TeamFormationStatus,
     UnanimousAcceptanceAction,
 )
+from ...membership import MEMBERSHIP_VOTE_MAIL
+
+
+def _formation_authority_survives(proposal, dead_agent_ids, dissolved_team_ids):
+    """Immutable authorities may be temporarily unavailable or permanently lost."""
+    return (proposal.initiator_agent_id not in dead_agent_ids
+            and proposal.parent_agent_id not in dead_agent_ids
+            and proposal.parent_team_id not in dissolved_team_ids
+            and (proposal.creator_kind != "agent_team" or proposal.creator_id not in dissolved_team_ids))
 
 
 def validate_formations(
     manager: Any,
     payload: Any,
     agent_ids: Set[str],
-    _active_agent_ids: Set[str],
     team_ids: Set[str],
 ) -> None:
     try:
@@ -90,6 +98,8 @@ def validate_formations(
         invitation_map.setdefault(invitation.request_id, []).append(invitation)
 
     team_rows = {row["team_id"]: row for row in payload.teams}
+    dead_agent_ids = {row["agent_id"] for row in payload.agents if row["lifecycle_state"] == "dead"}
+    dissolved_team_ids = {team_id for team_id, row in team_rows.items() if row.get("lifecycle_state") == "dissolved"}
     for request in requests:
         if request.initiator_agent_id not in agent_ids:
             raise StateRestoreError(
@@ -118,10 +128,8 @@ def validate_formations(
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has a missing AgentTeam creator."
             )
-        elif request.parent_team_id != request.creator_id:
-            raise StateRestoreError(
-                f"Formation {request.request_id!r} has inconsistent AgentTeam creator provenance."
-            )
+        if request.parent_agent_id is not None and (request.parent_agent_id not in agent_ids or request.parent_team_id is not None):
+            raise StateRestoreError("A formation has an invalid explicit Agent parent.")
         if request.parent_team_id is not None and request.parent_team_id not in team_ids:
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has a missing intended parent."
@@ -185,7 +193,12 @@ def validate_formations(
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has an inconsistent current revision snapshot."
             )
-        _validate_request_configuration(manager, payload, request)
+        _validate_request_configuration(
+            manager, payload, request,
+            require_binding=_formation_authority_survives(request, dead_agent_ids, dissolved_team_ids) and request.status in {
+                TeamFormationStatus.COLLECTING_RESPONSES, TeamFormationStatus.READY_FOR_CONFIRMATION,
+            },
+        )
         all_accepted = all(
             item.attitude is InvitationAttitude.ACCEPTED for item in actual_invitees
         )
@@ -410,8 +423,16 @@ def validate_formations(
         revision_map,
         agent_ids,
         team_ids,
+        dead_agent_ids=dead_agent_ids,
+        dissolved_team_ids=dissolved_team_ids,
     )
-    _validate_agent_inboxes(payload.agent_inboxes, agent_ids)
+    membership_proposals = {
+        (team["team_id"], proposal["proposal_id"])
+        for team in payload.teams
+        for proposal in team.get("proposals", ())
+        if "ballot_visibility" in proposal.get("proposed_details", {})
+    }
+    _validate_agent_inboxes(payload.agent_inboxes, agent_ids, membership_proposals)
 
 
 def _validate_revision_snapshot(
@@ -453,6 +474,7 @@ def _validate_revision_snapshot(
         or historical.creator_kind != current.creator_kind
         or historical.creator_id != current.creator_id
         or historical.parent_team_id != current.parent_team_id
+        or historical.parent_agent_id != current.parent_agent_id
     ):
         raise StateRestoreError(
             "A formation revision changed immutable creator or initiator provenance."
@@ -472,7 +494,7 @@ def _validate_revision_snapshot(
             raise StateRestoreError("A formation revision references a missing Agent creator.")
     elif historical.creator_id not in team_ids:
         raise StateRestoreError("A formation revision references a missing AgentTeam creator.")
-    _validate_request_configuration(manager, payload, historical)
+    _validate_request_configuration(manager, payload, historical, require_binding=False)
     return historical
 
 
@@ -484,6 +506,9 @@ def _validate_drafts(
     revision_map: Dict[tuple[str, int], TeamFormationRevision],
     agent_ids: Set[str],
     team_ids: Set[str],
+    *,
+    dead_agent_ids: Set[str],
+    dissolved_team_ids: Set[str],
 ) -> None:
     revisions_by_source_draft: Dict[str, list[TeamFormationRevision]] = {}
     for revision in revision_map.values():
@@ -521,18 +546,9 @@ def _validate_drafts(
                 raise StateRestoreError("A revision draft references a missing request revision.")
             if request.initiator_agent_id != draft.initiator_agent_id:
                 raise StateRestoreError("A revision draft has a different initiating Agent.")
-            if request.parent_team_id is None:
-                if draft.creator_kind != "agent":
-                    raise StateRestoreError(
-                        "A standalone revision draft has invalid creator provenance."
-                    )
-            elif (
-                draft.creator_kind != "agent_team"
-                or draft.creator_id != request.parent_team_id
-            ):
-                raise StateRestoreError(
-                    "A revision draft does not use the immutable creator AgentTeam."
-                )
+            if (draft.creator_kind, draft.creator_id, draft.parent_team_id, draft.parent_agent_id) != (
+                    request.creator_kind, request.creator_id, request.parent_team_id, request.parent_agent_id):
+                raise StateRestoreError("A revision candidate changed immutable creator or explicit parent provenance.")
             revision = revision_map.get((draft.request_id, draft.base_revision))
             if (
                 revision is None
@@ -544,27 +560,12 @@ def _validate_drafts(
             FormationDraftStatus.PUBLISHED,
         } and draft.candidate is None:
             raise StateRestoreError("A publishable formation draft has no candidate.")
-        if draft.status in {
-            FormationDraftStatus.PENDING,
-            FormationDraftStatus.RUNNING,
-            FormationDraftStatus.FAILED,
-            FormationDraftStatus.CANCELLED,
-        } and draft.candidate is not None:
-            raise StateRestoreError(
-                "An unfinished formation draft unexpectedly contains a candidate."
-            )
-        if draft.creator_team_id is not None and (
-            draft.status in {
-                FormationDraftStatus.READY,
-                FormationDraftStatus.PUBLISHED,
-            }
-            or (
-                draft.status is FormationDraftStatus.STALE
-                and draft.candidate is not None
-            )
-        ):
-            if not draft.source_discussion_id or not draft.participant_agent_ids:
-                raise StateRestoreError("A team-deliberated draft lacks discussion provenance.")
+        if draft.participant_agent_ids != [draft.initiator_agent_id]:
+            raise StateRestoreError("An optional candidate is authored by its initiator, not a compulsory team electorate.")
+        if draft.parent_team_id is not None and draft.parent_team_id not in team_ids:
+            raise StateRestoreError("A candidate's explicit parent is missing.")
+        if draft.parent_agent_id is not None and (draft.parent_agent_id not in agent_ids or draft.parent_team_id is not None):
+            raise StateRestoreError("A candidate's explicit Agent parent is missing or conflicting.")
         if draft.candidate is not None:
             candidate = draft.candidate
             if len(candidate.existing_member_ids) != len(
@@ -589,6 +590,8 @@ def _validate_drafts(
                 manager,
                 payload,
                 candidate,
+                require_binding=draft.status is FormationDraftStatus.READY
+                and _formation_authority_survives(draft, dead_agent_ids, dissolved_team_ids),
             )
             if draft.request_id is not None and draft.status is FormationDraftStatus.READY:
                 current = request_map[draft.request_id]
@@ -623,7 +626,8 @@ def _validate_drafts(
             if (
                 source.proposal_snapshot["creator_kind"] != draft.creator_kind
                 or source.proposal_snapshot["creator_id"] != draft.creator_id
-                or source.proposal_snapshot["parent_team_id"] != draft.creator_team_id
+                or source.proposal_snapshot["parent_team_id"] != draft.parent_team_id
+                or source.proposal_snapshot["parent_agent_id"] != draft.parent_agent_id
             ):
                 raise StateRestoreError(
                     "A published draft has inconsistent creator provenance."
@@ -631,7 +635,7 @@ def _validate_drafts(
             if _candidate_material_content(draft.candidate) != {
                 key: value
                 for key, value in source.proposal_snapshot.items()
-                if key not in {"creator_kind", "creator_id", "parent_team_id"}
+                if key not in {"creator_kind", "creator_id", "parent_team_id", "parent_agent_id"}
             }:
                 raise StateRestoreError(
                     "A published draft candidate does not match its immutable revision."
@@ -656,7 +660,7 @@ def _validate_drafts(
             if base is None or _candidate_material_content(draft.candidate) != {
                 key: value
                 for key, value in base.proposal_snapshot.items()
-                if key not in {"creator_kind", "creator_id", "parent_team_id"}
+                if key not in {"creator_kind", "creator_id", "parent_team_id", "parent_agent_id"}
             }:
                 raise StateRestoreError(
                     "A published revision draft without a successor is not a valid no-op."
@@ -684,6 +688,8 @@ def _validate_draft_candidate_configuration(
     manager: Any,
     payload: Any,
     candidate: Any,
+    *,
+    require_binding: bool,
 ) -> None:
     request = TeamFormationRequest(
         request_id="__draft_validation__",
@@ -709,19 +715,21 @@ def _validate_draft_candidate_configuration(
         created_at=0.0,
         updated_at=0.0,
     )
-    _validate_request_configuration(manager, payload, request)
+    _validate_request_configuration(manager, payload, request, require_binding=require_binding)
 
 
 def _validate_request_configuration(
     manager: Any,
     payload: Any,
     request: TeamFormationRequest,
+    *,
+    require_binding: bool,
 ) -> None:
     if request.member_configs is not None and request.roles_and_presets is not None:
         raise StateRestoreError(
             f"Formation {request.request_id!r} has conflicting new-Agent specifications."
         )
-    available_aliases = set(manager.llm_clients) | set(payload.model_configs) | {"default"}
+    aliases = set()
     for role, config in (request.member_configs or {}).items():
         if not isinstance(role, str) or not role:
             raise StateRestoreError(
@@ -733,12 +741,10 @@ def _validate_request_configuration(
                 f"Formation {request.request_id!r} has unknown member fields: {sorted(unknown)}."
             )
         alias = config.get("model")
-        if alias is not None and (
-            not isinstance(alias, str) or not alias or alias not in available_aliases
-        ):
-            raise StateRestoreError(
-                f"Formation {request.request_id!r} has an unavailable model alias."
-            )
+        if alias is not None:
+            if not isinstance(alias, str) or not alias.strip():
+                raise StateRestoreError(f"Formation {request.request_id!r} has an invalid model alias.")
+            aliases.add(alias)
         for field in ("role_description", "system_instructions"):
             if field in config and not isinstance(config[field], str):
                 raise StateRestoreError(
@@ -754,28 +760,39 @@ def _validate_request_configuration(
             not isinstance(role, str)
             or not role
             or not isinstance(alias, str)
-            or not alias
-            or alias not in available_aliases
+            or not alias.strip()
         ):
             raise StateRestoreError(
-                f"Formation {request.request_id!r} has unavailable role model data."
+                f"Formation {request.request_id!r} has invalid role model data."
             )
+        aliases.add(alias)
+    if require_binding and (missing := manager._team_creation.missing_creation_model_bindings(
+            aliases, model_configs=payload.model_configs)):
+        raise StateRestoreError(
+            f"Formation {request.request_id!r} has unavailable model aliases: " + ", ".join(sorted(missing))
+        )
+    initial_paths = []
     for path, content in (request.initial_docs or {}).items():
         if not isinstance(path, str) or not isinstance(content, str):
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has invalid initial documents."
             )
         try:
-            DocumentLibrary._normalize_path(path, allow_root=False)
+            initial_paths.append(normalize_path(path, allow_root=False))
         except (PermissionError, ValueError) as exc:
             raise StateRestoreError(
                 f"Formation {request.request_id!r} has an unsafe initial document path."
             ) from exc
+    try:
+        file_namespace(initial_paths)
+    except ValueError as exc:
+        raise StateRestoreError(f"Formation {request.request_id!r} has conflicting initial document paths.") from exc
 
 
 def _validate_agent_inboxes(
     inboxes: Dict[str, Iterable[Dict[str, Any]]],
     agent_ids: Set[str],
+    membership_proposals: Set[tuple[str, str]],
 ) -> None:
     message_ids = set()
     for agent_id, rows in inboxes.items():
@@ -793,3 +810,9 @@ def _validate_agent_inboxes(
             if message.message_id in message_ids:
                 raise StateRestoreError("Agent inbox message IDs are duplicated.")
             message_ids.add(message.message_id)
+            if message.message_type == MEMBERSHIP_VOTE_MAIL:
+                reference = message.payload
+                if (set(reference) != {"team_id", "proposal_id"}
+                        or any(type(value) is not str or not value for value in reference.values())
+                        or (reference["team_id"], reference["proposal_id"]) not in membership_proposals):
+                    raise StateRestoreError("Membership voting mail has an invalid proposal reference.")

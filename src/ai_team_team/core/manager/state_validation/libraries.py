@@ -2,6 +2,8 @@
 
 from typing import Any, Dict, Set, Tuple
 
+from ai_team_team.library_paths import file_namespace
+
 from ...exceptions import StateRestoreError
 from .payload import StateValidationPayload
 
@@ -16,6 +18,12 @@ def validate_libraries(
     library_ids = [row.get("lib_id") for row in payload.libraries]
     if None in library_ids or len(library_ids) != len(set(library_ids)):
         raise StateRestoreError("DocLib identifiers are missing or duplicated.")
+    for lib_id in library_ids:
+        _validate_library_id(lib_id)
+    try:
+        file_namespace(library_ids)
+    except ValueError as exc:
+        raise StateRestoreError(f"Invalid DocLib directory namespace: {exc}") from exc
     library_id_set = set(library_ids)
     library_kind_by_id: Dict[str, str] = {}
     library_row_by_id = {row["lib_id"]: row for row in payload.libraries}
@@ -24,7 +32,6 @@ def validate_libraries(
 
     for row in payload.libraries:
         lib_id = row["lib_id"]
-        _validate_library_id(lib_id)
         kind = row.get("library_kind")
         library_kind_by_id[lib_id] = kind
         if kind == "team":
@@ -85,7 +92,7 @@ def _validate_private_library(
         for agent_row in payload.agents
         if agent_row.get("agent_id") == owner_agent_id
     )
-    if row.get("lifecycle_state") != owner_state:
+    if (owner_state == "dead" and row.get("lifecycle_state") not in {"retained", "archived"}) or (owner_state != "dead" and row.get("lifecycle_state") != owner_state):
         raise StateRestoreError(f"Private DocLib {lib_id!r} lifecycle does not match its owner.")
     return owner_agent_id
 
@@ -94,12 +101,19 @@ def _validate_library_files(manager: Any, row: dict) -> Dict[str, str]:
     lib_id = row["lib_id"]
     normalized_files: Dict[str, str] = {}
     for path, content in row.get("files", {}).items():
-        clean = manager._normalize_library_file_path(path)
-        if clean in normalized_files:
-            raise StateRestoreError(f"DocLib {lib_id!r} contains duplicate file path {clean!r}.")
+        try:
+            clean = manager._normalize_library_file_path(path)
+        except PermissionError as exc:
+            raise StateRestoreError(f"DocLib {lib_id!r} contains an invalid file path.") from exc
+        if clean != path:
+            raise StateRestoreError(f"DocLib {lib_id!r} contains a non-canonical file path {path!r}.")
         if not isinstance(content, str):
             raise StateRestoreError(f"DocLib file {lib_id}:{clean} has non-text content.")
         normalized_files[clean] = content
+    try:
+        file_namespace(normalized_files)
+    except ValueError as exc:
+        raise StateRestoreError(f"Invalid DocLib {lib_id!r} namespace: {exc}") from exc
     return normalized_files
 
 

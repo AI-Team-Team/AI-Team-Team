@@ -23,7 +23,7 @@ from ai_team_team.gated_reader import (
 )
 from ai_team_team.tool import Tool
 
-from ..adapters import HandlerClientAdapter
+from ..adapters import HandlerClientAdapter, ManagerDefaultClientAdapter, _read_native_tool_capability
 from ..agent import Agent
 from ..team import AgentTeam
 
@@ -45,10 +45,17 @@ class RuntimeRegistry:
         schema: Optional[Any] = None,
         *,
         memory_capture: str = "metadata_only",
+        execution_contract: Optional[Any] = None,
+        executor: str = "callable",
+        resource_resolver: Optional[Callable[..., Any]] = None,
+        retry_safe: bool = False,
+        result_storage: str = "protected",
     ):
         """Registers a custom utility tool to all teams."""
         manager = self.manager
-        tool = Tool(name, description, func, schema, memory_capture=memory_capture)
+        tool = Tool(name, description, func, schema, memory_capture=memory_capture, execution_contract=execution_contract,
+                    executor=executor, resource_resolver=resource_resolver, retry_safe=retry_safe, result_storage=result_storage)
+        manager._executions.validate_binding(tool)
         manager.global_tools[tool.name] = tool
         # Bind to existing teams
         for team in manager.teams.values():
@@ -72,10 +79,11 @@ class RuntimeRegistry:
             raise ValueError("Model alias must be a non-empty string.")
         if not isinstance(config, dict):
             raise ValueError("Model configuration must be a dictionary.")
-        manager.model_configs[name] = dict(config)
-        if client is not None:
-            manager.register_llm_client(name, client)
-        manager._auto_save(configs=True)
+        with manager._resources.mutation():
+            if client is not None:
+                manager.register_llm_client(name, client)
+            manager.model_configs[name] = dict(config)
+            manager._auto_save(configs=True)
 
     def register_llm_client(self, alias: str, client: Any) -> None:
         """Binds one stable alias to one runtime client identity."""
@@ -103,6 +111,29 @@ class RuntimeRegistry:
         """Registers a global callback handler for generating text from a model alias."""
         manager = self.manager
         manager.generator_handler = handler
+
+    def _generator_binds_alias(self, alias: str, model_configs: Mapping[str, Any] | None = None) -> bool:
+        manager = self.manager
+        configs = manager.model_configs if model_configs is None else model_configs
+        return callable(manager.generator_handler) and (alias == "default" or alias in configs)
+
+    def has_model_binding(self, alias: str, *, model_configs: Mapping[str, Any] | None = None) -> bool:
+        """Check a stable alias against live providers and the relevant configuration."""
+        return self.manager.llm_clients.get(alias) is not None or self._generator_binds_alias(alias, model_configs)
+
+    def client_for_alias(self, alias: str) -> Any:
+        """Resolve a configured alias through the same rule used to validate it."""
+        manager = self.manager
+        client = manager.llm_clients.get(alias)
+        if client is not None:
+            return client
+        if not self._generator_binds_alias(alias):
+            return None
+        if alias == "default":
+            return ManagerDefaultClientAdapter(manager)
+        adapter = HandlerClientAdapter(alias, manager.generator_handler)
+        adapter._supports_native = manager.model_configs[alias].get("supports_native_tool_calling") is True
+        return adapter
 
     def register_token_counter(
         self,
@@ -308,8 +339,6 @@ class RuntimeRegistry:
     def resolve_model_alias(self, llm_client: Any) -> str:
         """Returns a stable alias or fails instead of collapsing to default."""
         manager = self.manager
-        from ..adapters import ManagerDefaultClientAdapter
-
         if isinstance(llm_client, ManagerDefaultClientAdapter):
             return "default"
         if isinstance(llm_client, HandlerClientAdapter):
@@ -339,6 +368,11 @@ class RuntimeRegistry:
     def resolve_runtime_model_alias(self, llm_client: Any) -> str:
         """Resolves operational budgets without making an alias persistable."""
         manager = self.manager
+        if isinstance(llm_client, ManagerDefaultClientAdapter) and manager.generator_handler is None:
+            forwarded = manager.root_ai.llm_client
+            if forwarded is llm_client or isinstance(forwarded, ManagerDefaultClientAdapter):
+                raise ValueError("The default adapter has no concrete model binding.")
+            return self.resolve_runtime_model_alias(forwarded)
         try:
             return manager.resolve_model_alias(llm_client)
         except ValueError:
@@ -346,17 +380,30 @@ class RuntimeRegistry:
                 return "default"
             return "unregistered"
 
+    def provider_binding(self, client):
+        """Resolve the quota alias and concrete provider together."""
+        if isinstance(client, ManagerDefaultClientAdapter):
+            if self.manager.generator_handler is not None:
+                client = HandlerClientAdapter("default", self.manager.generator_handler)
+                client._supports_native = self.manager.model_configs.get("default", {}).get("supports_native_tool_calling") is True
+            else:
+                client = self.manager.root_ai.llm_client
+                if isinstance(client, ManagerDefaultClientAdapter):
+                    raise ValueError("The default adapter has no concrete provider.")
+        return self.resolve_runtime_model_alias(client), client
+
     def register_preset(
         self, name: str, description: str, system_instructions: str, roles: List[Tuple[str, str]]
     ):
         """Registers a custom dynamic committee preset."""
         manager = self.manager
-        manager.presets[name] = {
-            "description": description,
-            "system_instructions": system_instructions,
-            "roles": roles,
-        }
-        manager._auto_save(configs=True)
+        with manager._resources.mutation():
+            manager.presets[name] = {
+                "description": description,
+                "system_instructions": system_instructions,
+                "roles": roles,
+            }
+            manager._auto_save(configs=True)
 
     def get_preset(self, name: str) -> dict:
         manager = self.manager
@@ -390,19 +437,31 @@ class RuntimeRegistry:
                 "list_entities", "search_entities", "inspect_entity",
                 "list_agent_inbox", "mark_agent_inbox_read", "open_agent_mail",
                 "submit_governance_choice", "list_governance_requests",
+                "propose_team_formation", "prepare_team_formation_draft", "inspect_team_formation_draft",
+                "publish_team_formation_draft", "create_team_from_formation", "revise_team_formation",
+                "abandon_team_formation", "decide_team_formation_late_join", "inspect_migration_request",
+                "list_health_incidents", "inspect_health_incident", "claim_health_incident", "acknowledge_health_incident",
                 "inspect_team_formation", "respond_team_invitation",
                 "list_private_files", "read_private_file", "write_private_file",
                 "delete_private_file", "move_private_file", "search_memories",
-                "recall_memory", "keep_memory_in_context", "forget_memory",
+                "recall_memory", "keep_memory_in_context", "forget_memory", "list_public_libraries",
             }
             tools = {
                 name: tool
                 for name, tool in get_default_tools(manager.tools_context, agent).items()
                 if name in personal_names
             }
+            tools.update({name: tool for name, tool in manager.global_tools.items()
+                          if tool.execution_contract.required_scope != "agent_team"})
             if not manager.config.episodic_memory.enabled:
                 for name in {"search_memories", "recall_memory", "keep_memory_in_context", "forget_memory"}:
                     tools.pop(name, None)
+            if not manager.config.enable_dynamic_delegation:
+                for name in {"propose_team_formation", "publish_team_formation_draft", "create_team_from_formation"}:
+                    tools.pop(name, None)
+            if manager._activity.current.get() is not None:
+                from ai_team_team.tool.chat import build_chat_tools
+                tools.update(build_chat_tools(manager))
             return tools
         if team.team_kind == "supervisory":
             return {}
@@ -412,15 +471,15 @@ class RuntimeRegistry:
             or team.depth >= manager.config.max_delegation_depth
         ):
             tools.pop("dispatch_subagent", None)
-            tools.pop("discuss_team_formation_proposal", None)
+        if not manager.config.enable_dynamic_delegation:
+            for name in {"propose_team_formation", "publish_team_formation_draft", "create_team_from_formation"}:
+                tools.pop(name, None)
         if team.parent_team is None and manager.find_parent_team(team) is None:
             tools.pop("delegate_escalation", None)
         if not manager.config.enable_membership_voting:
-            for name in {
-                "initiate_membership_vote",
-                "cast_vote",
-                "retract_membership_vote",
-            }:
+            from ai_team_team.tool.effects import MEMBERSHIP_VOTE_TOOLS
+
+            for name in MEMBERSHIP_VOTE_TOOLS:
                 tools.pop(name, None)
         manager._memory.ensure_enabled()
         if not manager.config.episodic_memory.enabled:
@@ -435,6 +494,9 @@ class RuntimeRegistry:
             from ai_team_team.tool.memory import build_memory_tools
 
             tools.update(build_memory_tools(manager))
+        if manager._activity.current.get() is not None:
+            from ai_team_team.tool.chat import build_chat_tools
+            tools.update(build_chat_tools(manager, team_scope=True))
         return tools
 
     def probe_native_tool_capability(
@@ -446,21 +508,8 @@ class RuntimeRegistry:
     ) -> bool:
         """Safely probes a synchronous native-tool capability contract."""
         manager = self.manager
-        probe = getattr(client, "supports_native_tool_calling", None)
-        if not callable(probe):
-            return False
         try:
-            result = probe()
-            if inspect.isawaitable(result):
-                close = getattr(result, "close", None)
-                if callable(close):
-                    close()
-                raise TypeError("supports_native_tool_calling() must be synchronous.")
-            if result is True:
-                return True
-            if result is False:
-                return False
-            raise TypeError("supports_native_tool_calling() must return a literal boolean.")
+            return _read_native_tool_capability(client)
         except Exception as exc:
             payload = {
                 "agent_id": agent.agent_id if agent else None,
@@ -470,7 +519,7 @@ class RuntimeRegistry:
             manager.logger.info(
                 "Native tool capability probe failed for Agent %s: %s",
                 payload["agent_id"],
-                exc,
+                type(exc).__name__,
             )
             manager._emit_callback("on_system_event", "tool_capability_probe_failed", payload)
             return False

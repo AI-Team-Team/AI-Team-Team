@@ -16,12 +16,15 @@ from ai_team_team import (
 from ai_team_team.core.tool_runtime import ToolExecutor
 from ai_team_team.core.exceptions import ToolPermissionError
 from ai_team_team.tool import get_default_tools
+from test.governance_client import settle_governance_activity
 
 
 class EchoClient:
     async def generate(self, prompt, require_json=False, **kwargs):
         if require_json:
             return json.dumps({"is_healthy": True, "reason": "Synthetic audit."})
+        if "Activity continues by default." in (kwargs.get("system_instruction") or ""):
+            return "Action: set_activity_intent(intent={'kind': 'idle'})"
         return "Final Answer: completed"
 
     def supports_native_tool_calling(self):
@@ -29,6 +32,16 @@ class EchoClient:
 
 
 class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
+    def observe_lock_attempt(self, lock):
+        entered = asyncio.Event()
+        original = lock.acquire
+        async def observed():
+            entered.set()
+            return await original()
+        lock.acquire = observed
+        self.addCleanup(setattr, lock, "acquire", original)
+        return entered
+
     async def asyncSetUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="att-formation-")
         self.client = EchoClient()
@@ -36,6 +49,7 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
         self.manager = ATTManager(
             self.root,
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         self.manager.register_llm_client("echo", self.client)
         self.invitees = [
@@ -174,7 +188,7 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
 
     async def test_unanimous_auto_creation_and_confirmation_abandonment(self):
         auto_request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=self.invitees[:3],
             unanimous_acceptance_action="auto_create",
         )
@@ -199,7 +213,7 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
         )
 
         confirmation = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=self.invitees[:3],
             unanimous_acceptance_action="require_confirmation",
         )
@@ -291,7 +305,7 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
     async def test_membership_boolean_controls_are_strict(self):
         with self.assertRaisesRegex(TypeError, "initiator_joins must be a boolean"):
             self.manager.create_agent_team(
-                self.root,
+                self.root, parent=self.root,
                 existing_members=self.invitees[:3],
                 initiator_joins="false",
             )
@@ -349,12 +363,14 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
         late_invitee = self.invitees[1]
         initiator_inbox = [dict(message) for message in self.root.agent_inbox]
         invitee_inbox = [dict(message) for message in late_invitee.agent_inbox]
-        original_commit = self.manager._commit_dirty_state
+        original_commit = self.manager._records.commit
 
-        async def fail_commit(_dirty):
-            raise RuntimeError("Injected late-join persistence failure.")
+        async def fail_commit(*_records, **_kwargs):
+            if _kwargs.get("operation_id", "").startswith("LATE-JOIN-"):
+                raise RuntimeError("Injected late-join persistence failure.")
+            return await original_commit(*_records, **_kwargs)
 
-        self.manager._commit_dirty_state = fail_commit
+        self.manager._records.commit = fail_commit
         try:
             with self.assertRaisesRegex(RuntimeError, "late-join persistence"):
                 await self.manager.respond_team_invitation(
@@ -364,7 +380,7 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
                     attitude="accepted",
                 )
         finally:
-            self.manager._commit_dirty_state = original_commit
+            self.manager._records.commit = original_commit
         self.assertNotIn(late_invitee, team.members)
         invitation = self.manager.get_team_formation_invitation(
             request.request_id,
@@ -469,7 +485,9 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
             actor=self.root,
         )
         team = self.manager.teams[created.team_id]
+        await settle_governance_activity(self.manager)
         await team.state_lock.acquire()
+        entered = self.observe_lock_attempt(team.state_lock)
         late_join = asyncio.create_task(
             self.manager.respond_team_invitation(
                 request.request_id,
@@ -479,16 +497,7 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
             )
         )
         try:
-            for _ in range(100):
-                invitation = self.manager.get_team_formation_invitation(
-                    request.request_id,
-                    late_invitee.agent_id,
-                )
-                if invitation.attitude is InvitationAttitude.ACCEPTED:
-                    break
-                await asyncio.sleep(0)
-            else:
-                self.fail("The late-join operation did not reach the team lock.")
+            await asyncio.wait_for(entered.wait(), 10)
             await self.manager.retire_agent(late_invitee.agent_id, policy="retain")
         finally:
             team.state_lock.release()
@@ -519,7 +528,9 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
             actor=self.root,
         )
         team = self.manager.teams[created.team_id]
+        await settle_governance_activity(self.manager)
         await team.state_lock.acquire()
+        entered = self.observe_lock_attempt(team.state_lock)
         late_join = asyncio.create_task(
             self.manager.respond_team_invitation(
                 request.request_id,
@@ -529,16 +540,7 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
             )
         )
         try:
-            for _ in range(100):
-                invitation = self.manager.get_team_formation_invitation(
-                    request.request_id,
-                    late_invitee.agent_id,
-                )
-                if invitation.attitude is InvitationAttitude.ACCEPTED:
-                    break
-                await asyncio.sleep(0)
-            else:
-                self.fail("The late-join operation did not reach the team lock.")
+            await asyncio.wait_for(entered.wait(), 10)
             self.assertIn(late_join, self.manager._formation_operation_tasks)
             late_join.cancel()
             with self.assertRaises(asyncio.CancelledError):
@@ -590,15 +592,15 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("None", tool.description)
         self.assertIn("externally indistinguishable", tool.description)
 
-    async def test_shared_agent_launch_uses_the_invocation_team_without_ambiguity(self):
+    async def test_shared_agent_launch_does_not_infer_an_organizational_parent(self):
         shared = self.invitees[0]
         first_parent = self.manager.bootstrap_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"FirstPeer": {}, "FirstReviewer": {}},
             existing_members=[shared],
         )
         second_parent = self.manager.bootstrap_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"SecondPeer": {}, "SecondReviewer": {}},
             existing_members=[shared],
         )
@@ -614,8 +616,10 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
             self.manager._active_team.reset(team_token)
             self.manager._active_tool_agent.reset(agent_token)
         self.assertIsInstance(request, TeamFormationRequest)
-        self.assertEqual(request.parent_team_id, second_parent.team_id)
-        self.assertNotEqual(request.parent_team_id, first_parent.team_id)
+        self.assertIsNone(request.parent_team_id)
+        self.assertIsNone(request.parent_agent_id)
+        self.assertNotEqual(first_parent.team_id, second_parent.team_id)
+        self.assertEqual(request.creator_id, shared.agent_id)
 
     async def test_inspection_requires_the_registered_active_agent_instance(self):
         request = self._proposal(existing_members=self.invitees[:1])
@@ -634,7 +638,7 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
 
     async def test_concurrent_finalization_creates_at_most_one_team(self):
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=self.invitees[:3],
         )
         for invitee in self.invitees[:3]:
@@ -715,10 +719,10 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.updated_at, original_updated_at)
 
     async def test_commit_revalidates_initiator_membership_after_staging(self):
-        parent = self.manager.create_agent_team(self.root)
+        parent = self.manager.create_agent_team(self.root, parent=self.root)
         initiator = parent.members[0]
         request = self.manager.create_agent_team(
-            parent,
+            parent, parent=parent,
             member_configs={"NewAnalyst": {}, "NewReviewer": {}},
             existing_members=[self.invitees[0]],
             initiating_agent=initiator,
@@ -736,6 +740,8 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
         def remove_initiator_after_staging(*args, **kwargs):
             stage = original_staging(*args, **kwargs)
             parent.members.remove(initiator)
+            # Model an accepted competing departure, including its history.
+            self.manager._records.capture_memberships({parent.team_id})
             return stage
 
         self.manager._team_creation._create_agent_team = remove_initiator_after_staging
@@ -749,5 +755,6 @@ class TestConsensualTeamFormation(unittest.IsolatedAsyncioTestCase):
         finally:
             self.manager._team_creation._create_agent_team = original_staging
             parent.members.append(initiator)
+            self.manager._records.capture_memberships({parent.team_id})
         self.assertEqual(set(self.manager.teams), teams_before)
         self.assertEqual(set(self.manager.libraries), libraries_before)

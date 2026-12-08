@@ -80,6 +80,7 @@ class DiscoveryService:
                     if agent is not None
                     and agent.lifecycle_state == "active"
                     and agent.agent_id not in audit_ids
+                    and not self.manager._topology.is_agent_pending(agent.agent_id, include_lifecycle=False)
                 ]
                 if entity_type != "agent_team"
                 else []
@@ -93,6 +94,8 @@ class DiscoveryService:
                     )
                     for team in teams
                     if team.team_kind == "ordinary"
+                    and getattr(team, "_lifecycle_state", "active") == "active"
+                    and not getattr(team, "_publication_pending", False)
                 }
                 if entity_type != "agent"
                 else {}

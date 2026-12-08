@@ -1,20 +1,21 @@
 """Invitation response handling before AgentTeam creation."""
 
-import time
-import uuid
 from typing import Optional
 
 from ....agent import Agent
 from ....formation import (
     FormationOperationResult,
     InvitationAttitude,
-    TeamFormationInvitationDecision,
     TeamFormationStatus,
     UnanimousAcceptanceAction,
 )
 
 
 class FormationInvitationResponseMixin:
+    def _unanimously_accepted(self, request):
+        return all(item.attitude is InvitationAttitude.ACCEPTED and item.proposal_revision == request.proposal_revision
+                   for item in self._request_invitations(request.request_id))
+
     async def respond_team_invitation(
         self,
         request_id: str,
@@ -60,36 +61,32 @@ class FormationInvitationResponseMixin:
                 and invitation.attitude is InvitationAttitude.NO_RESPONSE
             )
             if normalized is invitation.attitude and not explicit_no_response:
+                reason = "The public invitation attitude is unchanged."
+                if (normalized is InvitationAttitude.ACCEPTED
+                        and request.unanimous_acceptance_action is UnanimousAcceptanceAction.AUTO_CREATE
+                        and self._unanimously_accepted(request)):
+                    try:
+                        return await self._finalize_locked(request, automatic=True)
+                    except ValueError as exc:
+                        reason = f"Automatic creation could not commit: {exc}"
                 return FormationOperationResult(
                     status="INVITATION_UPDATED",
                     request_id=request_id,
                     summary=self.formation_summary(request_id),
-                    reason="The public invitation attitude is unchanged.",
+                    reason=reason,
                 )
 
             old_request = request.model_copy(deep=True)
             old_invitation = invitation.model_copy(deep=True)
-            decision = TeamFormationInvitationDecision(
-                decision_id=f"TFD-{uuid.uuid4().hex}",
-                request_id=request_id,
-                proposal_revision=request.proposal_revision,
-                agent_id=actor.agent_id,
-                attitude=normalized,
-                created_at=time.time(),
-            )
-            self.decisions[decision.decision_id] = decision
+            decision = self._record_invitation_decision(request, actor, normalized)
             attitude_changed = normalized is not old_invitation.attitude
             initiator = self.manager._agents_by_id[request.initiator_agent_id]
-            inbox_copies = self._copy_inboxes((initiator, actor))
-            now = time.time()
+            now = decision.created_at
             invitation.attitude = normalized
             invitation.responded_at = now if normalized is not InvitationAttitude.NO_RESPONSE else None
             invitation.proposal_revision = request.proposal_revision
             request.updated_at = now
-            all_accepted = all(
-                item.attitude is InvitationAttitude.ACCEPTED
-                for item in self._request_invitations(request_id)
-            )
+            all_accepted = self._unanimously_accepted(request)
             if (
                 all_accepted
                 and request.unanimous_acceptance_action
@@ -114,7 +111,6 @@ class FormationInvitationResponseMixin:
                     self.requests[request_id] = old_request
                     self.invitations[(request_id, actor.agent_id)] = old_invitation
                     self.decisions.pop(decision.decision_id, None)
-                    self._restore_inboxes((initiator, actor), inbox_copies)
                     raise
 
             if (
@@ -142,7 +138,6 @@ class FormationInvitationResponseMixin:
                     self.requests[request_id] = old_request
                     self.invitations[(request_id, actor.agent_id)] = old_invitation
                     self.decisions.pop(decision.decision_id, None)
-                    self._restore_inboxes((initiator, actor), inbox_copies)
                     raise
                 else:
                     self._emit_event(
@@ -169,7 +164,6 @@ class FormationInvitationResponseMixin:
                 self.requests[request_id] = old_request
                 self.invitations[(request_id, actor.agent_id)] = old_invitation
                 self.decisions.pop(decision.decision_id, None)
-                self._restore_inboxes((initiator, actor), inbox_copies)
                 raise
             if attitude_changed:
                 self._emit_event(

@@ -2,12 +2,21 @@
 
 import asyncio
 import threading
+import uuid
+from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
+from ai_team_team.core.exceptions import DatabaseOwnershipError, StatePersistenceError, StateRestoreError
+
+from .exports import CheckpointExporter, ExportDrain
 from .lease import WriterLease
 from .store import DatabaseStore
+from .records import merge_records
+from .receipts import CommitReceipt, settle_commit
 
 
 class PersistenceCoordinator:
@@ -17,7 +26,10 @@ class PersistenceCoordinator:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="att-state-writer")
         self._stores: Dict[str, DatabaseStore] = {}
         self._leases: Dict[str, WriterLease] = {}
+        self._store_calls: Counter[str] = Counter()
+        self._releasing_paths: set[str] = set()
         self._active_task: Optional[Future[Any]] = None
+        self._active_path: Optional[str] = None
         self._active_completion: Optional[Future[Any]] = None
         self._pending_path: Optional[str] = None
         self._pending_snapshot: Optional[Dict[str, Any]] = None
@@ -25,6 +37,9 @@ class PersistenceCoordinator:
         self._error: Optional[BaseException] = None
         self._lock = threading.RLock()
         self._closed = False
+        self._prepared_paths = set()
+        self._acceptance_clocks = {}
+        self._exports = CheckpointExporter(self._merge_snapshots)
         if db_path:
             try:
                 self.claim(db_path)
@@ -32,56 +47,192 @@ class PersistenceCoordinator:
                 self._executor.shutdown(wait=False)
                 raise
 
-    def claim(self, db_path: str) -> None:
-        """Acquires this manager's exclusive writer lease immediately."""
+    def claim(self, db_path: str) -> bool:
+        """Acquire an exclusive lease and report whether this call acquired it."""
         resolved = str(Path(db_path).resolve())
         with self._lock:
             if self._closed:
                 raise RuntimeError("Persistence coordinator is closed.")
+            if resolved in self._releasing_paths:
+                raise DatabaseOwnershipError("This checkpoint's writer lease is being released.")
             if resolved not in self._leases:
-                self._leases[resolved] = WriterLease(resolved)
+                if self._exports.idle_future(resolved) is not None:
+                    raise DatabaseOwnershipError("This checkpoint has an active export writer.")
+                lease = WriterLease(resolved)
+                try:
+                    DatabaseStore._preflight_schema(resolved)
+                except BaseException:
+                    lease.close()
+                    raise
+                self._leases[resolved] = lease
+                return True
+            return False
 
-    def submit(self, db_path: str, snapshot: Dict[str, Any]) -> Future[Any]:
+    def _using_store(self, path):
+        return path in (self._active_path, self._pending_path) or path in self._store_calls
+
+    async def release_restore_source(self, db_path: str) -> None:
+        """Release a lease acquired solely for a rejected restore."""
+        path = str(Path(db_path).resolve())
+        with self._lock:
+            if self._using_store(path):
+                raise StatePersistenceError("Cannot release a checkpoint while its store is in use.")
+            lease = self._leases[path]
+            store = self._stores.get(path)
+            self._releasing_paths.add(path)
+
+        def dispose():
+            try:
+                try:
+                    if store is not None:
+                        store.close()
+                finally:
+                    lease.close()
+            finally:
+                with self._lock:
+                    self._leases.pop(path)
+                    self._stores.pop(path, None)
+                    self._prepared_paths.discard(path)
+                    self._releasing_paths.remove(path)
+
+        await settle_commit(asyncio.wrap_future(self._executor.submit(dispose)))
+
+    async def _store_call(self, db_path, function, *args, wait_pending=True):
+        if wait_pending:
+            await self.flush()
+        path = str(Path(db_path).resolve())
+        with self._lock:
+            self.claim(path)
+            future = self._executor.submit(self._call_on_writer, path, function, args)
+            self._store_calls[path] += 1
+        # Connection preparation and reads can outlive cancellation of an
+        # observer. Keep their lease pinned until the worker has left the store.
+        return await settle_commit(asyncio.wrap_future(future))
+
+    def _call_on_writer(self, path, function, args):
+        try:
+            return function(path, *args)
+        finally:
+            with self._lock:
+                self._store_calls[path] -= 1
+                if not self._store_calls[path]:
+                    del self._store_calls[path]
+
+    async def prepare_runtime(self, db_path):
+        """Reconcile crash-left publication before any external mutation is admitted."""
+        await self.wait_for_export(db_path)
+        await self._store_call(db_path, self._prepare)
+
+    def _prepare(self, db_path):
+        resolved = str(Path(db_path).resolve())
+        if resolved not in self._prepared_paths:
+            from .store.reconciliation import reconcile_publication
+            reconcile_publication(self._store(resolved))
+            self._prepared_paths.add(resolved)
+
+    @staticmethod
+    def _with_receipt(snapshot):
+        snapshot = dict(snapshot)
+        if "_operations" not in snapshot and "_capture_error" not in snapshot:
+            snapshot["_operations"] = (CommitReceipt(
+                uuid.uuid4().hex, max(1, snapshot.get("state_version", 1)), "durable",
+                tuple(record.receipt_key for record in snapshot.get("records", ())),
+            ),)
+        return snapshot
+
+    def submit_export(self, db_path: str, snapshot: Dict[str, Any]) -> Future[Any] | ExportDrain:
+        """Queue an export without occupying the authoritative writer's slots."""
+        path = str(Path(db_path).resolve())
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Persistence coordinator is closed.")
+            if self._using_store(path) or path in self._releasing_paths:
+                raise DatabaseOwnershipError("The export target is still in use by the state writer.")
+            lease = self._leases.get(path)
+            store = self._stores.get(path)
+            exported = self._with_receipt({**snapshot, "_checkpoint_export": True})
+            completion = self._exports.submit(path, exported, lease=lease, store=store)
+            if isinstance(completion, ExportDrain):
+                return completion
+            self._leases.pop(path, None)
+            self._stores.pop(path, None)
+            self._prepared_paths.discard(path)
+            return completion
+
+    async def wait_for_export(self, db_path: str) -> None:
+        idle = self._exports.idle_future(str(Path(db_path).resolve()))
+        if idle is not None:
+            await asyncio.shield(asyncio.wrap_future(idle))
+
+    def submit(self, db_path: str, snapshot: Dict[str, Any], *, acceptance_clock=None) -> Future[Any]:
+        snapshot = self._with_receipt(snapshot)
         with self._lock:
             if self._closed:
                 raise RuntimeError("Persistence coordinator is closed.")
             self.claim(db_path)
+            bindings = tuple(snapshot.get("_acceptance_times", ()))
+            owners = {binding.operation_id for binding in bindings}
+            if len(owners) != len(bindings) or owners.intersection(self._acceptance_clocks):
+                raise ValueError("A timed operation already owns its acceptance clock.")
+            if snapshot.get("_acceptance_times"):
+                if acceptance_clock is None:
+                    raise ValueError("Timed publication requires its registered runtime clock.")
+                from .acceptance_time import AcceptanceClockSource
+                source = AcceptanceClockSource(asyncio.get_running_loop(), acceptance_clock)
+                for binding in snapshot["_acceptance_times"]:
+                    self._acceptance_clocks[binding.operation_id] = source
             resolved = str(Path(db_path).resolve())
-            if self._active_task is None:
-                completion: Future[Any] = Future()
-                self._start_locked(resolved, snapshot, completion)
-                return completion
-            if self._pending_snapshot is None:
-                self._pending_path = resolved
-                self._pending_snapshot = snapshot
-                self._pending_completion = Future()
-            else:
-                if self._pending_path != resolved:
-                    raise RuntimeError("Cannot queue deltas for different databases before flush.")
-                self._pending_snapshot = self._merge_snapshots(self._pending_snapshot, snapshot)
-            return cast(Future[Any], self._pending_completion)
+            try:
+                if self._active_task is None:
+                    completion: Future[Any] = Future()
+                    self._start_locked(resolved, snapshot, completion)
+                    return completion
+                if self._pending_snapshot is None:
+                    self._pending_path = resolved
+                    self._pending_snapshot = snapshot
+                    self._pending_completion = Future()
+                else:
+                    if self._pending_path != resolved:
+                        raise RuntimeError("Cannot queue deltas for different databases before flush.")
+                    self._pending_snapshot = self._merge_snapshots(self._pending_snapshot, snapshot)
+                return cast(Future[Any], self._pending_completion)
+            except BaseException:
+                for owner in owners:
+                    self._acceptance_clocks.pop(owner, None)
+                raise
 
-    async def read(self, db_path: str) -> Dict[str, Any]:
-        self.claim(db_path)
-        await self.flush()
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, self._read, db_path)
+    async def read(self, db_path: str, *, reconcile: bool = True) -> Dict[str, Any]:
+        await self.wait_for_export(db_path)
+        return await self._store_call(db_path, self._read, reconcile)
+
+    async def receipt(self, db_path: str, operation_id: str, *, wait_pending: bool = True):
+        """Look up an accepted operation after its caller lost the response."""
+        def read(path):
+            from .store.records import read_receipt
+            with self._store(path).session_factory() as session:
+                return read_receipt(session, operation_id)
+        return await self._store_call(db_path, read, wait_pending=wait_pending)
+
+    async def validate_restore_journal(self, db_path: str, events) -> None:
+        """Read after accepted writes without poisoning the writer on rejection."""
+        await self._store_call(db_path, self._validate_restore_journal, tuple(events))
+
+    def _validate_restore_journal(self, db_path: str, events) -> None:
+        resolved = str(Path(db_path).resolve())
+        if DatabaseStore._preflight_schema(resolved):
+            return  # An absent or empty target has no committed Journal.
+        self._store(resolved).validate_restore_journal(events)
+
+    async def capture_recovery_images(self, db_path, delta):
+        """Read exact pre-publication values on the existing single writer."""
+        from .store.recovery_images import capture_images
+        return await self._store_call(db_path, lambda path: capture_images(self._store(path), delta))
 
     async def search_memory_card_ids(
         self, db_path: str, agent_id: str, query: str, limit: int
     ) -> list[str]:
         """Flushes accepted deltas and executes an owner-scoped FTS query."""
-        self.claim(db_path)
-        await self.flush()
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._executor,
-            self._search_memory_card_ids,
-            db_path,
-            agent_id,
-            query,
-            limit,
-        )
+        return await self._store_call(db_path, self._search_memory_card_ids, agent_id, query, limit)
 
     async def flush(self) -> None:
         while True:
@@ -117,13 +268,19 @@ class PersistenceCoordinator:
         loop = asyncio.get_running_loop()
 
         def close_all() -> None:
-            for store in self._stores.values():
-                store.close()
+            # Already accepted reads/preparation may still create or use a
+            # store. Finish those workers before disposing every engine.
             self._executor.shutdown(wait=True)
-            for lease in self._leases.values():
-                lease.close()
+            with ExitStack() as resources:
+                for lease in self._leases.values():
+                    resources.callback(lease.close)
+                for store in self._stores.values():
+                    resources.callback(store.close)
 
-        await loop.run_in_executor(None, close_all)
+        try:
+            await self._exports.close()
+        finally:
+            await loop.run_in_executor(None, close_all)
         if flush_error is not None:
             raise flush_error
 
@@ -136,14 +293,32 @@ class PersistenceCoordinator:
                 self._stores[resolved] = store
             return store
 
-    def _write(self, db_path: str, snapshot: Dict[str, Any]) -> None:
-        capture_error = snapshot.get("_capture_error")
-        if capture_error is not None:
-            raise capture_error
-        self._store(db_path).write(snapshot)
+    def _write(self, db_path: str, snapshot: Dict[str, Any]):
+        try:
+            capture_error = snapshot.get("_capture_error")
+            if capture_error is not None:
+                raise capture_error
+            if not snapshot.get("_publication_operation"):
+                self._prepare(db_path)
+            if snapshot.get("_acceptance_times"):
+                return self._store(db_path).write(snapshot, acceptance_reader=self._acceptance_time)
+            return self._store(db_path).write(snapshot)
+        finally:
+            with self._lock:
+                for binding in snapshot.get("_acceptance_times", ()):
+                    self._acceptance_clocks.pop(binding.operation_id, None)
 
-    def _read(self, db_path: str) -> Dict[str, Any]:
-        return self._store(db_path).read()
+    def _acceptance_time(self, operation_id):
+        with self._lock:
+            source = self._acceptance_clocks[operation_id]
+        return source.read()
+
+    def _read(self, db_path: str, reconcile: bool = True) -> Dict[str, Any]:
+        # A reader must never initialize or repair an empty source checkpoint.
+        # Writable initialization remains exclusively on the write path.
+        if DatabaseStore._preflight_schema(str(Path(db_path).resolve())):
+            raise StateRestoreError("An empty database is not a restorable ATT checkpoint; it was not modified.")
+        return self._store(db_path).read(reconcile=reconcile)
 
     def _search_memory_card_ids(
         self, db_path: str, agent_id: str, query: str, limit: int
@@ -156,24 +331,30 @@ class PersistenceCoordinator:
         snapshot: Dict[str, Any],
         completion: Future[Any],
     ) -> None:
+        task = self._executor.submit(self._write, db_path, snapshot)
+        self._active_path = db_path
         self._active_completion = completion
-        self._active_task = self._executor.submit(self._write, db_path, snapshot)
-        self._active_task.add_done_callback(self._finish_active)
+        self._active_task = task
+        # A restore observes each publication write and handles compensation.
+        # Its failure belongs to that restore, while background writes need a
+        # sticky error for the next save, flush, or close to observe.
+        task.add_done_callback(partial(self._finish_active, report_on_flush=not snapshot.get("_publication_operation")))
 
-    def _finish_active(self, task: Future[Any]) -> None:
+    def _finish_active(self, task: Future[Any], *, report_on_flush: bool) -> None:
         exception = task.exception()
         with self._lock:
             completion = self._active_completion
             if exception is None:
                 if completion is not None and not completion.done():
-                    completion.set_result(None)
+                    completion.set_result(task.result())
             else:
-                if self._error is None:
+                if report_on_flush and self._error is None:
                     self._error = exception
                 if completion is not None and not completion.done():
                     completion.set_exception(exception)
 
             self._active_task = None
+            self._active_path = None
             self._active_completion = None
             if self._pending_snapshot is not None:
                 path = cast(str, self._pending_path)
@@ -185,17 +366,56 @@ class PersistenceCoordinator:
                 self._start_locked(path, snapshot, pending_completion)
 
     @staticmethod
-    def _merge_snapshots(earlier: Dict[str, Any], later: Dict[str, Any]) -> Dict[str, Any]:
-        """Coalesces immutable deltas without losing later entity values."""
-        if later.get("_capture_error") is not None:
-            return later
-        if earlier.get("_capture_error") is not None:
-            return earlier
-        if later.get("full"):
-            return later
+    def _merge_agent_inboxes(earlier, later):
+        """Pending inbox snapshots can contain different accepted arrivals."""
         merged = dict(earlier)
+        for owner, inbox in later.items():
+            if owner not in merged:
+                merged[owner] = inbox
+                continue
+            messages = {message["message_id"]: message for message in merged[owner]["messages"]}
+            for message in inbox["messages"]:
+                message_id = message["message_id"]
+                previous = messages.get(message_id)
+                if previous is None:
+                    messages[message_id] = message
+                    continue
+                if any(previous.get(key) != message.get(key) for key in ("agent_id", "message_type", "payload", "created_at")):
+                    raise StatePersistenceError("A personal mail identity cannot be rewritten.")
+                if previous.get("read_at") is None and message.get("read_at") is not None:
+                    messages[message_id] = message
+            merged[owner] = {**inbox, "messages": tuple(messages.values())}
+        return merged
+
+    @staticmethod
+    def _merge_snapshots(earlier: Dict[str, Any], later: Dict[str, Any]) -> Dict[str, Any]:
+        """Coalesce immutable deltas in state-version order, not arrival order."""
+        if earlier.get("_publication_operation") or later.get("_publication_operation"):
+            raise RuntimeError("A publication decision cannot coalesce with another authority operation.")
+        acceptance_times = tuple(earlier.get("_acceptance_times", ())) + tuple(later.get("_acceptance_times", ()))
+        if later.get("_capture_error") is not None:
+            return {**later, "_acceptance_times": acceptance_times}
+        if earlier.get("_capture_error") is not None:
+            return {**earlier, "_acceptance_times": acceptance_times}
+        if earlier.get("state_version", 1) > later.get("state_version", 1):
+            earlier, later = later, earlier
+        read_compensations = tuple(earlier.get("_read_compensations", ())) + tuple(later.get("_read_compensations", ()))
+        if later.get("full"):
+            merged = dict(later)
+            merged["_acceptance_times"] = acceptance_times
+            merged["records"] = merge_records(earlier.get("records", ()), later.get("records", ()), read_compensations=read_compensations)
+            merged["_read_compensations"] = read_compensations
+            merged["_operations"] = tuple(earlier.get("_operations", ())) + tuple(later.get("_operations", ()))
+            for key in ("deleted_agents", "deleted_teams", "deleted_libraries", "deleted_memory_references"):
+                merged[key] = tuple(set(earlier.get(key, ())) | set(later.get(key, ())))
+            return merged
+        merged = dict(earlier)
+        merged["_acceptance_times"] = acceptance_times
         merged["full"] = bool(earlier.get("full"))
-        merged["state_version"] = later.get("state_version", earlier.get("state_version"))
+        merged["state_version"] = max(later.get("state_version", 1), earlier.get("state_version", 1))
+        merged["records"] = merge_records(earlier.get("records", ()), later.get("records", ()), read_compensations=read_compensations)
+        merged["_read_compensations"] = read_compensations
+        merged["_operations"] = tuple(earlier.get("_operations", ())) + tuple(later.get("_operations", ()))
         merged["episodic_memory_enabled"] = later.get(
             "episodic_memory_enabled",
             earlier.get("episodic_memory_enabled", False),
@@ -213,15 +433,20 @@ class PersistenceCoordinator:
             ("formation_revisions", "revision_id"),
             ("formation_decisions", "decision_id"),
             ("formation_drafts", "draft_id"),
-            ("governance_rounds", "round_id"),
+            ("governance_cases", "case_id"),
             ("migration_requests", "request_id"),
+            ("agent_inbox_dependencies", "message_id"),
             ("memory_events", "event_id"),
             ("memory_segments", "segment_id"),
             ("memory_cards", "memory_id"),
             ("memory_references", "reference_id"),
         ):
             records = {record[identity]: record for record in earlier.get(key, [])}
-            records.update({record[identity]: record for record in later.get(key, [])})
+            for record in later.get(key, []):
+                previous = records.get(record[identity])
+                previous_version = previous.get("state_version", earlier.get("state_version", 1)) if previous else 0
+                if previous is None or record.get("state_version", later.get("state_version", 1)) >= previous_version:
+                    records[record[identity]] = record
             merged[key] = list(records.values())
 
         for dependency_key, authoritative_key, identity in (
@@ -277,10 +502,13 @@ class PersistenceCoordinator:
             | replaced_formation_requests
         )
 
-        for key in ("inboxes", "agent_inboxes", "proposals", "permissions", "links"):
+        for key in ("inboxes", "proposals", "permissions", "links"):
             records = dict(earlier.get(key, {}))
             records.update(later.get(key, {}))
             merged[key] = records
+        merged["agent_inboxes"] = PersistenceCoordinator._merge_agent_inboxes(
+            earlier.get("agent_inboxes", {}), later.get("agent_inboxes", {}),
+        )
 
         file_changes = {
             lib_id: dict(changes) for lib_id, changes in earlier.get("file_changes", {}).items()
@@ -333,6 +561,8 @@ class PersistenceCoordinator:
             for agent_id, inbox in merged.get("agent_inboxes", {}).items()
             if agent_id not in deleted_agents
         }
+        merged["agent_inbox_dependencies"] = [record for record in merged.get("agent_inbox_dependencies", ())
+            if record["agent_id"] not in deleted_agents]
         for key in ("inboxes", "proposals"):
             merged[key] = {
                 team_id: value

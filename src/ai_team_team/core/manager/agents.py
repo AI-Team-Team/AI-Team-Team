@@ -6,9 +6,10 @@ import uuid
 from typing import TYPE_CHECKING, Dict, Optional, Tuple
 
 from ai_team_team.doc_library import DocumentLibrary
+from ai_team_team.database.models import ACTIVITY_TABLES
 
-from ..adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
 from ..agent import Agent
+from ..exceptions import StateRestoreError
 
 if TYPE_CHECKING:
     from ..manager import ATTManager
@@ -21,6 +22,54 @@ class AgentRegistry:
         self.manager = manager
         self.active_by_name: Dict[str, Agent] = {}
         self.by_id: Dict[str, Agent] = {}
+        self.pending = {}
+        self.lifecycle_pending = set()
+        self.death_tasks = {}
+        self._name_snapshot = frozenset()
+
+    def assert_restore_ready(self) -> None:
+        """A lifecycle owns its identity while waiting, committing, and settling."""
+        with self.manager._topology_lock:
+            if self.pending:
+                raise StateRestoreError("Cannot restore state while Agent registrations are awaiting membership commit.")
+            if (self.lifecycle_pending or any(not task.done() for task in self.death_tasks.values())
+                    or any(getattr(agent, "_lifecycle_lock", None) is not None and agent._lifecycle_lock.locked()
+                           for agent in self.by_id.values())):
+                raise StateRestoreError("Cannot restore state while an Agent lifecycle transition is active.")
+
+    def name_reserved(self, name: str) -> bool:
+        """An advisory staging read must not wait for the publication lock."""
+        return name in self._name_snapshot
+
+    def refresh_names(self):
+        """Caller owns the registry publication lock; readers capture one value."""
+        self._name_snapshot = frozenset(agent.name for agent in self.by_id.values()) | frozenset(
+            item.agent.name for item in self.pending.values()
+        )
+
+    def reserve(self, agent: Agent):
+        """Reserve a new identity without making it callable or discoverable."""
+        from .registrations import AgentRegistration
+
+        manager = self.manager
+        with manager._resources.topology_mutation():
+            if manager._closing:
+                raise RuntimeError("ATTManager is closing and rejects new Agents.")
+            if not isinstance(agent, Agent) or agent.lifecycle_state != "active" or getattr(agent, "_manager", None) is not None:
+                raise ValueError("A membership reservation requires a new active Agent.")
+            if agent.agent_id in self.by_id or agent.agent_id in self.pending or self.name_reserved(agent.name):
+                raise ValueError("The Agent identity or name is already reserved.")
+            expected = f"PDL-{agent.agent_id}"
+            if agent.private_doc_library_id not in {None, expected} or expected in manager.libraries:
+                raise ValueError("Private DocLib ownership is inconsistent.")
+            manager.resolve_model_alias(agent.llm_client)
+            _ = agent.lifecycle_lock
+            reservation = AgentRegistration(self, agent, os.path.join(
+                os.path.realpath(os.path.abspath(manager.config.workspace_root)), ".att_doc_libs"
+            ), manager._resources.generation)
+            self.pending[agent.agent_id] = reservation
+            self.refresh_names()
+            return reservation
 
     def replace_indexes(
         self,
@@ -33,14 +82,18 @@ class AgentRegistry:
             self.by_id = by_id
             self.manager.agents = active_by_name
             self.manager._agents_by_id = by_id
+            self.refresh_names()
 
     def register(self, agent: Agent, *, auto_save: bool = True) -> Agent:
         manager = self.manager
         # Directory captures and topology commits share this publication lock.
+        # Authority is rechecked at the commit boundary, not before waiting.
         # It is reentrant when staged team creation registers several Agents.
-        with manager._topology_lock:
+        with manager._resources.topology_mutation():
             if not isinstance(agent, Agent):
                 raise TypeError("agent must be an Agent instance.")
+            if agent.agent_id in self.pending or any(item.agent.name == agent.name for item in self.pending.values()):
+                raise ValueError("The Agent identity or name is reserved by a pending membership operation.")
             if agent.lifecycle_state != "active":
                 raise ValueError(
                     "Only a new active Agent can be registered; inactive "
@@ -77,8 +130,12 @@ class AgentRegistry:
                 raise ValueError("Private DocLib ownership is inconsistent.")
             agent._private_doc_library_id = lib_id
             agent._manager = manager
+            # Allocate runtime coordination before publishing this identity,
+            # never as a side effect of joining an unrelated AgentTeam.
+            _ = agent.lifecycle_lock
             self.by_id[agent.agent_id] = agent
             self.active_by_name[agent.name] = agent
+            self.refresh_names()
         if auto_save:
             manager._auto_save(agents={agent.agent_id}, libraries={lib_id})
             manager._memory.record_event(
@@ -97,6 +154,7 @@ class AgentRegistry:
 
     def require_private_context(self) -> Tuple[Agent, DocumentLibrary]:
         manager = self.manager
+        manager._resources.check_authority()
         agent = manager._active_tool_agent.get()
         if agent is None:
             raise PermissionError("Private DocLib access requires an active agent invocation.")
@@ -105,6 +163,7 @@ class AgentRegistry:
             registered is not agent
             or agent.lifecycle_state != "active"
             or self.active_by_name.get(agent.name) is not agent
+            or manager._topology.is_agent_pending(agent.agent_id)
         ):
             raise PermissionError("The active agent identity is not active.")
         lib_id = agent.private_doc_library_id
@@ -126,12 +185,9 @@ class AgentRegistry:
         agent = self.by_id.get(agent_id)
         if agent is None:
             raise KeyError(f"Unknown agent ID {agent_id!r}.")
-        async with agent.lifecycle_lock:
-            await self.retire_locked(
-                agent_id,
-                policy=policy,
-                confirm_delete=confirm_delete,
-            )
+        async with agent.lifecycle_lock, self.manager._topology.transition_lock, self.manager._activity.lock:
+            with self.manager._topology.reserve_agent_parent(agent):
+                await self.retire_locked(agent_id, policy=policy, confirm_delete=confirm_delete)
 
     async def retire_locked(
         self,
@@ -140,6 +196,7 @@ class AgentRegistry:
         confirm_delete: bool = False,
     ) -> None:
         manager = self.manager
+        manager._resources.check_authority()
         selected = policy or manager.config.agent_private_data_policy
         if selected not in {"retain", "archive", "delete"}:
             raise ValueError("policy must be retain, archive, or delete.")
@@ -154,16 +211,36 @@ class AgentRegistry:
             raise ValueError("Permanent deletion requires confirm_delete=True.")
         if selected == "delete":
             await manager.flush_state()
+            manager._resources.check_authority()
 
         memberships = [team.team_id for team in manager.teams.values() if agent in team.members]
         if memberships:
             raise ValueError("Agent still belongs to teams: " + ", ".join(sorted(memberships)))
         creator_teams = [team.team_id for team in manager.teams.values() if team.creator is agent]
-        if creator_teams:
+        if creator_teams and selected == "delete":
             raise ValueError("Agent still creates teams: " + ", ".join(sorted(creator_teams)))
         if agent.lock.locked():
             raise ValueError("Agent has an active model invocation.")
+        session = manager._activity.sessions.get(agent_id)
+        if session is not None and session.active:
+            raise ValueError("Agent has admitted personal activity.")
+        if any(row.table_name == "executions" and row.values["agent_id"] == agent_id
+               and row.values["status"] in {"queued", "running"} for row in manager._records.snapshot()):
+            raise ValueError("Agent owns live or unconfirmed executions; resolve them before retirement.")
+        if selected == "delete" and any(team.organizational_parent is not None
+                and team.organizational_parent.kind == "agent" and team.organizational_parent.principal_id == agent_id
+                and getattr(team, "_lifecycle_state", "active") == "active" for team in manager.teams.values()):
+            raise ValueError("Retain or archive an organizational parent before permanently deleting its historical identity.")
         if selected == "delete":
+            history_refs = [
+                row.receipt_key
+                for row in manager._records.snapshot()
+                if any(constraint.referred_table.name == "agents"
+                       and any(row.values[element.parent.name] == agent_id for element in constraint.elements)
+                       for constraint in ACTIVITY_TABLES[row.table_name].foreign_key_constraints)
+            ]
+            if history_refs:
+                raise ValueError("Agent still has durable history references: " + ", ".join(sorted(history_refs)))
             governance_refs = [
                 f"{team.team_id}:{proposal_id}"
                 for team in manager.teams.values()
@@ -172,8 +249,8 @@ class AgentRegistry:
                 or agent_id in proposal.get("votes", {})
             ]
             governance_refs.extend(
-                f"governance-round:{item.round_id}"
-                for item in manager._governance.rounds.values()
+                f"governance-case:{item.case_id}"
+                for item in manager._governance.cases.values()
                 if agent_id in item.voter_agent_ids
             )
             governance_refs.extend(
@@ -226,17 +303,7 @@ class AgentRegistry:
         lib_id = self.get_private_library_id(agent_id)
         library = manager.libraries[lib_id]
         if selected in {"retain", "archive"}:
-            alias = manager.resolve_model_alias(agent.llm_client)
-            old_alias = agent._model_alias
             state = "retained" if selected == "retain" else "archived"
-            old_client = agent.llm_client
-            with manager._topology_lock:
-                agent._model_alias = alias
-                agent.lifecycle_state = state
-                with library._lock:
-                    library.lifecycle_state = state
-                self.active_by_name.pop(agent.name, None)
-                agent.llm_client = None
             lifecycle_event = None
             try:
                 lifecycle_event = manager._memory.record_event(
@@ -245,26 +312,29 @@ class AgentRegistry:
                     payload={"lifecycle_state": state},
                     persist=False,
                     inherit_context=False,
+                    staged=True,
                 )
-                manager._auto_save(
-                    agents={agent_id},
-                    libraries={lib_id},
-                    memory_events={lifecycle_event.event_id},
-                )
-                await manager.flush_state()
-            except Exception:
+                parent_loss, parent_changes = manager._topology.parent_loss_records(agent, lifecycle_event.event_id)
+                countdowns, deadlines = manager._activity.retirement_countdowns(agent_id)
+                dirty = manager._new_dirty_state()
+                dirty["agents"].add(agent_id)
+                dirty["libraries"].add(lib_id)
+                dirty["memory_events"].add(lifecycle_event.event_id)
+                dirty["teams"].update(parent_changes)
+                await manager._records.commit((*parent_loss, *countdowns), dirty=dirty,
+                    operation_id=f"RETIRE-{lifecycle_event.event_id}", team_parents=parent_changes,
+                    agent_lifecycles={agent_id: state}, countdown_pause_deadlines=deadlines)
+            except BaseException:
+                if lifecycle_event is not None and f"RETIRE-{lifecycle_event.event_id}" in manager._records.receipts:
+                    raise
                 if lifecycle_event is not None:
                     manager._memory.discard_unpersisted_event(
                         lifecycle_event.event_id
                     )
-                with manager._topology_lock:
-                    agent.lifecycle_state = "active"
-                    with library._lock:
-                        library.lifecycle_state = "active"
-                    agent.llm_client = old_client
-                    agent._model_alias = old_alias
-                    self.active_by_name[agent.name] = agent
                 raise
+            finally:
+                if lifecycle_event is not None and f"RETIRE-{lifecycle_event.event_id}" in manager._records.receipts:
+                    manager._activity.suspend_inactive_timers(agent_id)
             manager._emit_callback(
                 "on_system_event",
                 "agent_lifecycle_changed",
@@ -285,15 +355,15 @@ class AgentRegistry:
         moved = False
         committed = False
         try:
-            with manager._topology_lock:
+            with manager._resources._lock, manager._topology_lock:
                 agent.lifecycle_state = "deleting"
-                with library._lock:
-                    library.lifecycle_state = "archived"
-                    if os.path.exists(library.root_dir):
-                        os.replace(library.root_dir, trash_path)
-                        moved = True
+                library.lifecycle_state = "archived"
+                if os.path.exists(library.root_dir):
+                    os.replace(library.root_dir, trash_path)
+                    moved = True
                 self.active_by_name.pop(agent.name, None)
                 self.by_id.pop(agent_id, None)
+                self.refresh_names()
                 manager.libraries.pop(lib_id, None)
                 manager._library_files.pop(lib_id, None)
                 manager.library_links.pop(lib_id, None)
@@ -314,8 +384,9 @@ class AgentRegistry:
             await manager.flush_state()
             committed = True
         except Exception:
-            with manager._topology_lock:
+            with manager._resources._lock, manager._topology_lock:
                 self.by_id[agent_id] = agent
+                self.refresh_names()
                 self.active_by_name[agent.name] = agent
                 manager.libraries[lib_id] = library
                 manager._library_files[lib_id] = old_files
@@ -325,8 +396,7 @@ class AgentRegistry:
                     manager.library_permissions[lib_id] = old_permissions
                 if moved and os.path.exists(trash_path):
                     os.replace(trash_path, library.root_dir)
-                with library._lock:
-                    library.lifecycle_state = "active"
+                library.lifecycle_state = "active"
                 agent.lifecycle_state = "active"
             manager._memory.restore(
                 old_memory["memory_events"],
@@ -359,47 +429,28 @@ class AgentRegistry:
         agent = self.by_id.get(agent_id)
         if agent is None:
             raise KeyError(f"Unknown agent ID {agent_id!r}.")
-        async with agent.lifecycle_lock:
+        async with agent.lifecycle_lock, self.manager._activity.lock:
             return await self.reactivate_locked(agent_id, model_alias)
 
     async def reactivate_locked(self, agent_id: str, model_alias: str) -> Agent:
         manager = self.manager
+        manager._resources.check_authority()
         agent = self.by_id.get(agent_id)
         if agent is None:
             raise KeyError(f"Unknown agent ID {agent_id!r}.")
         if agent.lifecycle_state == "active":
             raise ValueError("Agent is already active.")
+        if agent.lifecycle_state not in {"retained", "archived"}:
+            raise ValueError("Only retained or archived Agents can be reactivated; death is terminal.")
         if self.active_by_name.get(agent.name) not in {None, agent}:
             raise ValueError(f"Agent name {agent.name!r} is already active.")
-        if model_alias == "default":
-            if "default" in manager.llm_clients:
-                client = manager.llm_clients["default"]
-            elif manager.generator_handler is not None:
-                client = ManagerDefaultClientAdapter(manager)
-            else:
+        client = manager._runtime.client_for_alias(model_alias)
+        if client is None:
+            if model_alias == "default":
                 raise ValueError("The default model alias has no runtime binding.")
-        elif model_alias in manager.llm_clients:
-            client = manager.llm_clients[model_alias]
-        elif model_alias in manager.model_configs and manager.generator_handler:
-            client = HandlerClientAdapter(model_alias, manager.generator_handler)
-            client._supports_native = (
-                manager.model_configs.get(model_alias, {}).get("supports_native_tool_calling")
-                is True
-            )
-        else:
             raise ValueError(f"Model alias {model_alias!r} has no runtime binding.")
         lib_id = self.get_private_library_id(agent_id)
         library = manager.libraries[lib_id]
-        old_state = agent.lifecycle_state
-        old_library_state = library.lifecycle_state
-        old_alias = agent._model_alias
-        with manager._topology_lock:
-            agent.llm_client = client
-            agent._model_alias = model_alias
-            agent.lifecycle_state = "active"
-            with library._lock:
-                library.lifecycle_state = "active"
-            self.active_by_name[agent.name] = agent
         lifecycle_event = None
         try:
             lifecycle_event = manager._memory.record_event(
@@ -408,26 +459,28 @@ class AgentRegistry:
                 payload={"lifecycle_state": "active"},
                 persist=False,
                 inherit_context=False,
+                staged=True,
             )
-            manager._auto_save(
-                agents={agent_id},
-                libraries={lib_id},
-                memory_events={lifecycle_event.event_id},
-            )
-            await manager.flush_state()
-        except Exception:
+            dirty = manager._new_dirty_state()
+            dirty["agents"].add(agent_id)
+            dirty["libraries"].add(lib_id)
+            dirty["memory_events"].add(lifecycle_event.event_id)
+            await manager._records.commit((), dirty=dirty,
+                operation_id=f"REACTIVATE-{lifecycle_event.event_id}", agent_lifecycles={agent_id: "active"},
+                agent_models={agent_id: (model_alias, client)})
+        except BaseException:
+            if lifecycle_event is not None and f"REACTIVATE-{lifecycle_event.event_id}" in manager._records.receipts:
+                raise
             if lifecycle_event is not None:
                 manager._memory.discard_unpersisted_event(
                     lifecycle_event.event_id
                 )
-            with manager._topology_lock:
-                self.active_by_name.pop(agent.name, None)
-                agent.llm_client = None
-                agent._model_alias = old_alias
-                agent.lifecycle_state = old_state
-                with library._lock:
-                    library.lifecycle_state = old_library_state
             raise
+        finally:
+            if lifecycle_event is not None and f"REACTIVATE-{lifecycle_event.event_id}" in manager._records.receipts:
+                manager._activity.resume_owner_activity(agent_id)
+                manager._memory.resume_pending()
+                manager._topology.schedule_notices()
         manager._emit_callback(
             "on_system_event",
             "agent_lifecycle_changed",
@@ -437,5 +490,4 @@ class AgentRegistry:
                 "library_id": lib_id,
             },
         )
-        manager._memory.resume_pending()
         return agent

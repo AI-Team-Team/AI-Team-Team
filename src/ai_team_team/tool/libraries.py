@@ -29,18 +29,8 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
         if not caller_team:
             raise ToolPermissionError("The active AgentTeam could not be resolved.")
             
-        import uuid
-        lib_id = f"DL-{uuid.uuid4().hex[:6]}"
-        lib = att_manager._new_document_library(
-            lib_id=lib_id,
-            name=name,
-            owner_team_id=caller_team.team_id,
-            description=description,
-            is_public_visible=is_public,
-        )
-        att_manager.libraries[lib_id] = lib
-        att_manager._auto_save(libraries={lib_id})
-        return f"Successfully created document library '{name}' with ID '{lib_id}'."
+        lib = await att_manager._library_service.create_team_library(caller_team, name, description, is_public)
+        return f"Successfully created document library '{name}' with ID '{lib.lib_id}'."
 
     async def update_library_metadata(lib_id: str, description: Optional[str] = None, is_public: Optional[bool] = None) -> str:
         """Updates description or visibility of a library owned by the caller's team. Arguments: lib_id (str), description (str, optional), is_public (bool, optional)"""
@@ -67,10 +57,10 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
         """Lists all document libraries registered as publicly visible. Arguments: none"""
         if not att_manager:
             raise ToolBusinessError("ATTManager is not available in tools context.")
-        libs = []
-        for lib in att_manager.libraries.values():
-            if lib.is_public_visible:
-                libs.append(f"- ID: {lib.lib_id} | Name: {lib.name} | Owner: {lib.owner_team_id} | Description: {lib.description}")
+        libs = [
+            f"- ID: {lib.lib_id} | Name: {lib.name} | Owner: {lib.owner_team_id} | Description: {lib.description}"
+            for lib in att_manager._library_service.public_libraries()
+        ]
         if not libs:
             return "No public document libraries found."
         return "Public Document Libraries:\n" + "\n".join(libs)
@@ -97,13 +87,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             clean_path = att_manager.normalize_library_path(path)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        if lib_id not in att_manager.library_permissions:
-            att_manager.library_permissions[lib_id] = {}
-        if clean_path not in att_manager.library_permissions[lib_id]:
-            att_manager.library_permissions[lib_id][clean_path] = {}
-            
-        att_manager.library_permissions[lib_id][clean_path][target_team_id] = permission
-        att_manager._auto_save(permissions={lib_id})
+        await att_manager._library_service.change_permission(caller_team, lib_id, clean_path, target_team_id, permission)
         return f"Successfully granted '{permission}' permission for path '{clean_path}' in library '{lib_id}' to team '{target_team_id}'."
 
     async def revoke_library_permission(lib_id: str, path: str, target_team_id: str) -> str:
@@ -124,11 +108,9 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             clean_path = att_manager.normalize_library_path(path)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        if lib_id in att_manager.library_permissions and clean_path in att_manager.library_permissions[lib_id]:
-            if target_team_id in att_manager.library_permissions[lib_id][clean_path]:
-                del att_manager.library_permissions[lib_id][clean_path][target_team_id]
-                att_manager._auto_save(permissions={lib_id})
-                return f"Successfully revoked permissions for path '{clean_path}' in library '{lib_id}' for team '{target_team_id}'."
+        removed = await att_manager._library_service.change_permission(caller_team, lib_id, clean_path, target_team_id, None)
+        if removed:
+            return f"Successfully revoked permissions for path '{clean_path}' in library '{lib_id}' for team '{target_team_id}'."
         return f"No permissions found for path '{clean_path}' in library '{lib_id}' for team '{target_team_id}'."
 
     async def create_library_link(
@@ -157,7 +139,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             )
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError(
                 f"Managed library link creation failed: {exc}"
             ) from exc
@@ -185,7 +167,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             return f"Successfully written file '{path}' in library '{lib_id}'."
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError(
                 f"Writing path {path!r} in library {lib_id!r} failed: {exc}"
             ) from exc
@@ -237,7 +219,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             raise
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError(
                 f"Reading path {path!r} in library {lib_id!r} failed: {exc}"
             ) from exc
@@ -262,14 +244,12 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             result = await att_manager.delete_library_path(
                 caller_team.team_id, lib_id, path
             )
-            if result.startswith("Error: "):
-                raise ToolBusinessError(result.removeprefix("Error: "))
             return result
         except ToolError:
             raise
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError(
                 f"Deleting path {path!r} in library {lib_id!r} failed: {exc}"
             ) from exc
@@ -299,7 +279,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             return f"Contents of library '{lib_id}' path '{path}':\n" + "\n".join(items)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError(
                 f"Listing path {path!r} in library {lib_id!r} failed: {exc}"
             ) from exc
@@ -313,7 +293,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             return "Private workspace is empty." if not items else "\n".join(items)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError("Private file listing failed.") from exc
 
     async def read_private_file(
@@ -346,7 +326,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             ) from exc
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError("Private file reading failed.") from exc
 
     async def write_private_file(path: str, content: str) -> str:
@@ -358,7 +338,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             return f"Successfully wrote private file '{path}'."
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError("Private file writing failed.") from exc
 
     async def delete_private_file(path: str) -> str:
@@ -369,7 +349,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             return await att_manager.delete_private_file(path)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError("Private file deletion failed.") from exc
 
     async def move_private_file(
@@ -387,7 +367,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             return f"Successfully moved private file to '{target_path}'."
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError("Private file move failed.") from exc
 
     async def publish_private_file(
@@ -409,7 +389,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             ) from exc
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError("Private file publication failed.") from exc
 
     async def move_library_file(
@@ -435,7 +415,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             return f"Successfully moved library file to '{target_path}'."
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             raise ToolBusinessError(
                 f"Library file move failed: {exc}"
             ) from exc

@@ -35,7 +35,7 @@ class StateValidationPayload:
     memory_segments: List[Dict[str, Any]]
     memory_cards: List[Dict[str, Any]]
     memory_references: List[Dict[str, Any]]
-    governance_rounds: List[Dict[str, Any]]
+    governance_cases: List[Dict[str, Any]]
     migration_requests: List[Dict[str, Any]]
 
 
@@ -45,6 +45,12 @@ def parse_state_validation_payload(
     """Decode the persisted JSON configuration and required entity collections."""
     try:
         configs = state["configs"]
+        for key in ("state_version", "publication_generation"):
+            value = json.loads(configs.get(key, "1"))
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{key} must be a positive strict integer.")
+        if json.loads(configs.get("persistence_mode", '"durable"')) != "durable":
+            raise ValueError("A SQLite checkpoint must declare durable persistence.")
         return StateValidationPayload(
             config=ATTConfig(**json.loads(configs["att_config"])),
             model_configs=json.loads(configs.get("model_configs", "{}")),
@@ -69,7 +75,7 @@ def parse_state_validation_payload(
             memory_segments=state["memory_segments"],
             memory_cards=state["memory_cards"],
             memory_references=state["memory_references"],
-            governance_rounds=state["governance_rounds"],
+            governance_cases=state["governance_cases"],
             migration_requests=state["migration_requests"],
         )
     except Exception as exc:

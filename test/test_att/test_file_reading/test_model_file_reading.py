@@ -50,8 +50,9 @@ class ModelFileReadingTests(unittest.IsolatedAsyncioTestCase):
         self.manager = ATTManager(
             Agent("Root", "Architect", PlainClient()),
             ATTConfig(workspace_root=self.temporary.name),
+            persistence_mode="volatile",
         )
-        self.team = self.manager.create_agent_team(self.manager.root_ai)
+        self.team = self.manager.create_agent_team(self.manager.root_ai, parent=self.manager.root_ai)
         self.agent = self.team.members[0]
 
     async def asyncTearDown(self):
@@ -113,6 +114,31 @@ class ModelFileReadingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["status"], "partial")
             self.assertEqual(payload["token_count_method"], "host_counter")
 
+    async def test_private_read_cursor_reports_file_version_change_after_case_only_rename(self):
+        self.manager.config.file_read.max_read_tokens = 5
+        self.manager.register_token_counter("default", len)
+        library = self.manager.libraries[self.agent.private_doc_library_id]
+        library.write_file("Draft.txt", "abcdefghij")
+        initial = await self.execute_read("read_private_file", path="Draft.txt")
+        self.assertEqual(initial.status, ToolResultStatus.SUCCESS)
+        cursor = json.loads(initial.content)
+        self.assertEqual(cursor["status"], "partial")
+
+        library.move_file("Draft.txt", "draft.txt")
+        continuation = await self.execute_read(
+            "read_private_file",
+            path="Draft.txt",
+            start_character=cursor["next_character"],
+            expected_file_version=cursor["file_version"],
+        )
+        self.assertEqual(continuation.status, ToolResultStatus.BUSINESS_ERROR)
+        self.assertEqual(continuation.error_kind, "file_version_changed")
+        wrong_spelling = await self.execute_read("read_private_file", path="Draft.txt")
+        self.assertEqual(wrong_spelling.status, ToolResultStatus.DENIED)
+        fresh = await self.execute_read("read_private_file", path="draft.txt")
+        self.assertEqual(fresh.status, ToolResultStatus.SUCCESS)
+        self.assertEqual(json.loads(fresh.content)["content"], "abcde")
+
     async def test_sync_host_counter_does_not_run_on_event_loop_thread(self):
         event_loop_thread = threading.get_ident()
         counter_threads = []
@@ -135,7 +161,7 @@ class ModelFileReadingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(event_loop_thread, counter_threads)
 
     async def test_read_fails_if_managed_link_acl_is_revoked_in_flight(self):
-        target_team = self.manager.create_agent_team(self.manager.root_ai)
+        target_team = self.manager.create_agent_team(self.manager.root_ai, parent=self.manager.root_ai)
         source_lib_id = self.team.doc_library.lib_id
         target_lib_id = target_team.doc_library.lib_id
         target_team.doc_library.write_file("shared.txt", "private target")
@@ -278,9 +304,8 @@ class ModelFileReadingTests(unittest.IsolatedAsyncioTestCase):
         )
         error = TokenLimitExceededError("exhausted")
         error.required_tokens = 1
-        self.assertTrue(
-            await self.manager.handle_failover(self.agent, self.team, error)
-        )
+        decision = await self.manager.request_model_resource(self.agent, self.team, error)
+        self.assertEqual(decision.status, "APPLIED")
         second = await self.execute_read(
             "read_library_file",
             lib_id=self.team.doc_library.lib_id,

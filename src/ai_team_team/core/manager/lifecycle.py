@@ -1,12 +1,14 @@
 """ATTManager shutdown and invocation lifecycle coordination."""
 
 import asyncio
+import contextvars
 import uuid
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Iterable, Optional, Tuple
 
 from ..agent import Agent
 from ..exceptions import AgentInvocationDependencyError
+from ai_team_team.database.persistence.receipts import settle_commit
 
 if TYPE_CHECKING:
     from .facade import ATTManager
@@ -26,6 +28,10 @@ class LifecycleService:
             for entry in manager._agent_invocation_chain.get()
             if entry[1] in manager._active_agent_invocation_tokens
         )
+
+    def live_invocation_chain(self) -> Tuple[Tuple[str, str], ...]:
+        """Read a task-local chain synchronously on the runtime event loop."""
+        return self._live_invocation_chain_locked()
 
     @staticmethod
     def _path_exists(
@@ -100,6 +106,9 @@ class LifecycleService:
         manager = self.manager
         reserved_edges: Tuple[Tuple[str, str], ...] = ()
         async with manager._runtime_gate:
+            manager._resources.check_authority()
+            if manager._closing or manager._restore_in_progress:
+                raise RuntimeError("Synchronous runtime admission is closed.")
             dependency_chain = self._live_invocation_chain_locked()
             targets = tuple(dict.fromkeys(target_agent_ids))
             if dependency_chain and targets:
@@ -119,8 +128,16 @@ class LifecycleService:
             yield
         finally:
             if reserved_edges:
-                async with manager._runtime_gate:
-                    self._release_wait_edges_locked(reserved_edges)
+                release = asyncio.create_task(
+                    self._release_synchronous_dependencies(reserved_edges),
+                    context=contextvars.Context(),
+                    name="att-dependency-release",
+                )
+                await settle_commit(release)
+
+    async def _release_synchronous_dependencies(self, edges) -> None:
+        async with self.manager._runtime_gate:
+            self._release_wait_edges_locked(edges)
 
     async def close(self) -> None:
         """Cancels external waits, commits accepted state, and releases resources."""
@@ -128,8 +145,44 @@ class LifecycleService:
         if manager._closed:
             return
         manager._closing = True
-        manager._formations.cancel_for_shutdown()
-        await manager._memory.close()
+        manager._activity.closing = True
+        manager._resources.fence()
+        # Restore owns this gate before its publication task exists. Drain all
+        # accepted local state work before closing its writer or releasing the
+        # database lease; model/provider waits do not hold this gate.
+        async with manager._runtime_gate:
+            pass
+        publication_error = None
+        if manager._publication_tasks:
+            # These accepted finalizers contain only persistence and publication,
+            # never external LLM or executor waits.
+            results = await asyncio.gather(*tuple(manager._publication_tasks), return_exceptions=True)
+            publication_error = next((result for result in results if isinstance(result, BaseException)), None)
+        if manager._agent_registry.death_tasks:
+            results = await asyncio.gather(*tuple(manager._agent_registry.death_tasks.values()), return_exceptions=True)
+            publication_error = publication_error or next((result for result in results if isinstance(result, BaseException)), None)
+        batch_error = None
+        try:
+            manager._state.drain_auto_save_batches()
+        except BaseException as exc:
+            batch_error = exc
+        # A restore finalizer reconstructs local activity indexes. Never sample
+        # or close a mixture of the old indexes and newly published records.
+        activity_error = None
+        execution_error = None
+        try:
+            await manager._executions.close()
+        except BaseException as error:
+            execution_error = error
+        try:
+            await manager._activity.close()
+        except BaseException as error:
+            activity_error = error
+        cleanup_error = None
+        try:
+            await manager._memory.close()
+        except BaseException as exc:
+            cleanup_error = exc
         current = asyncio.current_task()
         audit_tasks = {
             task for task in manager.supervisor.active_tasks
@@ -139,7 +192,7 @@ class LifecycleService:
             task
             for task in (
                 manager._llm_tasks
-                | manager._emergency_tasks
+                | manager._institutional_tasks
                 | manager._formations.tasks
                 | manager._formation_operation_tasks
                 | manager.supervisor.active_tasks
@@ -179,13 +232,17 @@ class LifecycleService:
                 None,
             )
 
-        await manager._callbacks.close()
+        try:
+            await manager._callbacks.close()
+        except BaseException as exc:
+            cleanup_error = cleanup_error or exc
         reset_error: Optional[BaseException] = None
         try:
             await manager.broker.reset_processing_for_shutdown()
-            for item in list(manager._governance.rounds.values()):
+            await manager._failover.interrupt_pending()
+            for item in list(manager._governance.cases.values()):
                 if item.business_kind == "failover" and item.status == "PENDING":
-                    await manager._governance.expire(item.round_id, "The manager closed the originating failover attempt.")
+                    await manager._governance.expire(item.case_id, "The manager closed the originating failover attempt.")
         except BaseException as exc:
             reset_error = exc
         try:
@@ -197,21 +254,35 @@ class LifecycleService:
                     agent._manager = None
         if reset_error is not None:
             raise reset_error
+        if batch_error is not None:
+            raise batch_error
+        if publication_error is not None:
+            raise publication_error
         if finalizer_error is not None:
             raise finalizer_error
         if audit_error is not None:
             raise audit_error
+        if activity_error is not None:
+            raise activity_error
+        if execution_error is not None:
+            raise execution_error
+        if cleanup_error is not None:
+            raise cleanup_error
 
     @asynccontextmanager
     async def agent_invocation(self, agent: Agent, *, allow_runtime: bool = False):
         """Starts a model invocation atomically against restore and retirement."""
         manager = self.manager
+        manager._executions.check_model_wait()
+        if manager.db_path:
+            await manager._persistence.prepare_runtime(manager.db_path)
         dependency_edges: Tuple[Tuple[str, str], ...] = ()
         async with manager._runtime_gate:
-            if manager._closing:
-                raise RuntimeError("ATTManager is closing and rejects new agent invocations.")
+            manager._resources.check_authority()
+            if manager._closing or manager._restore_in_progress:
+                raise RuntimeError("ATTManager is closing or restoring and rejects new agent invocations.")
             registered = manager._agents_by_id.get(agent.agent_id) is agent
-            if (not registered and not allow_runtime) or (agent.lifecycle_state != "active"):
+            if (not registered and not allow_runtime) or (agent.lifecycle_state != "active") or manager._topology.is_agent_pending(agent.agent_id):
                 raise RuntimeError("Agent is not an active identity in this manager.")
             dependency_chain = self._live_invocation_chain_locked()
             if any(agent_id == agent.agent_id for agent_id, _ in dependency_chain):
@@ -232,6 +303,9 @@ class LifecycleService:
             await invocation.__aenter__()
             invocation_entered = True
             async with manager._runtime_gate:
+                manager._resources.check_authority()
+                if manager._closing or manager._restore_in_progress:
+                    raise RuntimeError("Agent invocation admission closed while waiting for its guard.")
                 manager._starting_invocations -= 1
                 starting_counted = False
                 manager._active_invocations += 1
@@ -250,6 +324,10 @@ class LifecycleService:
         chain_token = manager._agent_invocation_chain.set(
             (*dependency_chain, (agent.agent_id, invocation_id))
         )
+        # A nested person's tools own their resource footprint, never the
+        # source-free coordinating tool's reservation. Revocable execution
+        # authority and invocation dependency edges remain inherited.
+        resource_token = manager._executions.resource_job.set(None)
         try:
             yield
         finally:
@@ -257,7 +335,10 @@ class LifecycleService:
                 await invocation.__aexit__(None, None, None)
             finally:
                 try:
-                    manager._agent_invocation_chain.reset(chain_token)
+                    try:
+                        manager._executions.resource_job.reset(resource_token)
+                    finally:
+                        manager._agent_invocation_chain.reset(chain_token)
                 finally:
                     async with manager._runtime_gate:
                         manager._active_agent_invocation_tokens.discard(

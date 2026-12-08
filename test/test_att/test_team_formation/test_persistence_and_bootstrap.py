@@ -7,20 +7,29 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from test.governance_client import approve_pending_business, settle_governance_activity
+from test.personal_activity import probe_in_activity
 
 from ai_team_team import (
     ATTConfig,
     ATTManager,
     Agent,
     StateRestoreError,
+    TeamFormationDraftCandidate,
     TeamFormationRevisionPatch,
 )
 
 
 class EchoClient:
     async def generate(self, prompt, require_json=False, **kwargs):
+        if getattr(self, "responses", None):
+            return self.responses.pop(0)
         if require_json:
             return '{"is_healthy":true,"reason":"Synthetic audit."}'
+        if "Activity continues by default." in (kwargs.get("system_instruction") or ""):
+            return "Action: set_activity_intent(intent={'kind': 'idle'})"
         return "Final Answer: completed"
 
     def supports_native_tool_calling(self):
@@ -37,6 +46,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             self.root,
             ATTConfig(workspace_root=self.tmpdir),
             db_path=self.db_path,
+            persistence_mode=("durable" if (self.db_path) else "volatile"),
         )
         self.manager.register_llm_client("echo", self.client)
 
@@ -45,13 +55,171 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             await self.manager.close()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
+    async def test_historical_formation_aliases_restore_without_the_old_client(self):
+        obsolete = EchoClient()
+        self.manager.register_llm_client("obsolete", obsolete)
+        invitee = self.manager.register_agent(Agent("Invitee", "Reader", self.client))
+        old_configs = {role: {"model": "obsolete"} for role in ("One", "Two")}
+        with patch.object(self.manager._activity, "schedule_notice"):
+            abandoned = await self.manager.create_agent_team_async(self.root, existing_members=[invitee], member_configs=old_configs)
+            revised = await self.manager.create_agent_team_async(self.root, existing_members=[invitee], member_configs=old_configs)
+            await self.manager.abandon_team_formation(abandoned.request_id, actor=self.root, proposal_revision=1)
+            await self.manager.revise_team_formation(revised.request_id, actor=self.root, base_revision=1,
+                changes=TeamFormationRevisionPatch(member_configs={role: {"model": "echo"} for role in old_configs}))
+        await self.manager.save_state()
+        await self.manager.close()
+        restored = ATTManager(Agent("Temporary", "Temporary", self.client), ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile")
+        restored.register_llm_client("echo", self.client)
+        async with restored:
+            await restored.load_state(self.db_path)
+            self.assertEqual(restored.get_team_formation(abandoned.request_id).status.value, "abandoned")
+            history = restored.list_team_formation_revisions(revised.request_id)
+            self.assertEqual(history[0].proposal_snapshot["member_configs"], old_configs)
+            self.assertEqual(history[1].proposal_snapshot["member_configs"]["One"]["model"], "echo")
+
+    async def test_live_proposal_requires_an_actual_binding_at_admission_and_restore(self):
+        manager = self.manager
+        manager.register_model("generated", {})
+        invitee = manager.register_agent(Agent("Invitee", "Reader", self.client))
+        options = {"existing_members": [invitee], "member_configs": {role: {"model": "generated"} for role in ("One", "Two")}}
+        with self.assertRaisesRegex(ValueError, "no usable runtime binding: generated"):
+            await manager.create_agent_team_async(self.root, **options)
+        self.assertFalse(manager._formations.requests)
+
+        async def generator(*_args, **_kwargs):
+            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+
+        manager.register_generator_handler(generator)
+        with patch.object(manager._activity, "schedule_notice"):
+            request = await manager.create_agent_team_async(self.root, **options)
+        await manager.save_state()
+        await manager.close()
+        restored = ATTManager(Agent("Temporary", "Temporary", self.client), ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile")
+        restored.register_llm_client("echo", self.client)
+        async with restored:
+            with self.assertRaisesRegex(StateRestoreError, "unavailable model aliases: generated"):
+                await restored.load_state(self.db_path)
+            self.assertFalse(restored._formations.requests)
+            restored.register_generator_handler(generator)
+            await restored.load_state(self.db_path)
+            self.assertEqual(restored.get_team_formation(request.request_id), request)
+
+    async def test_dead_initiators_proposal_and_ready_candidate_restore_without_old_providers(self):
+        manager = self.manager
+        initiator = manager.register_agent(Agent("Initiator", "Architect", self.client))
+        invitee = manager.register_agent(Agent("Invitee", "Reader", self.client))
+        manager.register_llm_client("proposal-only", EchoClient())
+        manager.register_llm_client("candidate-only", EchoClient())
+        with patch.object(manager._activity, "schedule_notice"):
+            request = await manager.create_agent_team_async(initiator, existing_members=[invitee],
+                member_configs={role: {"model": "proposal-only"} for role in ("One", "Two")})
+            draft = await manager.prepare_team_formation_draft(actor=initiator, request_id=request.request_id,
+                objective="Keep the exact proposed work as evidence.",
+                candidate=TeamFormationDraftCandidate.model_validate_json(json.dumps({
+                    "member_count": 3, "preset_name": "custom", "system_instructions": "", "team_purpose": "Review",
+                    "member_configs": {role: {"model": "candidate-only"} for role in ("One", "Two")},
+                    "existing_member_ids": [invitee.agent_id], "is_public_visible": False, "initiator_joins": False,
+                    "unanimous_acceptance_action": "require_confirmation", "late_join_policy": "disabled",
+                })))
+            await manager.retire_agent(initiator.agent_id, policy="archive")
+            archived_path = os.path.join(self.tmpdir, "archived.db")
+            await manager.save_state(archived_path)
+            await manager.mark_agent_dead(initiator.agent_id, confirm=True)
+        await manager.close()
+
+        restored = ATTManager(Agent("Temporary", "Temporary", self.client), ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile")
+        restored.register_llm_client("echo", self.client)
+        async with restored:
+            with self.assertRaisesRegex(StateRestoreError, "unavailable model aliases: proposal-only"):
+                await restored.load_state(archived_path)
+            await restored.load_state(self.db_path)
+            self.assertEqual(restored._agents_by_id[initiator.agent_id].lifecycle_state, "dead")
+            self.assertEqual(restored.get_team_formation(request.request_id), request)
+            self.assertEqual(restored._formations.drafts[draft.draft_id], draft)
+            self.assertEqual(restored.list_team_formation_revisions(request.request_id)[0].revision_fingerprint,
+                             request.revision_fingerprint)
+
+    async def test_falsey_callable_binds_proposed_and_restored_members(self):
+        class Generator:
+            def __bool__(self):
+                return False
+
+            async def __call__(self, *, model_name, **kwargs):
+                return f"Generated by {model_name}."
+
+        manager = self.manager
+        generator = Generator()
+        manager.register_generator_handler(generator)
+        manager.register_model("wrapped", {})
+        invitee = manager.register_agent(Agent("Invitee", "Reader", self.client))
+        with patch.object(manager._activity, "schedule_notice"):
+            request = await manager.create_agent_team_async(self.root, existing_members=[invitee],
+                member_configs={role: {"model": "wrapped"} for role in ("One", "Two")})
+            await manager.respond_team_invitation(request.request_id, actor=invitee, proposal_revision=1, attitude="accepted")
+            self.assertTrue(manager.inspect_team_formation(request.request_id, actor=self.root).summary.can_create)
+            created = await manager.create_team_from_formation(request.request_id, actor=self.root, proposal_revision=1)
+            await manager.load_state(self.db_path)
+        new_members = [agent for agent in manager.teams[created.team_id].members if agent.agent_id != invitee.agent_id]
+        self.assertEqual(len(new_members), 2)
+        for agent in new_members:
+            self.assertEqual(manager.resolve_model_alias(agent.llm_client), "wrapped")
+            self.assertIs(agent.llm_client.handler, generator)
+            self.assertEqual((await agent.llm_client.generate("Ready?")).text, "Generated by wrapped.")
+
+    async def test_formation_authority_loss_releases_draft_and_proposal_binding_requirements(self):
+        manager = self.manager
+        agent_parent, invitee = [manager.register_agent(Agent(name, "Researcher", self.client))
+                                 for name in ("Parent", "Invitee")]
+        manager.register_llm_client("proposal-only", EchoClient())
+        manager.register_llm_client("candidate-only", EchoClient())
+        team_parent = manager.create_agent_team(self.root)
+        other_team = manager.create_agent_team(self.root)
+        options = {"existing_members": [invitee],
+                   "member_configs": {role: {"model": "proposal-only"} for role in ("One", "Two")}}
+        with patch.object(manager._activity, "schedule_notice"):
+            with_agent_parent = await manager.create_agent_team_async(self.root, parent=agent_parent, **options)
+            with_team_parent = await manager.create_agent_team_async(other_team, parent=team_parent,
+                initiating_agent=other_team.members[0], **options)
+            with_team_creator = await manager.create_agent_team_async(team_parent, initiating_agent=team_parent.members[0], **options)
+            draft = await manager.prepare_team_formation_draft(actor=self.root, request_id=with_agent_parent.request_id,
+                objective="Retain the proposed revision.", candidate=TeamFormationDraftCandidate.model_validate_json(json.dumps({
+                    "member_count": 3, "preset_name": "custom", "system_instructions": "", "team_purpose": "Review",
+                    "member_configs": {role: {"model": "candidate-only"} for role in ("One", "Two")},
+                    "existing_member_ids": [invitee.agent_id], "is_public_visible": False, "initiator_joins": False,
+                    "unanimous_acceptance_action": "require_confirmation", "late_join_policy": "disabled",
+                })))
+            await manager.close_team_conversation(team_parent.team_id)
+            await manager.retire_agent(agent_parent.agent_id, policy="archive")
+            archived = os.path.join(self.tmpdir, "archived-parent.db")
+            await manager.save_state(archived)
+            await manager.mark_agent_dead(agent_parent.agent_id, confirm=True)
+        await manager.close()
+
+        restored = ATTManager(Agent("Temporary", "Temporary", self.client), ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile")
+        restored.register_llm_client("echo", self.client)
+        async with restored:
+            with self.assertRaisesRegex(StateRestoreError, "unavailable model aliases: proposal-only"):
+                await restored.load_state(archived)
+            await restored.load_state(self.db_path)
+            for request in (with_agent_parent, with_team_parent, with_team_creator):
+                self.assertEqual(restored.get_team_formation(request.request_id), request)
+                initiator = restored._agents_by_id[request.initiator_agent_id]
+                self.assertEqual(initiator.lifecycle_state, "active")
+                summary = restored.inspect_team_formation(request.request_id, actor=initiator).summary
+                self.assertFalse(summary.can_create)
+            self.assertEqual(restored._formations.drafts[draft.draft_id], draft)
+
     async def test_request_attitudes_and_agent_inboxes_restore(self):
         first = Agent("First", "Researcher", self.client)
         second = Agent("Second", "Reviewer", self.client)
         self.manager.register_agent(first)
         self.manager.register_agent(second)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"NewMember": {"model": "echo"}},
             existing_members=[first, second],
             late_join_policy="open",
@@ -68,6 +236,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         restored = ATTManager(
             Agent("Temporary", "Temporary", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         restored.register_llm_client("echo", self.client)
         try:
@@ -110,7 +279,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=invitees,
             member_configs={},
             roles_and_models={},
@@ -122,6 +291,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         restored = ATTManager(
             Agent("Temporary", "Temporary", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         restored.register_llm_client("echo", self.client)
         try:
@@ -141,7 +311,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"NewMember": {"model": "echo"}},
             existing_members=invitees,
             team_purpose="Initial purpose",
@@ -170,6 +340,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         restored = ATTManager(
             Agent("Temporary", "Temporary", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         restored.register_llm_client("echo", self.client)
         try:
@@ -195,7 +366,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={
                 "NewAnalyst": {"model": "echo"},
                 "NewReviewer": {"model": "echo"},
@@ -230,7 +401,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"NewAnalyst": {"model": "echo"}},
             existing_members=invitees,
         )
@@ -241,6 +412,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         restored = ATTManager(
             Agent("TemporaryMinimumRoot", "Temporary", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         restored.register_llm_client("echo", self.client)
         try:
@@ -263,7 +435,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"NewMember": {"model": "echo"}},
             existing_members=invitees,
             team_purpose="Initial purpose",
@@ -322,6 +494,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         target = ATTManager(
             target_root,
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         target.register_llm_client("echo", self.client)
         try:
@@ -340,7 +513,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"NewMember": {"model": "echo"}},
             existing_members=invitees,
         )
@@ -364,6 +537,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         target = ATTManager(
             Agent("TargetRoot", "Architect", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         target.register_llm_client("echo", self.client)
         try:
@@ -381,7 +555,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"NewMember": {"model": "echo"}},
             existing_members=invitees,
             team_purpose="Initial purpose",
@@ -430,6 +604,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         target = ATTManager(
             Agent("TargetRoot", "Architect", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         target.register_llm_client("echo", self.client)
         try:
@@ -447,7 +622,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=invitees,
         )
         await self.manager.save_state()
@@ -462,6 +637,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         target = ATTManager(
             Agent("TargetRoot", "Architect", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         target.register_llm_client("echo", self.client)
         baseline_root = target.root_ai
@@ -483,7 +659,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=invitees,
         )
         await self.manager.save_state()
@@ -499,10 +675,11 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         target = ATTManager(
             Agent("TargetRoot", "Architect", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         target.register_llm_client("echo", self.client)
         try:
-            with self.assertRaisesRegex(StateRestoreError, "team formation record"):
+            with self.assertRaisesRegex(StateRestoreError, "team formation record|checkpoint constraint evidence in team_formation_requests"):
                 await target.load_state(self.db_path)
             self.assertFalse(target._formations.requests)
         finally:
@@ -519,7 +696,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             member.lifecycle_state,
         )
         team = self.manager.bootstrap_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"PeerOne": {}, "PeerTwo": {}},
             existing_members=[member],
         )
@@ -552,7 +729,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=invitees,
         )
         for invitee in invitees:
@@ -579,6 +756,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         target = ATTManager(
             Agent("TargetRoot", "Architect", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         target.register_llm_client("echo", self.client)
         try:
@@ -596,7 +774,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=invitees,
         )
         for invitee in invitees:
@@ -614,7 +792,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         directories_before = set(os.listdir(managed_root))
         original_commit = self.manager._commit_dirty_state
 
-        async def fail_commit(_dirty):
+        async def fail_commit(_dirty, **_commit_options):
             raise OSError("Injected authoritative formation failure.")
 
         self.manager._commit_dirty_state = fail_commit
@@ -644,7 +822,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             existing_members=invitees,
         )
         for invitee in invitees:
@@ -672,6 +850,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         restored = ATTManager(
             Agent("Temporary", "Temporary", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         restored.register_llm_client("echo", self.client)
         try:
@@ -689,8 +868,8 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             await restored.close()
 
     async def test_migration_after_formation_does_not_rewrite_formation_provenance(self):
-        original_parent = self.manager.create_agent_team(self.root)
-        target_parent = self.manager.create_agent_team(self.root)
+        original_parent = self.manager.create_agent_team(self.root, parent=self.root)
+        target_parent = self.manager.create_agent_team(self.root, parent=self.root)
         invitees = [
             Agent(f"Migrant{index}", "Researcher", self.client)
             for index in range(3)
@@ -698,7 +877,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         for invitee in invitees:
             self.manager.register_agent(invitee)
         request = self.manager.create_agent_team(
-            original_parent,
+            original_parent, parent=original_parent,
             existing_members=invitees,
             initiating_agent=original_parent.members[0],
         )
@@ -721,7 +900,9 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             target_parent,
             "Move the established AgentTeam.",
         )
-        self.assertEqual(result.status, "EXECUTED", result.reason)
+        self.assertEqual(result.status, "PENDING", result.reason)
+        await approve_pending_business(self.manager, result.request_id)
+        self.assertEqual(self.manager.inspect_migration_request(result.request_id).status, "EXECUTED")
         self.assertIs(formed_team.parent_team, target_parent)
         self.assertEqual(request.parent_team_id, original_parent.team_id)
         await self.manager.save_state()
@@ -730,6 +911,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         restored = ATTManager(
             Agent("Temporary", "Temporary", self.client),
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         restored.register_llm_client("echo", self.client)
         try:
@@ -741,38 +923,42 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         finally:
             await restored.close()
 
-    async def test_self_membership_returns_before_deferred_discussion_needs_the_agent(self):
-        parent = self.manager.create_agent_team(self.root)
+    async def test_self_membership_returns_without_reentering_the_initiator(self):
+        parent = self.manager.create_agent_team(self.root, parent=self.root)
         initiator = parent.members[0]
         request = self.manager.create_agent_team(
-            parent,
+            parent, parent=parent,
             member_configs={"PeerOne": {}, "PeerTwo": {}},
             initiating_agent=initiator,
             initiator_joins=True,
             task="Complete deferred work.",
         )
-        async with self.manager.agent_invocation(initiator):
-            result = await asyncio.wait_for(
-                self.manager.create_team_from_formation(
-                    request.request_id,
-                    proposal_revision=request.proposal_revision,
-                    actor=initiator,
-                ),
-                timeout=2,
+        await self.manager.save_state()
+
+        async def create_from_current_activity():
+            self.assertTrue(initiator.lock.locked())
+            invocation_id = self.manager._activity.current.get().invocation_id
+            result = await self.manager.create_team_from_formation(
+                request.request_id, proposal_revision=request.proposal_revision, actor=initiator,
             )
             self.assertEqual(result.status, "CREATED")
             self.assertIn(initiator, self.manager.teams[result.team_id].members)
+            self.assertEqual(self.manager._activity.current.get().invocation_id, invocation_id)
+            return result
+
+        result = await probe_in_activity(self.manager, initiator, create_from_current_activity, team=parent)
         if self.manager._formations.tasks:
-            await asyncio.wait_for(
-                asyncio.gather(*tuple(self.manager._formations.tasks)),
-                timeout=5,
-            )
+            await asyncio.gather(*tuple(self.manager._formations.tasks))
+        await settle_governance_activity(self.manager)
+        notices = [mail for mail in initiator.agent_inbox
+            if mail["message_type"] == "team_initial_instruction" and mail["payload"]["team_id"] == result.team_id]
+        self.assertEqual(len(notices), 1)
 
     async def test_failed_restore_rolls_back_the_original_agent_inbox(self):
         invitee = Agent("PersistedInvitee", "Researcher", self.client)
         self.manager.register_agent(invitee)
         self.manager.create_agent_team(
-            self.root,
+            self.root, parent=self.root,
             member_configs={"PeerOne": {}, "PeerTwo": {}},
             existing_members=[invitee],
         )
@@ -783,6 +969,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         target = ATTManager(
             target_root,
             ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
         )
         target.register_llm_client("echo", self.client)
         target._formations._notify_agent(
@@ -791,36 +978,19 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             {"stable": True},
         )
         original_inbox = [dict(message) for message in target_root.agent_inbox]
-        original_restore = target._formations.restore
-        failed_once = False
+        install_activity = target._activity.install_restored_state
 
-        def fail_after_inbox_switch(
-            requests,
-            invitations,
-            revisions,
-            decisions,
-            drafts,
-            agent_inboxes,
-        ):
-            nonlocal failed_once
-            original_restore(
-                requests,
-                invitations,
-                revisions,
-                decisions,
-                drafts,
-                agent_inboxes,
-            )
-            if not failed_once:
-                failed_once = True
-                raise RuntimeError("Injected post-inbox restore failure.")
+        def fail_after_inbox_switch(staged, generation):
+            install_activity(staged, generation)
+            self.assertIsNot(target.root_ai, target_root)
+            self.assertTrue(target._agents_by_id[invitee.agent_id].agent_inbox)
+            raise RuntimeError("Injected post-inbox restore failure.")
 
-        target._formations.restore = fail_after_inbox_switch
         try:
-            with self.assertRaises(StateRestoreError):
-                await target.load_state(self.db_path)
+            with patch.object(target._activity, "install_restored_state", fail_after_inbox_switch):
+                with self.assertRaisesRegex(StateRestoreError, "Injected post-inbox restore failure"):
+                    await target.load_state(self.db_path)
             self.assertIs(target.root_ai, target_root)
             self.assertEqual(target_root.agent_inbox, original_inbox)
         finally:
-            target._formations.restore = original_restore
             await target.close()

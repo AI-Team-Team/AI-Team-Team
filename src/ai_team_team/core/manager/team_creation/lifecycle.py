@@ -1,14 +1,39 @@
 """Managed teardown of completed short-lived AgentTeams."""
 
 import asyncio
+import contextvars
 import os
 import shutil
 import uuid
 
+from ...exceptions import ToolPermissionError
 from ...team import AgentTeam
 
 
 class TeamLifecycleMixin:
+    async def update_team_metadata(self, team, *, purpose, progress=None, actor=None):
+        manager = self.manager
+
+        def validate():
+            try:
+                manager._topology.require_available(team)
+            except ValueError as error:
+                raise ToolPermissionError(str(error)) from error
+            current = manager._active_tool_agent.get()
+            if current is not None and (current is not actor or manager._active_team.get() is not team):
+                raise ToolPermissionError("Team metadata requires the captured AgentTeam scope.")
+            if actor is not None and (actor not in team.members or manager._activity.require_agent(actor.agent_id) is not actor):
+                raise ToolPermissionError("Team metadata requires a current active team member.")
+
+        async with team.state_lock, manager._activity.lock:
+            validate()
+            old_purpose = team.team_purpose
+            dirty = manager._new_dirty_state()
+            dirty["teams"].add(team.team_id)
+            metadata = {team.team_id: (purpose, team.team_progress if progress is None else progress)}
+            await manager._records.commit((), dirty=dirty, team_metadata=metadata, authority_check=validate)
+            return old_purpose
+
     async def dissolve_supervisory_team(
         self, team: AgentTeam, *, persist: bool = True
     ) -> None:
@@ -19,7 +44,7 @@ class TeamLifecycleMixin:
         async with manager._runtime_gate:
             if manager.teams.get(team.team_id) is not team or team.team_kind != "supervisory":
                 raise ValueError("Only a registered supervisory AgentTeam can be dissolved.")
-            if team.is_running or team.discussion_lock.locked() or team.child_teams:
+            if team.child_teams or any(member.agent_id in manager._activity.sessions for member in team.members):
                 raise RuntimeError("The supervisory AgentTeam is still active.")
             if team.message_inbox or team.proposals:
                 raise RuntimeError("The supervisory AgentTeam has unresolved business state.")
@@ -109,7 +134,10 @@ class TeamLifecycleMixin:
                     dirty["deleted_agents"].update(member_ids)
                     dirty["deleted_libraries"].update(library_ids)
                     dirty["memory_events"].add(event.event_id)
-                    commit_task = asyncio.create_task(manager._commit_dirty_state(dirty))
+                    commit_task = asyncio.create_task(
+                        manager._commit_dirty_state(dirty),
+                        context=contextvars.Context(), name="att-supervisory-teardown",
+                    )
                     while True:
                         try:
                             await asyncio.shield(commit_task)
@@ -135,6 +163,7 @@ class TeamLifecycleMixin:
                 for agent in members:
                     manager.agents.pop(agent.name, None)
                     manager._agents_by_id.pop(agent.agent_id, None)
+                manager._agent_registry.refresh_names()
                 for lib_id in library_ids:
                     manager.libraries.pop(lib_id, None)
                     manager._library_files.pop(lib_id, None)

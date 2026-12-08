@@ -1,3 +1,4 @@
+from test.personal_activity import interact_and_idle
 import asyncio
 import json
 import os
@@ -14,9 +15,11 @@ from ai_team_team import (
     ATTManager,
     Agent,
     AgentMemorySegment,
-    AgentTurnStatus,
+    InteractionStatus,
     MemoryCardStatus,
     MemoryIndexStatus,
+    StatePersistenceError,
+    ToolBusinessError,
     ToolResultStatus,
 )
 from ai_team_team.core.tool_runtime import ToolExecutor
@@ -40,29 +43,57 @@ class TestOptionalMode(unittest.IsolatedAsyncioTestCase):
         manager = ATTManager(
             Agent("Root", "Architect", client),
             ATTConfig(workspace_root=self.workspace),
+            persistence_mode="volatile",
         )
         manager.register_llm_client("model", client)
-        team = manager.create_agent_team(manager.root_ai, member_count=3)
+        team = manager.create_agent_team(manager.root_ai, parent=manager.root_ai, member_count=3)
         agent = team.members[0]
         names = manager.get_available_tools(team, agent)
         self.assertNotIn("search_memories", names)
-        await team.execute_reasoning_step_detailed(agent, "Work.", "System.", manager=manager)
+        self.assertNotIn("search_memories", manager.get_available_tools(None, agent))
+        await interact_and_idle(manager, agent, "Work.", team=team)
         self.assertFalse(manager._memory.segments)
 
         manager.config.episodic_memory.enabled = True
         names = manager.get_available_tools(team, agent)
         self.assertIn("search_memories", names)
+        personal = manager.get_available_tools(None, agent)
+        for name in ("search_memories", "recall_memory", "keep_memory_in_context", "forget_memory"):
+            self.assertTrue(names[name]._builtin)
+            self.assertEqual(names[name].execution_contract, personal[name].execution_contract)
+            self.assertEqual(names[name].result_storage, personal[name].result_storage)
+        self.assertEqual(names["recall_memory"].execution_contract.effects, ("self_modification",))
+        self.assertEqual(names["recall_memory"].result_storage, "transient")
         manager.config.episodic_memory.enabled = False
         self.assertNotIn("search_memories", manager.get_available_tools(team, agent))
         agent_token = manager._active_tool_agent.set(agent)
         team_token = manager._active_team.set(team)
         try:
-            with self.assertRaisesRegex(RuntimeError, "disabled"):
+            with self.assertRaisesRegex(ToolBusinessError, "disabled"):
                 await manager._memory.search()
         finally:
             manager._active_team.reset(team_token)
             manager._active_tool_agent.reset(agent_token)
         await manager.close()
+
+    async def test_memory_search_preserves_writer_errors_and_rejects_nul_before_fts(self):
+        client = ScriptedMemoryClient()
+        manager = ATTManager(Agent("Root", "Architect", client),
+            ATTConfig(workspace_root=self.workspace, episodic_memory={"enabled": True}),
+            db_path=os.path.join(self.workspace, "state.sqlite"), persistence_mode="durable")
+        self.addAsyncCleanup(manager.close)
+        manager.register_llm_client("model", client)
+        owner = manager.root_ai
+        tools = manager.get_available_tools(None, owner)
+        executor = ToolExecutor(None, owner, manager)
+        failure = StatePersistenceError("Injected committed writer failure.")
+        with patch.object(manager._persistence, "search_memory_card_ids", side_effect=failure) as fts:
+            invalid = await executor.execute("search_memories", kwargs={"query": "not\x00a phrase"}, tools=tools)
+            self.assertEqual(invalid.status, ToolResultStatus.INVALID_ARGUMENTS)
+            fts.assert_not_called()
+            with self.assertRaises(StatePersistenceError) as raised:
+                await executor.execute("search_memories", kwargs={"query": "valid phrase"}, tools=tools)
+            self.assertIs(raised.exception, failure)
 
     async def test_persisted_search_waits_for_the_latest_fts_delta(self):
         client = ScriptedMemoryClient()
@@ -78,16 +109,12 @@ class TestOptionalMode(unittest.IsolatedAsyncioTestCase):
                     },
                 ),
                 db_path=db_path,
+                persistence_mode=("durable" if (db_path) else "volatile"),
             )
             manager.register_llm_client("model", client)
-            team = manager.create_agent_team(manager.root_ai, member_count=3)
+            team = manager.create_agent_team(manager.root_ai, parent=manager.root_ai, member_count=3)
             agent = team.members[0]
-            await team.execute_reasoning_step_detailed(
-                agent,
-                "Remember the durable blue rocket.",
-                "System.",
-                manager=manager,
-            )
+            await interact_and_idle(manager, agent, "Remember the durable blue rocket.", team=team)
             await manager.flush_memory_indexing()
 
             agent_token = manager._active_tool_agent.set(agent)
@@ -108,15 +135,11 @@ class TestOptionalMode(unittest.IsolatedAsyncioTestCase):
             manager = ATTManager(
                 Agent("Root", "Architect", client),
                 ATTConfig(workspace_root=workspace),
+                persistence_mode="volatile",
             )
             manager.register_llm_client("model", client)
-            team = manager.create_agent_team(manager.root_ai, member_count=3)
-            await team.execute_reasoning_step_detailed(
-                team.members[0],
-                "Work without the optional catalog.",
-                "System.",
-                manager=manager,
-            )
+            team = manager.create_agent_team(manager.root_ai, parent=manager.root_ai, member_count=3)
+            await interact_and_idle(manager, team.members[0], "Work without the optional catalog.", team=team)
             await manager.save_state(db_path)
             await manager.close()
 
@@ -161,15 +184,11 @@ class TestOptionalMode(unittest.IsolatedAsyncioTestCase):
                 workspace_root=self.workspace,
                 episodic_memory={"enabled": True},
             ),
+            persistence_mode="volatile",
         )
         manager.register_llm_client("model", client)
-        team = manager.create_agent_team(manager.root_ai, member_count=3)
-        await team.execute_reasoning_step_detailed(
-            team.members[0],
-            "Create a pending memory.",
-            "System.",
-            manager=manager,
-        )
+        team = manager.create_agent_team(manager.root_ai, parent=manager.root_ai, member_count=3)
+        await interact_and_idle(manager, team.members[0], "Create a pending memory.", team=team)
         await indexing_started.wait()
         manager.config.episodic_memory.enabled = False
         release_indexing.set()

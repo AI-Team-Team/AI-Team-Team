@@ -6,7 +6,6 @@ from typing import Any, Dict, Optional
 from ....agent import Agent
 from ....formation import (
     FormationOperationResult,
-    InvitationAttitude,
     TeamFormationRequest,
     TeamFormationStatus,
 )
@@ -63,12 +62,17 @@ class FormationCreationMixin:
             raise ValueError("The formation creator no longer exists.")
         return creator
 
-    def _resolve_request_parent(self, request: TeamFormationRequest) -> Optional[AgentTeam]:
+    def _resolve_request_parent(self, request: TeamFormationRequest) -> Agent | AgentTeam | None:
+        if request.parent_agent_id is not None:
+            from ....communication import ApprovalPrincipal
+            return self.manager._topology.resolve_parent(ApprovalPrincipal(kind="agent", principal_id=request.parent_agent_id))
         if request.parent_team_id is None:
             return None
-        parent = self.manager.teams.get(request.parent_team_id)
-        if parent is None:
-            raise ValueError("The intended parent AgentTeam no longer exists.")
+        from ....communication import ApprovalPrincipal
+        parent = self.manager._topology.resolve_parent(
+            ApprovalPrincipal(kind="agent_team", principal_id=request.parent_team_id)
+        )
+        self.manager._team_creation.validate_creation_depth(parent)
         return parent
 
     async def _finalize_locked(
@@ -90,50 +94,17 @@ class FormationCreationMixin:
             )
         if request.status is TeamFormationStatus.ABANDONED:
             raise ValueError("An abandoned formation cannot be created.")
-        summary = self.formation_summary(request.request_id)
-        if not summary.can_create:
-            raise ValueError(summary.eligibility_reason or "The formation is not eligible for creation.")
-        creator = self._resolve_request_creator(request)
-        parent = self._resolve_request_parent(request)
-        initiator = manager._agents_by_id.get(request.initiator_agent_id)
-        if initiator is None or initiator.lifecycle_state != "active":
-            raise ValueError("The initiating Agent is no longer active.")
-        if isinstance(creator, AgentTeam) and all(
-            member.agent_id != initiator.agent_id for member in creator.members
-        ):
-            raise ValueError(
-                "The initiating Agent is no longer a member of the creator AgentTeam."
-            )
-        if isinstance(creator, Agent) and parent is not None and all(
-            member.agent_id != creator.agent_id for member in parent.members
-        ):
-            raise ValueError(
-                "The initiating Agent is no longer a member of the intended parent AgentTeam."
-            )
-        accepted_invitations = [
-            item
-            for item in self._request_invitations(request.request_id)
-            if item.attitude is InvitationAttitude.ACCEPTED
-        ]
-        missing_accepted = [
-            item.agent_id
-            for item in accepted_invitations
-            if item.agent_id not in manager._agents_by_id
-        ]
-        if missing_accepted:
-            raise ValueError(
-                "Accepted Agent identities are no longer registered: "
-                + ", ".join(sorted(missing_accepted))
-            )
-        accepted = [manager._agents_by_id[item.agent_id] for item in accepted_invitations]
-        if request.initiator_joins:
-            accepted.append(initiator)
-        if len({agent.agent_id for agent in accepted}) != len(accepted):
-            raise ValueError("The resolved founding membership contains duplicate Agents.")
-        for agent in accepted:
-            self._require_active_agent(agent)
+        accepted = self._eligible_founding_agents(request)
+        try:
+            creator, parent = self._validate_founding_plan(request, accepted)
+        except (KeyError, PermissionError, TypeError) as exc:
+            raise ValueError(str(exc)) from exc
 
-        old_runtime = manager._team_creation_snapshot()
+        def validate_founding_members():
+            self._require_settled_founding_lifecycles(accepted)
+            if accepted != self._eligible_founding_agents(request):
+                raise ValueError("The eligible founding membership changed before creation acceptance.")
+
         old_request = request.model_copy(deep=True)
         old_invitations = {
             item.agent_id: item.model_copy(deep=True)
@@ -144,10 +115,10 @@ class FormationCreationMixin:
             for agent_id in {request.initiator_agent_id, *request.invitee_agent_ids}
             if agent_id in manager._agents_by_id
         ]
-        old_inboxes = self._copy_inboxes(notified_agents)
         stale_drafts = {}
         team = None
-        dirty = manager._new_dirty_state()
+        dirty = manager._new_dirty_state(provisional=True)
+        operation_id = f"FORMATION-CREATE-{request.request_id}"
         if extra_dirty is not None:
             manager._merge_dirty_state(dirty, extra_dirty)
         batch_token = manager._persistence_batch.set(dirty)
@@ -175,6 +146,7 @@ class FormationCreationMixin:
                     parent_override_provided=True,
                     required_creator_member_agent_id=request.initiator_agent_id,
                     record_registration_events=False,
+                    task=request.task,
                 )
                 now = time.time()
                 request.status = TeamFormationStatus.CREATED
@@ -214,18 +186,26 @@ class FormationCreationMixin:
                 )
             finally:
                 manager._persistence_batch.reset(batch_token)
-            await manager._commit_dirty_state(dirty)
-        except Exception:
+            await manager._commit_dirty_state(dirty, operation_id=operation_id, authority_check=validate_founding_members)
+        except BaseException:
+            committed = operation_id in manager._records.receipts
+            if committed:
+                raise
             self.requests[request.request_id] = old_request
             for agent_id, invitation in old_invitations.items():
                 self.invitations[(request.request_id, agent_id)] = invitation
             for draft_id, previous in stale_drafts.items():
                 self.drafts[draft_id] = previous
-            self._restore_inboxes(notified_agents, old_inboxes)
             if team is not None:
-                with manager._topology_lock:
-                    manager._rollback_team_creation(old_runtime)
+                team._creation_publication.rollback()
             raise
+        finally:
+            creation_committed = operation_id in manager._records.receipts
+            manager._inbox.finish_provisional(dirty, accepted=creation_committed)
+            if creation_committed and team is not None:
+                team._publication_pending = False
+                team._creation_publication = None
+                manager._team_creation.finish_creation(team)
 
         manager._emit_callback(
             "on_system_event",
@@ -245,11 +225,14 @@ class FormationCreationMixin:
                 inherit_context=False,
             ).event_id
             for agent in team.members
-            if agent.agent_id not in {member.agent_id for member in accepted}
+            if agent.agent_id not in founding_ids
         }
-        if registration_event_ids:
-            manager._auto_save(memory_events=registration_event_ids)
-        self._schedule_initial_task(request, team)
+        if registration_event_ids and manager.db_path:
+            # These identities already committed. Their immutable Journal
+            # follow-up must not remain in the operation-local candidate batch.
+            journal_dirty = manager._new_dirty_state()
+            journal_dirty["memory_events"].update(registration_event_ids)
+            manager._submit_dirty_state(journal_dirty)
         return FormationOperationResult(
             status="CREATED",
             request_id=request.request_id,
@@ -298,7 +281,6 @@ class FormationCreationMixin:
                 for agent_id in {request.initiator_agent_id, *request.invitee_agent_ids}
                 if agent_id in self.manager._agents_by_id
             ]
-            old_inboxes = self._copy_inboxes(recipients)
             stale_drafts = {}
             now = time.time()
             try:
@@ -328,7 +310,6 @@ class FormationCreationMixin:
                 self.requests[request_id] = old_request
                 for draft_id, previous in stale_drafts.items():
                     self.drafts[draft_id] = previous
-                self._restore_inboxes(recipients, old_inboxes)
                 raise
             self._emit_event(
                 "team_formation_abandoned",

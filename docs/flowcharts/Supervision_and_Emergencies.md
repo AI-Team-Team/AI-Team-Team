@@ -1,56 +1,56 @@
-# Supervision and Emergency Flow
+# Supervision and Incident Flow
+
+Health detection requests inspection rather than deciding that a person is unhealthy.
 
 ```mermaid
 flowchart TD
-    Discussion["Team discussion completes with structured turn results"] --> Framework["Framework derives operational status from completed and incomplete turns"]
-    Framework --> Skip{"skip_audit?"}
-    Skip -- "Yes" --> Return["Return DiscussionResult and transcript"]
-    Skip -- "No" --> Create["Manager creates registered supervisory AgentTeam with fresh auditors"]
-    Create --> Committee["Run two-round supervisory team discussion with skip_audit=True"]
-    Committee --> DecisionMode{"operational status decision mode"}
-    DecisionMode -- "framework" --> Content["Supervisor decides content status; framework operational status is retained"]
-    DecisionMode -- "supervisor" --> Both["Supervisor strictly decides content and operational status"]
-    DecisionMode -- "framework_then_supervisor" --> Review["Supervisor reviews both axes; supervision failure retains framework operational status"]
-    Content --> Audit["AuditResult"]
-    Both --> Audit
-    Review --> Audit
-    Audit --> Evidence["Persist audit evidence and dissolve temporary team"]
-    Evidence --> Result{"content status"}
-    Evidence --> Operational{"operational status"}
-    Result -- "HEALTHY" --> Return
-    Result -- "UNHEALTHY" --> Emergency["Send child_failure_escalation"]
-    Result -- "UNKNOWN" --> Event["Emit audit_unknown system event"]
-    Event --> Unknown["Send audit_unknown_escalation"]
-    Unknown --> Fingerprint["Persist stable fingerprint, count and timestamps"]
-    Fingerprint --> Mode{"unknown mode"}
-    Mode -- "queue" --> Inbox["Keep pending in parent inbox"]
-    Mode -- "wake" --> Dedupe{"Identical wake already active?"}
-    Dedupe -- "Yes" --> Inbox
-    Dedupe -- "No" --> Wake["Emergency discussion with skip_audit=True"]
-    Emergency --> WakeNormal["Emergency discussion"]
-    Operational -- "HEALTHY" --> Return
-    Operational -- "UNKNOWN" --> Event
-    Operational -- "DEGRADED" --> OpMode{"degraded escalation mode"}
-    OpMode -- "none" --> OpEvent
-    OpMode -- "queue" --> OpAlert["Persist deduplicated operational alert in parent inbox"]
-    OpMode -- "wake" --> OpDedupe{"Identical operational wake already active?"}
-    OpDedupe -- "Yes" --> OpAlert
-    OpDedupe -- "No" --> OpWake["Emergency discussion with skip_audit=True"]
-    OpEvent --> Return
-    Inbox --> Processing["Parent discussion marks processing"]
-    Processing --> Success{"Discussion succeeds?"}
-    Success -- "Yes" --> Ack["Acknowledge and remove"]
-    Success -- "No/cancel" --> Inbox
-    OpAlert --> OpProcessing["Parent discussion marks processing"]
-    OpProcessing --> OpSuccess{"Discussion succeeds?"}
-    OpSuccess -- "Yes" --> OpAck["Acknowledge and remove"]
-    OpSuccess -- "No/cancel" --> OpAlert
+    Evidence["Typed runtime observation or confirmed guard evidence"] --> Kind{"Evidence kind"}
+    Host["Explicit Host assessment request with authorized evidence"] --> Admission
+    Kind -- "Confirmed permission/integrity fault" --> Protect["Apply deterministic protection immediately"]
+    Protect --> Incident["Persist or merge stable incident"]
+    Kind -- "Protocol failure" --> Protocol["Default: three consecutive failures in 600 seconds"]
+    Kind -- "Same-tool argument category" --> Tool["Default: five consecutive failures in 600 seconds"]
+    Kind -- "Semantic suspicion" --> Semantic{"Host enabled detector and authorized evidence?"}
+    Kind -- "Silence, waiting, denial, provider outage" --> NoBlame["No automatic Agent-health accusation"]
+    Semantic -- "No" --> NoBlame
+    Semantic -- "Yes" --> Detector["Run Host detector on explicitly authorized evidence"]
+    Detector -- "Literal true" --> Admission
+    Detector -- "Other result" --> NoBlame
+    Protocol --> Threshold["Commit threshold observation and detector state"]
+    Tool --> Threshold
+    Threshold --> InitialIncident["Commit threshold incident before audit admission"]
+    InitialIncident --> Admission["Admit fresh real privileged audit AT"]
+    InitialIncident -. "Recorded incident metadata" .-> Event
+    Admission --> Deadline["Total 600-second default deadline includes queueing"]
+    Deadline --> Runtime["Same personal scheduler, provider service, ToolExecutor and quota ledger"]
+    Runtime --> Findings["Each predefined auditor explicitly submits own structured finding"]
+    Findings --> Complete{"All findings valid and timely?"}
+    Complete -- "No, failure, cancellation or deadline" --> Unknown["UNKNOWN"]
+    Complete -- "Yes" --> Majority["Strict majority, with independent operational axis"]
+    Majority --> Result["HEALTHY, UNHEALTHY or UNKNOWN"]
+    Unknown --> Retain
+    Result --> Retain["Commit scoped evidence and dissolve temporary identities"]
+    Retain -- "Non-healthy or operationally degraded result" --> Incident
+    Incident --> Delivery{"Configured attention"}
+    Delivery -- "none" --> Event["Metadata-only system event"]
+    Delivery -- "queue or wake" --> Handler{"Actual organizational handler exists?"}
+    Handler -- "No" --> Event
+    Handler -- "Yes, queue" --> Mail["Addressed attention, no forced activation"]
+    Handler -- "Yes, wake" --> Personal["Admit the same Agent; a protected notice may end sleep"]
+    Mail --> Claim["Explicit current-authority claim"]
+    Personal --> Claim
+    Claim --> Handled{"Explicit current-generation acknowledgement?"}
+    Handled -- "Yes" --> Ack["Acknowledge attention, retain evidence"]
+    Handled -- "Failure, cancellation or restart" --> Pending["Release claim to pending"]
+    Pending --> Claim
 ```
 
-Content health and operational health are independent, so an unhealthy discussion may also be operationally degraded.
+A valid provider response resets the protocol streak, while a successful call resets the same tool's argument streak.
 
-Root-level escalations use callbacks and structured system events.
+The configured observation window, 600 seconds by default, never becomes an incident TTL.
 
-Unknown audit and degraded operational wakeups are durably deduplicated and skip one supervisory cycle to prevent recursive audit storms.
+Audit findings grant no implicit repair, membership, file, permission, or model authority.
 
-Alerts have no TTL or hard drop limit; a soft threshold only emits operational events.
+Temporary audit activity does not recursively trigger new assessments.
+
+Parent failover has a separate default 120-second resource deadline.

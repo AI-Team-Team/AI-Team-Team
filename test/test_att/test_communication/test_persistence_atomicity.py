@@ -1,17 +1,11 @@
-import asyncio
-import json
+from test.governance_client import approve_pending_business, settle_governance_activity, submit_case_ballots
 import os
-import shutil
-import tempfile
-import unittest
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from ai_team_team import (
-    ATTConfig,
-    ATTManager,
     Agent,
-    LineageApprovalCommunicationConfig,
     ParentApprovalCommunicationConfig,
     PermissiveCommunicationConfig,
     StateRestoreError,
@@ -21,44 +15,13 @@ from ai_team_team.core.decision import DecisionOutcome
 from ai_team_team.core.manager.communication_validation.successors import (
     validate_successors_and_ballots,
 )
+from ai_team_team.database.persistence.coordinator import PersistenceCoordinator
 
 
-from test.governance_client import PersonalGovernanceClient
+from test.test_att.test_communication._support import CommunicationTestCase
 
 
-class GovernanceClient(PersonalGovernanceClient):
-    pass
-
-
-class TestAutonomousCommunication(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.old_cwd = os.getcwd()
-        self.workspace = tempfile.mkdtemp(prefix="att-communication-")
-        os.chdir(self.workspace)
-        self.client = GovernanceClient()
-        self.root = Agent("Root", "Root governor", self.client)
-
-    async def asyncTearDown(self):
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.workspace, ignore_errors=True)
-
-    def manager(self, communication=None, db_path=None):
-        manager = ATTManager(
-            self.root,
-            ATTConfig(
-                communication=communication
-                or PermissiveCommunicationConfig(),
-                workspace_root=self.workspace,
-            ),
-            db_path,
-        )
-        manager.register_llm_client("default", self.client)
-        return manager
-
-    async def wait_for_status(self, request, expected, timeout=1.0):
-        async with asyncio.timeout(timeout):
-            while request.status.value != expected:
-                await asyncio.sleep(0.01)
+class TestAutonomousCommunication(CommunicationTestCase):
 
     async def test_missing_nested_successor_is_reported_as_corrupt_state(self):
         first = SimpleNamespace(
@@ -83,41 +46,46 @@ class TestAutonomousCommunication(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_current_schema_restores_pending_request_and_delivery(self):
+        await self._assert_pending_request_and_delivery_round_trip()
+
+    async def test_pending_request_and_delivery_survive_slow_writes(self):
+        original_write = PersistenceCoordinator._write
+
+        def slow_write(coordinator, db_path, snapshot):
+            # Runs on the real persistence worker, not the discussion event loop.
+            time.sleep(0.1)
+            return original_write(coordinator, db_path, snapshot)
+
+        with patch.object(PersistenceCoordinator, "_write", slow_write):
+            await self._assert_pending_request_and_delivery_round_trip()
+
+    async def _assert_pending_request_and_delivery_round_trip(self):
+        self.client.respond = False
         db_path = os.path.join(self.workspace, "communication.db")
         source = self.manager(
             ParentApprovalCommunicationConfig(), db_path=db_path
         )
-        parent_a = source.create_agent_team(self.root, member_count=3)
-        parent_b = source.create_agent_team(self.root, member_count=3)
-        sender = source.create_agent_team(parent_a, member_count=3)
-        recipient = source.create_agent_team(parent_b, member_count=3)
+        parent_a = source.create_agent_team(self.root, parent=self.root, member_count=3)
+        parent_b = source.create_agent_team(self.root, parent=self.root, member_count=3)
+        sender = source.create_agent_team(parent_a, parent=parent_a, member_count=3)
+        recipient = source.create_agent_team(parent_b, parent=parent_b, member_count=3)
         result = await source.broker.request_peer_communication(
             sender, recipient, sender.members[0].agent_id, "persist request"
         )
         await source.save_state()
         await source.close()
 
-        restored = ATTManager(
-            Agent("RestoreRoot", "Root governor", self.client),
-            ATTConfig(workspace_root=self.workspace),
+        restored = self.manager(
+            root_ai=Agent("RestoreRoot", "Root governor", self.client),
         )
-        restored.register_llm_client("default", self.client)
         await restored.load_state(db_path)
         request = restored.broker.communication_requests[result.request_id]
         self.assertEqual(request.status.value, "PENDING")
-        self.assertEqual(
-            restored.broker.queued_request_ids_for_team(parent_a.team_id),
-            [request.request_id],
-        )
-
-        await restored.execute_team_discussion(
-            restored.teams[parent_a.team_id], "approve A", rounds=1
-        )
-        await restored.execute_team_discussion(
-            restored.teams[parent_b.team_id], "approve B", rounds=1
-        )
-        await self.wait_for_status(request, "APPROVED")
-        self.assertEqual(request.status.value, "APPROVED")
+        await settle_governance_activity(restored)
+        self.assertTrue(any(case.business_id == request.request_id and case.status == "PENDING"
+                            for case in restored._governance.cases.values()))
+        await approve_pending_business(restored, request.request_id)
+        request = await self.wait_for_status(request, "APPROVED")
         delivered = await restored.broker.send_peer_message(
             restored.teams[sender.team_id],
             restored.teams[recipient.team_id],
@@ -128,11 +96,9 @@ class TestAutonomousCommunication(unittest.IsolatedAsyncioTestCase):
         await restored.save_state()
         await restored.close()
 
-        final = ATTManager(
-            Agent("FinalRoot", "Root governor", self.client),
-            ATTConfig(workspace_root=self.workspace),
+        final = self.manager(
+            root_ai=Agent("FinalRoot", "Root governor", self.client),
         )
-        final.register_llm_client("default", self.client)
         await final.load_state(db_path)
         self.assertTrue(final.broker.agreements)
         message = final.broker.peer_messages[delivered.message_id]
@@ -144,15 +110,17 @@ class TestAutonomousCommunication(unittest.IsolatedAsyncioTestCase):
             )
         )
         await final.close()
+
     async def test_authoritative_write_failures_roll_back_runtime_state(self):
+        self.client.respond = False
         governed = self.manager(ParentApprovalCommunicationConfig())
-        parent_a = governed.create_agent_team(self.root, member_count=3)
-        parent_b = governed.create_agent_team(self.root, member_count=3)
-        sender = governed.create_agent_team(parent_a, member_count=3)
-        recipient = governed.create_agent_team(parent_b, member_count=3)
+        parent_a = governed.create_agent_team(self.root, parent=self.root, member_count=3)
+        parent_b = governed.create_agent_team(self.root, parent=self.root, member_count=3)
+        sender = governed.create_agent_team(parent_a, parent=parent_a, member_count=3)
+        recipient = governed.create_agent_team(parent_b, parent=parent_b, member_count=3)
         with patch.object(
-            governed,
-            "_commit_dirty_state",
+            governed._records,
+            "commit",
             AsyncMock(side_effect=OSError("request disk failure")),
         ):
             with self.assertRaisesRegex(OSError, "request disk failure"):
@@ -178,11 +146,12 @@ class TestAutonomousCommunication(unittest.IsolatedAsyncioTestCase):
         )
         request = governed.broker.communication_requests[valid.request_id]
         approval = governed.broker.approvals_for_request(request.request_id)[0]
-        await governed.broker._claim_approval(
-            request.request_id, approval.principal
-        )
+        await settle_governance_activity(governed)
+        case = governed._governance.latest("communication", request.request_id, approval.principal)
+        with patch.object(governed._governance, "schedule_resolution"):
+            await submit_case_ballots(governed, case)
 
-        async def fail_after_unrelated_inbox_change(dirty):
+        async def fail_after_unrelated_inbox_change(*args, **kwargs):
             with parent_a.inbox_lock:
                 parent_a.message_inbox.append(
                     {"type": "unrelated", "reason": "preserve me"}
@@ -190,15 +159,15 @@ class TestAutonomousCommunication(unittest.IsolatedAsyncioTestCase):
             raise OSError("approval disk failure")
 
         with patch.object(
-            governed,
-            "_commit_dirty_state",
+            governed._records,
+            "commit",
             side_effect=fail_after_unrelated_inbox_change,
         ):
             with self.assertRaisesRegex(OSError, "approval disk failure"):
                 await governed.broker._complete_approval(
                     request.request_id,
                     approval.principal,
-                    DecisionOutcome("approved", "approved"),
+                    governed.broker.decision_provider.outcome(governed._governance.cases[case.case_id]),
                 )
         restored_request = governed.broker.communication_requests[
             request.request_id
@@ -214,20 +183,16 @@ class TestAutonomousCommunication(unittest.IsolatedAsyncioTestCase):
                 for item in parent_a.message_inbox
             )
         )
-        self.assertTrue(
-            any(
-                item.get("request_id") == request.request_id
-                for item in parent_a.message_inbox
-            )
-        )
+        self.assertTrue(any(mail["payload"].get("request_id") == request.request_id
+                            for voter in parent_a.members for mail in voter.agent_inbox))
         await governed.close()
 
         direct = self.manager(PermissiveCommunicationConfig())
-        first = direct.create_agent_team(self.root, member_count=3)
-        second = direct.create_agent_team(self.root, member_count=3)
+        first = direct.create_agent_team(self.root, parent=self.root, member_count=3)
+        second = direct.create_agent_team(self.root, parent=self.root, member_count=3)
         with patch.object(
-            direct,
-            "_commit_dirty_state",
+            direct._records,
+            "commit",
             AsyncMock(side_effect=OSError("message disk failure")),
         ):
             with self.assertRaisesRegex(OSError, "message disk failure"):

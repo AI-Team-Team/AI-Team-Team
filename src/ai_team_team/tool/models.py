@@ -4,6 +4,8 @@ from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
 
+from ..core.membership import MembershipVoteVisibility
+
 
 class DispatchMemberConfig(BaseModel):
     """Strict configuration for one newly created delegated Agent."""
@@ -42,9 +44,7 @@ class MembershipProposalDetails(BaseModel):
     system_instructions: str = ""
 
 
-class MembershipProposalArguments(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class MembershipProposalArguments(MembershipVoteVisibility):
     action: str
     target: str
     rationale: str

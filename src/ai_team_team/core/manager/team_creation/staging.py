@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ai_team_team.doc_library import DocumentLibrary
 
-from ...adapters import HandlerClientAdapter, ManagerDefaultClientAdapter
+from ...adapters import ManagerDefaultClientAdapter
 from ...agent import Agent
 from ...team import AgentTeam
 
@@ -14,12 +14,12 @@ class TeamCreationStagingMixin:
     def unique_agent_name(self, base_name: str, team: AgentTeam) -> str:
         """Returns a registry-safe agent name for a team."""
         manager = self.manager
-        if base_name not in manager.agents:
+        if not manager._agent_registry.name_reserved(base_name):
             return base_name
         suffix = team.team_id.split("-", 1)[-1]
         candidate = f"{base_name}_{suffix}"
         counter = 2
-        while candidate in manager.agents:
+        while manager._agent_registry.name_reserved(candidate):
             candidate = f"{base_name}_{suffix}_{counter}"
             counter += 1
         return candidate
@@ -54,36 +54,25 @@ class TeamCreationStagingMixin:
             team_kind=team_kind,
         )
         team.manager = manager
-        parent = (
-            parent_override
-            if parent_override_provided
-            else creator
-            if isinstance(creator, AgentTeam)
-            else manager.get_agent_team(creator)
-        )
-        team._parent_team = parent
+        parent = manager._topology.resolve_parent(parent_override)
+        team._parent_team = parent if isinstance(parent, AgentTeam) else None
+        team._parent_agent_id = parent.agent_id if isinstance(parent, Agent) else None
         if isinstance(creator, AgentTeam):
             team.chapter_num = creator.chapter_num
-        elif parent is not None:
+        elif isinstance(parent, AgentTeam):
             team.chapter_num = parent.chapter_num
 
         def client_by_alias(alias: Optional[str]) -> Any:
             if team_kind == "supervisory" and alias in {None, "default"}:
                 return ManagerDefaultClientAdapter(manager)
             if alias and alias != "default":
-                if alias in manager.llm_clients:
-                    return manager.llm_clients[alias]
-                if alias in manager.model_configs and manager.generator_handler:
-                    adapter = HandlerClientAdapter(alias, manager.generator_handler)
-                    adapter._supports_native = (
-                        manager.model_configs.get(alias, {}).get("supports_native_tool_calling")
-                        is True
-                    )
-                    return adapter
+                client = manager._runtime.client_for_alias(alias)
+                if client is not None:
+                    return client
                 raise ValueError(f"Model {alias!r} is not registered.")
             if "default" in manager.llm_clients:
                 return manager.llm_clients["default"]
-            if manager.root_ai.llm_client:
+            if manager.root_ai.llm_client is not None:
                 return manager.root_ai.llm_client
             return ManagerDefaultClientAdapter(manager)
 

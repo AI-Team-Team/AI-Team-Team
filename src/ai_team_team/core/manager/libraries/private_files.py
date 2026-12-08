@@ -3,7 +3,7 @@
 import asyncio
 from typing import List, Optional
 
-from ai_team_team.gated_reader import FileReadResult, FileVersionChangedError
+from ai_team_team.gated_reader import FileReadResult
 
 
 class PrivateFileMixin:
@@ -34,27 +34,11 @@ class PrivateFileMixin:
 
         async def source_reader(source_path: str, **kwargs):
             _, current_library = validate_owner_context()
-            try:
-                return await asyncio.to_thread(
-                    current_library.read_file_slice,
-                    source_path,
-                    **kwargs,
-                )
-            except FileNotFoundError as exc:
-                if kwargs.get("expected_file_version") is not None:
-                    raise FileVersionChangedError() from exc
-                raise
+            return await asyncio.to_thread(current_library.read_file_slice, source_path, **kwargs)
 
         async def validate_final(result: FileReadResult):
             _, current_library = validate_owner_context()
-            try:
-                await asyncio.to_thread(
-                    current_library._assert_file_version,
-                    path,
-                    result.file_version,
-                )
-            except FileNotFoundError as exc:
-                raise FileVersionChangedError() from exc
+            await asyncio.to_thread(current_library._assert_file_version, path, result.file_version)
 
         return await self._read_model_file(
             agent,
@@ -87,8 +71,7 @@ class PrivateFileMixin:
     ) -> None:
         """Atomically moves a private file within its owner's workspace."""
         _, library = self.manager._require_private_agent_context()
-        async with self.manager.suppress_auto_save():
-            await asyncio.to_thread(library.move_file, source_path, target_path, overwrite)
+        await asyncio.to_thread(library.move_file, source_path, target_path, overwrite)
 
     async def publish_private_file(
         self,
@@ -119,17 +102,13 @@ class PrivateFileMixin:
             team.team_id, target_library.lib_id, clean_target, "WRITE"
         ):
             raise PermissionError("WRITE permission is required on the target path.")
-        if clean_target in self.manager.library_links.get(target_library.lib_id, {}):
-            raise FileExistsError("The target path is a managed link and cannot be overwritten.")
-
         def copy_under_locks() -> None:
-            ordered = sorted((private_library, target_library), key=lambda item: item.lib_id)
-            with ordered[0]._lock:
-                with ordered[1]._lock:
-                    if not private_library.is_file(clean_source):
-                        raise FileNotFoundError(f"Private file {source_path!r} does not exist.")
-                    content = private_library.read_text(clean_source)
-                    target_library.write_file_atomic(clean_target, content, overwrite=overwrite)
+            with self._lock_file_paths((private_library, clean_source), (target_library, clean_target)):
+                private_library._ensure_writable()
+                if not private_library.is_file(clean_source):
+                    raise FileNotFoundError(f"Private file {source_path!r} does not exist.")
+                content = private_library.read_text(clean_source)
+                target_library.write_file_atomic(clean_target, content, overwrite=overwrite)
 
         await asyncio.to_thread(copy_under_locks)
         self.manager._emit_callback(

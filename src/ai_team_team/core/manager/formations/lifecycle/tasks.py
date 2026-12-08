@@ -4,38 +4,13 @@ import asyncio
 import contextvars
 import time
 
-from ....formation import FormationDraftStatus, TeamFormationRequest
-from ....team import AgentTeam
+from ....activity.contracts import AgentTeamScope
+from ....exceptions import RuntimeAdmissionClosedError
+from ....formation import TeamFormationRequest
+from ..notifications import TEAM_INITIAL_INSTRUCTION, initial_instruction_mail_id
 
 
 class FormationTaskMixin:
-    def cancel_for_shutdown(self) -> None:
-        """Freezes running drafts before their external waits are cancelled."""
-        cancelled_ids = set()
-        inbox_ids = set()
-        for draft in self.drafts.values():
-            if draft.status is not FormationDraftStatus.RUNNING:
-                continue
-            draft.status = FormationDraftStatus.CANCELLED
-            draft.reason = (
-                "The manager closed before detached proposal deliberation completed."
-            )
-            draft.updated_at = time.time()
-            cancelled_ids.add(draft.draft_id)
-            initiator = self.manager._agents_by_id.get(draft.initiator_agent_id)
-            if initiator is not None:
-                self._notify_agent(
-                    initiator.agent_id,
-                    "team_formation_draft_cancelled",
-                    {"draft_id": draft.draft_id, "request_id": draft.request_id},
-                )
-                inbox_ids.add(initiator.agent_id)
-        if cancelled_ids:
-            self.manager._auto_save(
-                formation_drafts=cancelled_ids,
-                agent_inboxes=inbox_ids,
-            )
-
     def _track_task(self, coroutine: object) -> asyncio.Task[object]:
         """Starts framework-owned work without inheriting invocation dependencies."""
         loop = asyncio.get_running_loop()
@@ -48,6 +23,9 @@ class FormationTaskMixin:
                 return
             error = completed.exception()
             if error is None:
+                return
+            if isinstance(error, RuntimeAdmissionClosedError):
+                self._emit_event("team_formation_admission_deferred", {"reason": "runtime_admission_closed"})
                 return
             self.manager.logger.error(
                 "Detached team-formation task failed: %s",
@@ -83,14 +61,17 @@ class FormationTaskMixin:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    # The finalizer may have replaced its rejected candidate
+                    # with the prior projection. Never report failure on the
+                    # detached candidate or rewrite an accepted creation.
+                    current = self.requests.get(request.request_id)
+                    if current is None:
+                        return
+                    if current.status.value == "created":
+                        raise
                     old_request = current.model_copy(deep=True)
                     initiator = self.manager._agents_by_id.get(
                         current.initiator_agent_id
-                    )
-                    old_inboxes = (
-                        self._copy_inboxes([initiator])
-                        if initiator is not None
-                        else {}
                     )
                     current.decision_reason = (
                         "Automatic creation could not commit: "
@@ -120,49 +101,46 @@ class FormationTaskMixin:
                         )
                     except Exception:
                         self.requests[current.request_id] = old_request
-                        if initiator is not None:
-                            self._restore_inboxes([initiator], old_inboxes)
                         raise
 
         self._track_task(run())
 
-    def _schedule_initial_task(
-        self,
-        request: TeamFormationRequest,
-        team: AgentTeam,
-    ) -> None:
-        if not request.task:
-            return
+    def prepare_initial_instructions(self, team, text):
+        """Capture addressed input, not a required business work-item lifecycle."""
+        for member in team.members:
+            self.manager._inbox.notify(member.agent_id, TEAM_INITIAL_INSTRUCTION,
+                {"team_id": team.team_id, "text": text}, message_id=initial_instruction_mail_id(team.team_id, member.agent_id))
+
+    def schedule_initial_arrivals(self, team):
+        """Reconcile the synchronous creation outbox through ordinary notice admission."""
+        manager = self.manager
+        activity = manager._activity
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             return
 
-        async def run() -> None:
-            try:
-                transcript = await self.manager.execute_team_discussion(
-                    team,
-                    request.task or "",
-                    rounds=self.manager.config.subagent_discussion_rounds,
-                )
-                message_type = "team_formation_task_completed"
-                payload = {
-                    "request_id": request.request_id,
-                    "team_id": team.team_id,
-                    "transcript": transcript,
-                }
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                message_type = "team_formation_task_failed"
-                payload = {
-                    "request_id": request.request_id,
-                    "team_id": team.team_id,
-                    "error_type": type(exc).__name__,
-                }
-            initiator = self.manager._agents_by_id.get(request.initiator_agent_id)
-            if initiator is not None:
-                self._notify_agent(initiator.agent_id, message_type, payload)
-                self.manager._auto_save(agent_inboxes={initiator.agent_id})
+        async def reconcile(agent_id, notice_id):
+            async with activity.lock:
+                if manager._closing or manager._restore_in_progress or manager.teams.get(team.team_id) is not team:
+                    return
+                try:
+                    activity.validate_scope(agent_id, AgentTeamScope(team_id=team.team_id))
+                except PermissionError:
+                    return
+                try:
+                    await activity.reconcile_mail(agent_id)
+                finally:
+                    if ("agent_notifications", (notice_id,)) in manager._records.index:
+                        activity.schedule_notice(notice_id)
 
-        self._track_task(run())
+        for member in tuple(team.members):
+            mail_id = initial_instruction_mail_id(team.team_id, member.agent_id)
+            notice_id = f"NOTICE-{mail_id}"
+            if ("agent_notifications", (notice_id,)) in manager._records.index:
+                activity.schedule_notice(notice_id)
+                continue
+            with member.inbox_lock:
+                has_mail = any(mail["message_id"] == mail_id for mail in member.agent_inbox)
+            if has_mail:
+                self._track_task(reconcile(member.agent_id, notice_id))

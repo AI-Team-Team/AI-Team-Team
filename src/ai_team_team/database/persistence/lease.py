@@ -42,8 +42,12 @@ class WriterLease:
         self._file.write(f"pid={os.getpid()}\n")
         self._file.flush()
 
+    @property
+    def closed(self) -> bool:
+        return self._file.closed
+
     def close(self) -> None:
-        if self._file.closed:
+        if self.closed:
             return
         try:
             if self._lock_kind == "fcntl":
@@ -58,3 +62,9 @@ class WriterLease:
                 msvcrt_api.locking(self._file.fileno(), msvcrt_api.LK_UNLCK, 1)
         finally:
             self._file.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()

@@ -1,3 +1,4 @@
+from test.personal_activity import interact_and_idle
 import asyncio
 import concurrent.futures
 import os
@@ -13,11 +14,10 @@ from typing_extensions import NotRequired, Required, TypedDict
 
 from ai_team_team import (
     Agent,
-    AgentTurnStatus,
+    InteractionStatus,
     ATTException,
     ATTConfig,
     ATTManager,
-    DiscussionStatus,
     OperationalStatus,
     RetryableToolError,
     StatePersistenceError,
@@ -81,8 +81,9 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
         self.manager = ATTManager(
             Agent("Root", "Architect", self.client),
             ATTConfig(workspace_root=self.tmpdir, tool_calling_mode="react"),
+            persistence_mode="volatile",
         )
-        self.team = self.manager.create_agent_team(self.manager.root_ai)
+        self.team = self.manager.create_agent_team(self.manager.root_ai, parent=self.manager.root_ai)
         self.agent = self.team.members[0]
 
     async def asyncTearDown(self):
@@ -96,6 +97,8 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
             '```python\nAction: tool(text="fenced (value)")\n```',
             'Action: ```python\ntool(text="inner fence", data={"code": "```x```"})\n```',
             'Action: tool(text="Action: remains inside the literal")',
+            'Use the inline notation Action: in prose.\nAction: tool(text="Unicode ）")',
+            'Use the inline notation <action> in prose.\n<action name="tool">text="valid"</action>',
         ]
         for sample in samples:
             with self.subTest(sample=sample):
@@ -104,6 +107,38 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
                 args, kwargs = parse_tool_arguments(action.arguments)
                 self.assertFalse(args)
                 self.assertIn("text", kwargs)
+
+    async def test_standalone_validation_rejects_nonfinite_arguments_and_flattens_keywords(self):
+        called = []
+
+        async def collect(**fields: float):
+            called.append(fields)
+
+        tool = Tool(collect, schema={"type": "object", "properties": {"amount": {"type": "number"}},
+            "required": ["amount"], "additionalProperties": False})
+        await tool.invoke(amount=1.25)
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ToolArgumentError):
+                await tool.invoke(amount=value)
+        self.assertEqual(called, [{"amount": 1.25}])
+
+    async def test_extra_keywords_cannot_shadow_a_positional_only_parameter(self):
+        calls = []
+
+        def calculate(amount: int = 2, /, **fields: int):
+            calls.append((amount, fields))
+
+        tool = Tool(calculate, schema={"type": "object", "properties": {
+            "amount": {"type": "integer", "maximum": 5},
+            "other": {"type": "integer"},
+        }, "additionalProperties": False})
+        for positional in ((9,), ()):
+            with self.subTest(positional=positional), self.assertRaises(ToolArgumentError) as error:
+                await tool.invoke(*positional, amount=1)
+            self.assertEqual(error.exception.error_kind, "signature_binding")
+        await tool.invoke(3, other=1)
+        self.assertEqual(calls, [(3, {"other": 1})])
+
     def test_text_action_parser_rejects_ambiguous_or_unsafe_calls(self):
         invalid = [
             "Action: tool(value=(1, 2)",
@@ -306,6 +341,7 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
                 self.responses = [
                     'Action: remember(content="Final Answer: still payload")',
                     "Thought: stored successfully\nFinal Answer: complete",
+                    "Action: set_activity_intent(intent={\'kind\': \'idle\'})",
                 ]
 
             def supports_native_tool_calling(self):
@@ -315,12 +351,8 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
                 return self.responses.pop(0)
 
         self.agent.llm_client = SequenceClient()
-        result = await self.team.execute_reasoning_step_detailed(
-            self.agent,
-            "work",
-            "system",
-            manager=self.manager,
-        )
-        self.assertIs(result.status, AgentTurnStatus.COMPLETED)
+        self.manager.register_llm_client("sequence", self.agent.llm_client)
+        result = await interact_and_idle(self.manager, self.agent, "Work.", team=self.team)
+        self.assertIs(result.status, InteractionStatus.COMPLETED)
         self.assertEqual(result.answer, "complete")
         self.assertEqual(calls, 1)

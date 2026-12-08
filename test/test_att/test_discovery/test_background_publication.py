@@ -93,7 +93,7 @@ class BackgroundPublicationTests(DiscoveryFixture, unittest.IsolatedAsyncioTestC
             raise RuntimeError("Injected runtime publication failure.")
 
         try:
-            with patch.object(self.manager.broker, "restore", side_effect=fail_publication):
+            with patch.object(self.manager._activity, "install_restored_state", side_effect=fail_publication):
                 with self.assertRaisesRegex(StateRestoreError, "Injected runtime publication"):
                     await self.manager.load_state(path)
         finally:

@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 from ...agent import Agent
 from ...exceptions import TokenLimitExceededError
 from ...team import AgentTeam
+from ..failover import ResourceDecisionResult
 
 
 class RuntimeAPI:
@@ -17,6 +18,11 @@ class RuntimeAPI:
         schema: Optional[Any] = None,
         *,
         memory_capture: str = "metadata_only",
+        execution_contract: Optional[Any] = None,
+        executor: str = "callable",
+        resource_resolver: Optional[Callable[..., Any]] = None,
+        retry_safe: bool = False,
+        result_storage: str = "protected",
     ):
         return self._runtime.register_tool(
             name,
@@ -24,6 +30,11 @@ class RuntimeAPI:
             func,
             schema,
             memory_capture=memory_capture,
+            execution_contract=execution_contract,
+            executor=executor,
+            resource_resolver=resource_resolver,
+            retry_safe=retry_safe,
+            result_storage=result_storage,
         )
 
     def register_tool_auditor(self, tool_name: str, auditor_func: Callable[..., Tuple[bool, str]]):
@@ -59,10 +70,11 @@ class RuntimeAPI:
     def resolve_runtime_model_alias(self, llm_client: Any) -> str:
         return self._runtime.resolve_runtime_model_alias(llm_client)
 
-    async def handle_failover(
-        self, agent: Agent, team: AgentTeam, error: TokenLimitExceededError
-    ) -> bool:
-        return await self._failover.handle_failover(agent, team, error)
+    async def request_model_resource(
+        self, agent: Agent, team: AgentTeam | None, error: TokenLimitExceededError
+    ) -> ResourceDecisionResult:
+        """Request a bounded model resource decision in personal or team scope."""
+        return await self._failover.request(agent, team, error)
 
     def register_preset(
         self, name: str, description: str, system_instructions: str, roles: List[Tuple[str, str]]

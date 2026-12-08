@@ -15,22 +15,25 @@ from ...config import ATTConfig
 from ...team import AgentTeam
 from ...token_budget import TokenBudgetLedger
 from ..agents import AgentRegistry
-from ..alerts import AlertService
+from ..activity import PersonalActivityService
+from ..executions import ExecutionService
 from ..callbacks import CallbackDispatcher
 from ..communication_validation import CommunicationStateValidator
-from ..discussions import DiscussionCoordinator
 from ..discovery import DiscoveryService
+from ..durable_records import DurableRecordService
 from ..failover import FailoverService
 from ..formations import FormationService
 from ..governance import GovernanceService
 from ..inbox import PersonalInboxService
 from ..libraries import LibraryService
 from ..lifecycle import LifecycleService
-from ..membership import MembershipService
+from ..messaging import MessagingService
+from ..memberships import MembershipService
 from ..migration import MigrationService
 from ..memory import MemoryService
 from ..restore import RestoreService
 from ..runtime import RuntimeRegistry
+from ..resources import ResourceGate
 from ..snapshots import SnapshotBuilder
 from ..state import StateCoordinator
 from ..state_validation import StateValidator
@@ -38,12 +41,15 @@ from ..supervision import SupervisionService
 from ..team_creation import TeamCreationService
 from ..topology import TopologyService
 from .agents_api import AgentAPI
-from .discussions_api import DiscussionAPI
+from .activity_api import ActivityAPI
+from .executions_api import ExecutionAPI
 from .discovery_api import DiscoveryAPI
 from .formations_api import FormationAPI
 from .governance_api import GovernanceAPI
+from .health_api import HealthAPI
 from .libraries_api import LibraryAPI
 from .memory_api import MemoryAPI
+from .messaging_api import MessagingAPI
 from .runtime_api import RuntimeAPI
 from .state_api import StateAPI
 from .teams_api import TeamAPI
@@ -55,11 +61,14 @@ class ATTManager(
     RuntimeAPI,
     TeamAPI,
     LibraryAPI,
-    DiscussionAPI,
     MemoryAPI,
     FormationAPI,
     GovernanceAPI,
+    HealthAPI,
     DiscoveryAPI,
+    ActivityAPI,
+    MessagingAPI,
+    ExecutionAPI,
 ):
     """Master controller managing the overall ATT topology."""
 
@@ -69,8 +78,16 @@ class ATTManager(
         config: Optional[ATTConfig] = None,
         db_path: Optional[str] = None,
         *,
+        persistence_mode: str = "durable",
         _restore_mode: bool = False,
     ) -> None:
+        if persistence_mode not in {"durable", "volatile"}:
+            raise ValueError("persistence_mode must be 'durable' or 'volatile'.")
+        if not _restore_mode and persistence_mode == "durable" and not db_path:
+            raise ValueError("Durable ATTManager requires an explicit db_path; choose persistence_mode='volatile' for in-memory operation.")
+        if persistence_mode == "volatile" and db_path:
+            raise ValueError("Volatile ATTManager cannot own a durable db_path.")
+        self.persistence_mode = persistence_mode
         self.root_ai = root_ai
         self.config = config or ATTConfig()
         self.db_path = db_path
@@ -99,7 +116,6 @@ class ATTManager(
         self._library_files: Dict[str, Dict[str, str]] = {}
         self._library_service = LibraryService(self)
         self._lifecycle = LifecycleService(self)
-        self._discussion = DiscussionCoordinator(self)
         self._failover = FailoverService(self)
         self._membership = MembershipService(self)
         self._migration = MigrationService(self)
@@ -121,11 +137,18 @@ class ATTManager(
         self._active_formation_operations = 0
         self._formation_operation_tasks: set[asyncio.Task[Any]] = set()
         self._restore_in_progress = False
+        self._restore_finalizer: Optional[asyncio.Task[Any]] = None
+        self._recovery_plan = None
+        self._publication_tasks: set[asyncio.Task[Any]] = set()
+        self._close_task: Optional[asyncio.Task[Any]] = None
+        self._resources = ResourceGate(self)
         self._starting_invocations = 0
         self._active_invocations = 0
         self._active_agent_invocation_tokens: set[str] = set()
         self._agent_wait_edge_counts: Dict[Tuple[str, str], int] = {}
         self._state_version = 0
+        self._records = DurableRecordService(self)
+        self._executions = ExecutionService(self)
         self._snapshots = SnapshotBuilder(self)
         self._restore = RestoreService(self)
         self._state_validator = StateValidator(self)
@@ -139,17 +162,8 @@ class ATTManager(
         self._active_team: contextvars.ContextVar[Optional[AgentTeam]] = contextvars.ContextVar(
             f"att_active_team_{id(self)}", default=None
         )
-        self._active_discussion_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
-            f"att_active_discussion_{id(self)}", default=None
-        )
         self._active_tool_invocation_id: contextvars.ContextVar[Optional[str]] = (
             contextvars.ContextVar(f"att_active_tool_invocation_{id(self)}", default=None)
-        )
-        self._active_agent_turn_id: contextvars.ContextVar[Optional[str]] = (
-            contextvars.ContextVar(f"att_active_agent_turn_{id(self)}", default=None)
-        )
-        self._active_round_number: contextvars.ContextVar[Optional[int]] = (
-            contextvars.ContextVar(f"att_active_round_{id(self)}", default=None)
         )
         self._agent_invocation_chain: contextvars.ContextVar[
             Tuple[Tuple[str, str], ...]
@@ -162,23 +176,17 @@ class ATTManager(
             contextvars.ContextVar(f"att_memory_internal_{id(self)}", default=False)
         )
         self._memory = MemoryService(self)
-        self._alerts = AlertService(self)
-        self._unknown_audit_wakeups = self._alerts.active_wakeups
-        self._emergency_tasks = self._alerts.emergency_tasks
-        self.deferred_emergency_tasks = self._alerts.deferred_emergency_tasks
+        self._institutional_tasks: set[asyncio.Task[Any]] = set()
         self._llm_tasks: set[asyncio.Task[Any]] = set()
         self._closing = False
         self._closed = False
         self._callbacks = CallbackDispatcher(self)
+        self._activity = PersonalActivityService(self)
+        self._messaging = MessagingService(self)
 
         self.tool_auditors: Dict[str, Callable[..., Tuple[bool, str]]] = {}
 
         # Event callbacks
-        self.on_status_change: Optional[Callable[[str, str], None]] = None
-        self.on_activity_added: Optional[Callable[[str, str, str], None]] = None
-        self.on_log_append: Optional[Callable[[str, str, str, Optional[int]], None]] = None
-        self.on_team_migration: Optional[Callable[[str, Optional[str], str], None]] = None
-        self.on_emergency_escalation: Optional[Callable[[str, str, str], None]] = None
         self.on_system_event: Optional[Callable[[str, Dict[str, Any]], None]] = None
 
         # Base preset configurations

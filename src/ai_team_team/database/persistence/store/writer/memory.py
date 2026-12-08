@@ -13,6 +13,8 @@ from ai_team_team.database.models import (
     SystemMemoryEventModel,
 )
 
+from ..journal import event_matches, event_values
+
 
 class MemoryWriteMixin:
     @staticmethod
@@ -37,38 +39,11 @@ class MemoryWriteMixin:
                 )
         for event in events:
             existing = session.get(SystemMemoryEventModel, event["event_id"])
-            values = {
-                "event_id": event["event_id"],
-                "sequence": event["sequence"],
-                "event_type": event["event_type"],
-                "agent_id": event.get("agent_id"),
-                "agent_name_snapshot": event.get("agent_name_snapshot"),
-                "team_id": event.get("team_id"),
-                "discussion_id": event.get("discussion_id"),
-                "turn_id": event.get("turn_id"),
-                "role": event.get("role"),
-                "payload": event.get("payload", {}),
-                "redacted": int(event.get("redacted", False)),
-                "created_at": event["created_at"],
-            }
+            values = event_values(event)
             if existing is None:
                 session.add(SystemMemoryEventModel(**values))
                 continue
-            current = {
-                "event_id": existing.event_id,
-                "sequence": existing.sequence,
-                "event_type": existing.event_type,
-                "agent_id": existing.agent_id,
-                "agent_name_snapshot": existing.agent_name_snapshot,
-                "team_id": existing.team_id,
-                "discussion_id": existing.discussion_id,
-                "turn_id": existing.turn_id,
-                "role": existing.role,
-                "payload": existing.payload,
-                "redacted": existing.redacted,
-                "created_at": existing.created_at,
-            }
-            if current != values:
+            if not event_matches(existing, values):
                 raise ValueError(
                     f"Immutable journal event {event['event_id']!r} was modified."
                 )
@@ -82,9 +57,8 @@ class MemoryWriteMixin:
                 AgentMemorySegmentModel(
                     segment_id=segment["segment_id"],
                     agent_id=segment["agent_id"],
-                    turn_id=segment["turn_id"],
+                    invocation_id=segment.get("invocation_id"),
                     origin_team_id=segment.get("origin_team_id"),
-                    discussion_id=segment.get("discussion_id"),
                     recall_content=segment["recall_content"],
                     content_sha256=segment["content_sha256"],
                     status=segment["status"],
@@ -115,11 +89,10 @@ class MemoryWriteMixin:
                 AgentMemoryCardModel(
                     memory_id=card["memory_id"],
                     agent_id=card["agent_id"],
-                    turn_id=card["turn_id"],
+                    invocation_id=card.get("invocation_id"),
                     title=card["title"],
                     summary=card["summary"],
                     origin_team_id=card.get("origin_team_id"),
-                    discussion_id=card.get("discussion_id"),
                     segment_id=card["segment_id"],
                     status=card["status"],
                     version=card["version"],

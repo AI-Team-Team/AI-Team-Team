@@ -1,6 +1,7 @@
 # Quickstart Guide
 
-Welcome to **AI-Team-Team (ATT)**! This guide will help you integrate ATT into your project, define custom tools, configure LLM client adapters, and run hierarchical multi-agent debates.
+Welcome to **AI-Team-Team (ATT)**!
+This guide will help you integrate ATT into your project, define custom tools, configure LLM client adapters, and run continuing personal activity within explicit organizations.
 
 ## 📦 1. Installation
 
@@ -25,6 +26,117 @@ To install directly as a Git dependency in your own project:
 pip install git+https://github.com/AI-Team-Team/AI-Team-Team.git@main
 ```
 
+## A Complete Offline Example
+
+Save the following as `personal_activity.py`, or run `./venv/bin/python examples/personal_activity.py` from the repository after installation.
+
+It uses a scripted provider to demonstrate public contracts without network access or API keys; it does not perform business reasoning.
+
+The Agent returns an ordinary answer and then explicitly chooses idle through the appropriate tool protocol.
+
+The example closes its first writer before reopening the same database and verifies the same persistent Agent UUID with a reconstructed Python object.
+
+Run with `--text` to exercise Text ReAct; the default exercises Native tools.
+
+Temporary workspaces keep this complete example from writing `.att_doc_libs` into the current project.
+
+<!-- runnable: examples/personal_activity.py -->
+
+```python
+"""Run a deterministic personal interaction and restore the same identity offline."""
+
+import argparse
+import asyncio
+import json
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from ai_team_team import ATTConfig, ATTManager, Agent, LLMResponse, Tool, ToolCall
+
+
+class DemoClient:
+    """A scripted provider for contract examples, not a business reasoning model."""
+
+    def __init__(self, native: bool = True, *, answer: bool = True):
+        self.native = native
+        self.answer = answer
+        self.calls = 0
+
+    def supports_native_tool_calling(self) -> bool:
+        return self.native
+
+    def supports_output_token_limit(self) -> bool:
+        return True
+
+    async def generate(
+        self,
+        prompt: str | list[dict[str, Any]],
+        system_instruction: str | None = None,
+        tools: list[Tool] | None = None,
+        max_output_tokens: int | None = None,
+        temperature: float = 0.7,
+        require_json: bool = False,
+    ) -> LLMResponse:
+        self.calls += 1
+        if require_json:
+            raise ValueError("This demo does not provide optional memory-indexing responses.")
+        if self.answer and self.calls == 1:
+            return LLMResponse(text="Final Answer: The demo received its instruction.")
+        if self.native:
+            return LLMResponse(tool_calls=[
+                ToolCall(f"idle-{self.calls}", "set_activity_intent", {"intent": {"kind": "idle"}})
+            ])
+        return LLMResponse(text="Action: set_activity_intent(intent={'kind': 'idle'})")
+
+
+async def run_demo(workspace: Path, *, native: bool = True) -> dict[str, Any]:
+    workspace.mkdir(parents=True, exist_ok=True)
+    state = workspace / "personal.sqlite"
+    client = DemoClient(native)
+    config = ATTConfig(workspace_root=str(workspace), tool_calling_mode="auto")
+    root = Agent("Root", "Coordinator", client)
+    async with ATTManager(root, config, db_path=str(state)) as manager:
+        manager.register_llm_client("demo", client)
+        admission = await manager.activate_agent(root.agent_id)
+        checkpoint = await manager.wait_for_activity_checkpoint(admission.admission_id, intent="idle")
+        owner_id = root.agent_id
+        await manager.save_state()
+
+    restored_client = DemoClient(native, answer=False)
+    async with ATTManager(
+        Agent("RestoreHost", "Coordinator", restored_client),
+        ATTConfig(workspace_root=str(workspace)),
+        db_path=str(state),
+    ) as manager:
+        manager.register_llm_client("demo", restored_client)
+        await manager.load_state(str(state))
+        current_root = manager.root_ai
+        assert current_root.agent_id == owner_id
+        assert current_root is not root
+        assert manager.inspect_agent_activity(owner_id).intent == "idle"
+        assert restored_client.calls == 0
+    return {"intent": checkpoint.intent, "model_calls": client.calls,
+            "same_identity_restored": True, "durability": admission.durability}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--text", action="store_true", help="Use Text ReAct instead of Native tools.")
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="att-personal-example-") as directory:
+        result = asyncio.run(run_demo(Path(directory), native=not options.text))
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Expected summary: `intent="idle"`, `model_calls=2`, `same_identity_restored=true`, and `durability="durable"`.
+
+The following sections are integration fragments that assume their named clients, SDK functions, manager, and asynchronous application context exist.
+
 ## ⚙️ 2. Configure ATT and Create the Manager
 
 Create the Root Agent and `ATTManager` after selecting the framework-wide policies that every AgentTeam will follow:
@@ -33,33 +145,42 @@ Create the Root Agent and `ATTManager` after selecting the framework-wide polici
 from ai_team_team import ATTManager, Agent, ATTConfig, EpisodicMemoryConfig
 
 config = ATTConfig(
+    workspace_root="att_workspace",
     enable_dynamic_delegation=True,
     max_delegation_depth=2,
     min_subagent_team_size=3,
-    subagent_discussion_rounds=2,
-    react_max_steps=5,
+    working_context_message_limit=20,
     enable_memory_compression=True,
     episodic_memory=EpisodicMemoryConfig(enabled=False),  # Optional advanced mode
     failover_policy="auto",
-    enable_emergency_wakeup=True,
     tool_calling_mode="auto",
     audit_unknown_escalation_mode="wake",  # Or "queue"
     agent_private_data_policy="archive",  # Or "retain" / "delete"
 )
 
-root_agent = Agent(name="Root_AI", role="Architect")
+# Define your provider adapter as described in the next section first.
+root_client = MyLLMClient()
+root_agent = Agent(name="Root_AI", role="Architect", llm_client=root_client)
 manager = ATTManager(root_ai=root_agent, config=config, db_path="att_state.db")
+manager.register_llm_client("root-model", root_client)
 ```
 
-Supplying `db_path` enables asynchronous incremental persistence and automatic saving of accepted state changes.
+Durable persistence is the default and requires an explicit `db_path`, with asynchronous incremental saving of accepted state changes.
+
+For an intentionally non-recoverable session, use `ATTManager(root_ai=root_agent, config=config, persistence_mode="volatile")` without a database path.
 
 Register the runtime model bindings described below before loading persisted state, because callables and external connections are intentionally not serialized.
+
+Registering a generator handler does not attach it to an existing Root whose client is `None`.
+
+Bind the Root explicitly and register its stable alias before saving or admitting personal work.
 
 ### Stable Client and Agent Registration
 
 A direct client object must have one stable identity binding before related state can be saved, and its `model_name` attribute is accepted as an alias only when the same client object is registered under that name:
 
 ```python
+analysis_client = MyLLMClient()
 manager.register_llm_client("analysis", analysis_client)
 ```
 
@@ -78,7 +199,8 @@ Retirement and reactivation preserve the same Agent identity and private library
 
 ## 🔌 3. Implement the LLM Client
 
-ATT is backend-agnostic. To connect your LLM provider (e.g., Google GenAI, OpenAI, Anthropic, or a local model), you must provide a client class that implements the `LLMClientProto` protocol.
+ATT is backend-agnostic.
+To connect your LLM provider (e.g., Google GenAI, OpenAI, Anthropic, or a local model), you must provide a client class that implements the `LLMClientProto` protocol.
 
 The adapter class must implement `generate` and the two synchronous capability methods in `LLMClientProto`:
 
@@ -98,15 +220,15 @@ class MyLLMClient:
         require_json: bool = False,
     ) -> LLMResponse:
         """
-        Generates a text completion or returns structured tool calls.
+        Generates text or provider-neutral structured tool calls.
         
         Args:
-            prompt: The user query or discussion history as text or message dictionaries.
+            prompt: The current person's prepared context as text or message dictionaries.
             system_instruction: Guidelines and context injected for the agent.
             tools: Optional provider-neutral `Tool` instances to convert into the provider's schema.
             max_output_tokens: Required provider output ceiling when a hard token quota is configured.
             temperature: Sampling temperature.
-            require_json: If True, you MUST return a valid JSON string for governance, supervision, or optional episodic-memory indexing.
+            require_json: If True, return valid JSON for explicitly requested structured maintenance.
         """
         response_text = await call_provider_sdk(...)
         return LLMResponse(text=response_text)
@@ -120,7 +242,9 @@ class MyLLMClient:
         return "max_output_tokens"
 ```
 
-When `require_json=True`, the response text must be valid JSON because governance, supervision, and optional memory indexing use strict structured results.
+When `require_json=True`, return valid JSON for that maintenance contract, such as optional memory indexing.
+
+Governance ballots and audit findings use explicit tools in the person's runtime; an ordinary JSON answer is not a public choice.
 
 ## 🛠️ 4. Register Custom Tools and Presets
 
@@ -133,7 +257,6 @@ When registering a custom tool, provide precise type hints and a concise descrip
 ATT generates and validates the tool schema from the callable, and Text ReAct prompts display that schema according to `text_tool_schema_mode`.
 
 ```python
-import os
 from typing import List, Optional
 
 from ai_team_team import Tool
@@ -148,13 +271,9 @@ async def my_generator_handler(
     require_json: bool = False
 ) -> str:
     # Perform actual SDK completion call here
-    return "Final Answer: Done"
+    return "Action: set_activity_intent(intent={'kind': 'idle'})"
 
 manager.register_generator_handler(my_generator_handler)
-
-# Restore only after the required runtime handler and client aliases are bound.
-if os.path.exists("att_state.db"):
-    await manager.load_state("att_state.db")
 
 def search_knowledge_base(query: str, limit: int = 3) -> str:
     """Search the project knowledge base."""
@@ -178,7 +297,7 @@ ATT derives and validates each tool's parameter schema from its callable, while 
 
 Text ReAct actions use safe Python literal and keyword syntax:
 
-- `Action: search_kb(query="Iris character profile", limit=3)`
+- `Action: search_knowledge_base(query="Iris character profile", limit=3)`
 - `Action: query_db(sql_command="SELECT * FROM characters")`
 
 Malformed, truncated, ambiguous, or schema-invalid arguments are rejected without executing the tool.
@@ -193,10 +312,10 @@ def audit_search(query: str, limit: int = 3) -> tuple[bool, str]:
         return False, "Query is too short"
     return True, "Approved"
 
-manager.register_tool_auditor("search_kb", audit_search)
+manager.register_tool_auditor("search_knowledge_base", audit_search)
 ```
 
-### Registering Committee Presets
+### Registering AgentTeam Presets
 
 Presets allow you to define custom roles and instructions for dynamic sub-teams spawned at runtime:
 
@@ -213,100 +332,88 @@ manager.register_preset(
 )
 ```
 
-## 🚀 5. Spawn Teams and Execute Discussions
+## 🚀 5. Create Organizations and Address a Person
 
-Once tools and presets are registered, you can spawn your Level 1 agent team and start a discussion loop:
+Creation provenance and organizational parent are separate.
+
+The default `parent=None` creates an independent AgentTeam; pass an Agent or AgentTeam explicitly when that parent is intended.
 
 ```python
-# Spawn Level 1 team using the 'reviewers' preset
-team = manager.create_agent_team(
+team = await manager.create_agent_team_async(
     creator=root_agent,
+    parent=None,
     member_count=3,
     preset_name="reviewers",
-    team_purpose="Perform security and logic audits on the database schema."
+    team_purpose="Review the database schema.",
 )
 
-# Execute debate discussion (rounds=2 means each member speaks twice)
-transcript = await manager.execute_team_discussion(
+# The Host explicitly selects this person, not a framework-appointed leader.
+reviewer = team.members[0]
+result = await manager.execute_agent_interaction(
+    reviewer,
+    "Review file_schema.sql and deliberately publish relevant findings if appropriate.",
     team=team,
-    prompt="Audit the schema details provided in file_schema.sql.",
-    rounds=2
 )
-
-print("Debate Transcript:\n", transcript)
-
-# Use the detailed API when the host needs per-turn failure and audit metadata.
-detailed = await manager.execute_team_discussion_detailed(
-    team=team,
-    prompt="Audit the schema details provided in file_schema.sql.",
-    rounds=2,
-)
-print(detailed.status, detailed.rounds, detailed.audit)
+print(result.answer)
+print(result.agent_id, result.team_id, result.invocation_id)
 ```
 
-## 📊 6. Connect Status Displays and Custom Logs
+The awaited creation returns after the team commits.
 
-ATT decouples implementation logic from user interfaces and file loggers. Use event callbacks to stream activity updates and build terminal dashboards:
+The result observes that person's answer, not a team transcript or a task-completion certificate.
+
+An ordinary answer does not stop activity or send a message.
+
+Agents deliberately use `send_team_message`, `send_direct_message`, or `send_peer_message` to publish content, and `set_activity_intent` to choose idle or finite sleep.
+
+Use `await manager.activate_agent(agent_id, scope=...)` when only admission is needed; its receipt is distinct from a later `wait_for_activity_checkpoint(..., intent="idle")` observation.
+
+Concurrent inputs for the same active person coalesce, and changing a requested Host scope does not silently replace that person's current active scope.
+
+## 📊 6. Observe Metadata Events
+
+Synchronous and asynchronous observers run on an ordered background dispatcher.
+
+Private bodies, raw model context, and tool arguments are not included in system-event metadata.
 
 ```python
-# Update agent thinking state on terminal dashboard
-def status_callback(agent_name: str, status: str):
-    print(f"[STATUS] {agent_name} -> {status}")
+def system_event(event_name: str, details: dict):
+    print(event_name, details)
 
-manager.on_status_change = status_callback
-
-# Record specific action activities (Thoughts, Tool Actions, Observations)
-def activity_callback(agent_name: str, activity_type: str, content: str):
-    print(f"[{activity_type}] {agent_name}: {content}")
-
-manager.on_activity_added = activity_callback
-
-# Append detailed logs or transcripts to database/files
-def log_append_callback(team_id: str, title: str, content: str, chapter_num: Optional[int]):
-    with open(f"att_{team_id}.log", "a") as f:
-        f.write(f"\n=== {title} ===\n{content}\n")
-
-manager.on_log_append = log_append_callback
-
-# Callbacks run on an ordered background dispatcher.
-# Await this observation boundary when the host must know that all queued callbacks completed.
+manager.on_system_event = system_event
 await manager.flush_callbacks()
 ```
 
-## 🔗 7. Dynamic Team Migration and Topology Tree
+Observer delay or failure cannot become authority or interrupt core activity.
 
-ATT supports dynamic organizational restructuring at runtime. A team can request to migrate itself under a different parent team in the active hierarchy using the `request_migration` tool.
+## 🔗 7. Explicit Organization Changes
 
-### Topology Tree Rendering
-
-You can print the current active lineage hierarchy as an indented ASCII tree:
+The Host can inspect the current forest without inserting a global directory into model prompts:
 
 ```python
-tree_representation = manager.render_topology_tree()
-print(tree_representation)
-# Outputs:
-# - [Root AI: Root_AI] (Level 0)
-#   ├── AT-abc123 (Purpose: Spec Review) [Level 1]
-#   │    └── AT-def456 (Purpose: Security Check) [Level 2]
-#   └── AT-xyz789 (Purpose: Docs Generation) [Level 1]
+print(manager.render_topology_tree())
+# Organizational forest
+# - Independent AgentTeams
+#   - AT-abc123 (Purpose: Review | Progress: Not started) [Depth 1]
 ```
 
-### Hooking up Migration Callbacks
+An AgentTeam may request an explicit Agent or AgentTeam parent, or voluntary independence.
 
-Register a callback on `ATTManager` to catch approved hierarchy migrations (e.g., to update a visual graph layout):
+New attachment requires the prospective parent's explicit acceptance even under permissive migration policy.
 
 ```python
-def migration_callback(team_id: str, old_parent_id: Optional[str], new_parent_id: str):
-    print(f"[MIGRATION] Team {team_id} moved from {old_parent_id} to {new_parent_id}")
-
-manager.on_team_migration = migration_callback
-
-# Register a callback to catch high-priority emergency alerts or parent escalations
-def emergency_callback(team_id: str, alert_type: str, alert_reason: str):
-    print(f"[EMERGENCY] Team {team_id} received {alert_type}: {alert_reason}")
-
-manager.on_emergency_escalation = emergency_callback
+request = await manager.negotiate_and_execute_migration(
+    team, intended_parent, "Coordinate under this explicitly chosen parent.",
+)
+print(request.status, request.request_id)
+# Inspect the retained request later; PENDING is not a completed migration.
 ```
+
+Successful own-position changes have a persisted ten-minute cooldown.
+
+Forced detachment after an actual parent retires or dissolves preserves direct surviving children and does not count as their own migration.
+
+Observe `migration_request_resolved` and related metadata through `on_system_event`, not a separate migration or emergency callback.
 
 ## 🔗 8. Configure AgentTeam Communication
 
@@ -315,17 +422,23 @@ Every AgentTeam follows the single communication institution selected in `ATTCon
 Select an approval-governed institution when communication channels must be authorized:
 
 ```python
-from ai_team_team import ATTConfig, ParentApprovalCommunicationConfig
+from ai_team_team import ParentApprovalCommunicationConfig
 
-config = ATTConfig(
-    communication=ParentApprovalCommunicationConfig(
-        request_delivery="queue",
-        direction="bidirectional",
-    )
+manager.config.communication = ParentApprovalCommunicationConfig(
+    request_delivery="queue",
+    direction="bidirectional",
 )
 ```
 
-Use `LineageApprovalCommunicationConfig(request_delivery="wake", direction="one_way")` instead when the recipient and the required topology lineage must approve a one-way channel.
+Assign to the existing manager's validated configuration when changing a running deployment; constructing an unrelated `ATTConfig` does not update that manager.
+
+Pending requests retain their captured policy, and existing Agreements remain valid until explicitly revoked.
+
+Use `LineageApprovalCommunicationConfig(request_delivery="queue", direction="one_way")` when the recipient and applicable real lineage must approve a one-way channel.
+
+Communication approval supports voluntary queue delivery only; `wake` is rejected pending a separate design.
+
+Independent-to-independent communication is permissive without a Request or Agreement, while mixed pairs retain the attached endpoint's required authority.
 
 The invoking Agent must be an active member of its current invocation-scoped AgentTeam, and communication tools never accept overrides for the sender, policy, direction, or approval principals.
 
@@ -336,46 +449,58 @@ The invoking Agent must be an active member of its current invocation-scoped Age
 
 Under an approval policy, `send_peer_message` requires an active Agreement; under the permissive policy, it delivers directly without creating an implicit Agreement.
 
-Parent escalations enter the parent AgentTeam's inbox and are summarized during its next active discussion.
+Escalation to an actual parent AgentTeam uses the same configured peer-communication gate; it cannot bypass an absent Agreement or create a nested parent execution.
 
 ## 🧰 9. Select Native or Text ReAct Tool Calling
 
 ATT uses `tool_calling_mode="auto"` by default.
 
-Auto mode selects Native Strategy only when the client's synchronous `supports_native_tool_calling()` probe returns the literal boolean `True`; probe errors, awaitables, and non-boolean values produce a system event and fall back to Text ReAct.
+In `auto`, the actual provider's synchronous `supports_native_tool_calling()` probe selects Native with literal `True` or Text ReAct with literal `False`.
+
+Invalid probes produce a `tool_capability_probe_failed` event and fall back to Text ReAct. [Tool System](../Tool_System.md#2-one-runtime-with-two-provider-protocols)
 
 Provider adapters receive `List[Tool]` and are responsible for converting each `Tool.json_schema` into the provider SDK's format.
 
 ```python
-# Force native structured tool calling without running the capability probe.
-config.tool_calling_mode = "native"
+manager.config.tool_calling_mode = "native"
+```
 
-# Record native capability for a manager-routed model.
-manager.register_model("gpt-5.6-sol", {
+An auto-mode handler without a probe can declare its alias's Native capability at registration.
+
+```python
+manager.register_model("handler-native", {
     "supports_native_tool_calling": True,
 })
 ```
 
+Force Native mode only after the selected adapter or handler converts its SDK response into actual `ToolCall` objects.
+
+An `Action: ...` string is Text ReAct output and is not a Native tool call.
+
+The complete offline example exercises both formats with matching capability declarations.
+
 ## 🤖 10. Model Registry and Global Generator Callback
 
-ATT features a unified model registry allowing dynamic teams to assign different members to different model configurations based on task complexity (e.g. using a fast model for basic tasks and a strong model for planning). All LLM requests are resolved through a centralized global generator callback handler.
+ATT features a unified model registry allowing new Agent identities to select registered model configurations at creation.
+
+Requests use the Agent's bound client, which may be a directly registered client or an adapter backed by the global generator handler.
 
 ### Registering Models & Callback Handlers
 
-Instead of passing raw API keys or client instances directly to the framework, register your model configuration details and provide a single callback function to execute the generation requests:
+For the generator-handler integration, register model configuration details and provide a callback that owns provider credentials and SDK routing:
 
 ```python
 # 1. Register model configurations (metadata/descriptions for the AI)
-manager.register_model("gemini-123", {
+manager.register_model("handler-writing", {
     "model_type": "llm",
-    "model_name": "gemini-3.7-flash",
-    "ai_note": "gemini-3.7-flash - A very impressive large model"
+    "model_name": "writing-backend",
+    "ai_note": "Host-configured route for drafting tasks."
 })
 
-manager.register_model("openai-123", {
+manager.register_model("handler-analysis", {
     "model_type": "llm",
-    "model_name": "gpt-5.6-sol",
-    "ai_note": "gpt-5.6-sol - A very impressive large model"
+    "model_name": "analysis-backend",
+    "ai_note": "Host-configured route for analytical tasks."
 })
 
 # 2. Register a single global callback handler to execute LLM calls
@@ -389,17 +514,16 @@ async def my_generator_handler(
     temperature: float = 0.3,
     require_json: bool = False
 ) -> str:
-    # Look up the registered config to get the real model name
-    config = manager.model_configs.get(model_name)
-    real_name = config.get("model_name") if config else model_name
-
-    if real_name == "gemini-3.7-flash":
-        return await call_gemini_sdk(prompt, system_instruction, tools, max_output_tokens, temperature, require_json)
-    elif real_name == "gpt-5.6-sol":
-        return await call_openai_sdk(prompt, system_instruction, tools, max_output_tokens, temperature, require_json)
-    
-    # Fallback default model
-    return await call_default_sdk(prompt, system_instruction, tools, max_output_tokens, require_json)
+    # The Host supplies these SDK integration functions and output normalization.
+    if model_name == "default":
+        return await call_default_sdk(prompt, system_instruction, tools, max_output_tokens, require_json)
+    registered = manager.model_configs[model_name]
+    real_name = registered["model_name"]
+    if real_name == "writing-backend":
+        return await call_writing_sdk(prompt, system_instruction, tools, max_output_tokens, temperature, require_json)
+    if real_name == "analysis-backend":
+        return await call_analysis_sdk(prompt, system_instruction, tools, max_output_tokens, temperature, require_json)
+    raise ValueError(f"No provider route is configured for {model_name!r}.")
 
 manager.register_generator_handler(my_generator_handler)
 ```
@@ -409,14 +533,14 @@ manager.register_generator_handler(my_generator_handler)
 You can route different agents to different registered model names when spawning a team using the `roles_and_models` mapping:
 
 ```python
-# Spawn a team where Specialist_A uses openai-123, and Specialist_B uses gemini-123
+# Select stable handler aliases for new Agents.
 team = manager.create_agent_team(
     creator=root_agent,
     member_count=3,
     preset_name="generic",
     roles_and_models={
-        "Specialist_A": "openai-123",
-        "Specialist_B": "gemini-123"
+        "Specialist_A": "handler-analysis",
+        "Specialist_B": "handler-writing"
     }
 )
 ```
@@ -432,17 +556,17 @@ Action: dispatch_subagent(
     team_purpose="Reporting",
     member_configs={
         "Planner": {
-            "model": "openai-123",
+            "model": "handler-analysis",
             "role_description": "Designs outline and schedules work",
             "system_instructions": "Focus on clarity and conciseness"
         },
         "Writer": {
-            "model": "gemini-123",
+            "model": "handler-writing",
             "role_description": "Drafts the report sections",
             "system_instructions": "Use rich descriptors and clean prose"
         },
         "Reviewer": {
-            "model": "gemini-123",
+            "model": "handler-writing",
             "role_description": "Checks logic and style consistency",
             "system_instructions": "Be strict on formatting rules"
         }
@@ -452,7 +576,9 @@ Action: dispatch_subagent(
 
 ### Reusing an Existing Agent
 
-Register a persistent Agent once, then invite the same identity to several AgentTeams. Ordinary host calls and Agent tools create a persistent formation request rather than adding an existing Agent immediately; only the Agent's explicit acceptance makes it eligible to join. Membership never rebinds or clears the shared Agent's role, instructions, model binding, memory, lifecycle state, invocation lock, Agent inbox, or Private DocLib; formation notifications are appended to the existing inbox independently.
+Register a persistent Agent once, then invite the same identity to several AgentTeams.
+Ordinary host calls and Agent tools create a persistent formation request rather than adding an existing Agent immediately; only the Agent's explicit acceptance makes it eligible to join.
+Membership never rebinds or clears the shared Agent's role, instructions, model binding, memory, lifecycle state, invocation lock, Agent inbox, or Private DocLib; formation notifications are appended to the existing inbox independently.
 
 ```python
 shared_client = MyLLMClient()
@@ -462,8 +588,8 @@ alice = manager.register_agent(Agent("Alice", "Researcher", shared_client))
 formation_a = manager.create_agent_team(
     creator=root_agent,
     member_configs={
-        "Planner": {"model": "openai-123"},
-        "Reviewer": {"model": "gemini-123"},
+        "Planner": {"model": "handler-analysis"},
+        "Reviewer": {"model": "handler-writing"},
     },
     existing_members=[alice],
 )
@@ -474,8 +600,8 @@ team_a = manager.teams[created_a.team_id]
 formation_b = manager.create_agent_team(
     creator=root_agent,
     member_configs={
-        "Analyst": {"model": "openai-123"},
-        "Writer": {"model": "gemini-123"},
+        "Analyst": {"model": "handler-analysis"},
+        "Writer": {"model": "handler-writing"},
     },
     existing_member_ids=[alice.agent_id],
 )
@@ -487,7 +613,11 @@ assert next(member for member in team_a.members if member.agent_id == alice.agen
 assert next(member for member in team_b.members if member.agent_id == alice.agent_id) is alice
 ```
 
-Consent always belongs to an exact proposal revision. If the initiator materially revises an open proposal with `await manager.revise_team_formation(..., base_revision=formation.proposal_revision, changes=TeamFormationRevisionPatch(...))`, every retained invitee returns to `no_response` and must review the new revision. For creator-Team collaboration before publication, use `discuss_team_formation_proposal()`, wait for the Agent inbox completion notification, inspect the detached draft, and explicitly call `publish_team_formation_draft()`; the advisory discussion never supplies invitee consent.
+Consent always belongs to an exact proposal revision.
+If the initiator materially revises an open proposal with `await manager.revise_team_formation(..., base_revision=formation.proposal_revision, changes=TeamFormationRevisionPatch(...))`, every retained invitee returns to `no_response` and must review the new revision.
+The initiator may publish its design directly or call optional `prepare_team_formation_draft(objective, candidate, request_id=None)` and then explicitly publish the ready artifact.
+
+Candidate preparation invokes no other person, imposes no all-member barrier, and never supplies invitee consent.
 
 ## 📂 11. Collaborative Document Library (DocLib)
 
@@ -527,7 +657,8 @@ Other teams can search for discoverable libraries at runtime:
 
 ### Granting and Requesting Access (ACL)
 
-By default, a team's DocLib is private and only accessible by its own members. To share a document or folder, the owner team can grant permissions:
+By default, a team's DocLib is private and only accessible by its own members.
+To share a document or folder, the owner team can grant permissions:
 
 - **Grant access**: `Action: grant_library_permission(lib_id="DL-AT-abc123", path="/specs", target_team_id="AT-xyz789", permission="READ")`
 - **Revoke access**: `Action: revoke_library_permission(lib_id="DL-AT-abc123", path="/specs", target_team_id="AT-xyz789")`
@@ -547,9 +678,14 @@ Agent teams can use standard file operations:
 - **Delete file**: `Action: delete_library_file(lib_id="DL-AT-abc123", path="/specs/guide.txt")`
 - **Create managed file link**: `Action: create_library_link(source_lib_id="DL-AT-xyz789", source_path="/references/guide.txt", target_lib_id="DL-AT-abc123", target_path="/specs/guide.txt")`
 
-All `read_library_file` operations limit returned decoded content to `ATTConfig.file_read.max_read_tokens`, regardless of file size, line count, or requested range. A partial result supplies `next_line`, `next_character`, and `file_version`; pass those coordinates and the version as `expected_file_version` to continue without gaps. The small structured metadata and tool-protocol framing are outside the content budget.
+All `read_library_file` operations limit returned decoded content to `ATTConfig.file_read.max_read_tokens`, regardless of file size, line count, or requested range.
+A partial result supplies `next_line`, `next_character`, and `file_version`; pass those coordinates and the version as `expected_file_version` to continue without gaps.
+The small structured metadata and tool-protocol framing are outside the content budget.
 
-Managed links work only between registered DocLib files. Creation requires `WRITE` on the source path and `READ` on the target. Reads and writes recheck the target ACL every time; writes require target `WRITE`, and deleting the link does not delete the target file. Native filesystem symlinks are rejected.
+Managed links work only between registered DocLib files.
+Creation requires `WRITE` on the source path and `READ` on the target.
+Reads and writes recheck the target ACL every time; writes require target `WRITE`, and deleting the link does not delete the target file.
+Native filesystem symlinks are rejected.
 
 ### Private Agent Workspace
 
@@ -557,7 +693,7 @@ Every AI registered with the manager also receives one persistent private DocLib
 
 A shared AI keeps the same private workspace in every AT, but no team, other AI, public listing, ACL grant, or managed link can access it.
 
-Private files are not automatically included in model prompts or transcripts.
+Private files are not automatically included in model prompts or shared conversations.
 
 The current AI can deliberately use:
 
@@ -568,18 +704,56 @@ The current AI can deliberately use:
 - `Action: delete_private_file(path="obsolete.md")`
 - `Action: publish_private_file(source_path="final.md", target_path="research/final.md")`
 
-Publishing copies the file to the current team's built-in DocLib and keeps the private source. A collision is rejected unless `overwrite=True`, and the target path is always checked for current team `WRITE` permission.
+Publishing copies the file to the current team's built-in DocLib and keeps the private source.
+A collision is rejected unless `overwrite=True`, and the target path is always checked for current team `WRITE` permission.
 
-An explicit private read is scoped to that single reasoning invocation. ATT redacts the observation from the AI's reusable model window when the invocation ends, preventing another team from receiving the private file body implicitly.
+An explicit private read is scoped to that single reasoning invocation.
+ATT redacts the observation from the AI's reusable model window when the invocation ends, preventing another team from receiving the private file body implicitly.
 
 ## 💾 12. Save and Close
 
 Persistence APIs are asynchronous, and `flush_state()` waits for all accepted state changes before `close()` releases the writer and other manager resources:
 
 ```python
-await manager.save_state("att_backup.db")
+await manager.save_state()
 await manager.flush_state()
 await manager.close()
 ```
 
 Use `async with ATTManager(...) as manager` when possible so normal scope exit performs the final flush and close automatically.
+
+Passing another path to `save_state(path)` exports a snapshot without changing the current writer's `db_path`.
+
+The export uses its own queue and releases the destination's exclusive writer lease once that destination's accepted writes have finished.
+
+If a restore is rejected because an open auto-save scope still has changes, let that scope finish submitting its batch before retrying.
+
+### Restore in a New Application Lifetime
+
+Close the previous writer before opening its database, then bind every direct-client alias and any handler required by the checkpoint before calling `load_state()`.
+
+This fragment binds the direct aliases introduced above; adapt that list to the actual checkpoint rather than substituting another alias for a missing binding.
+
+```python
+root_client = MyLLMClient()
+manager = ATTManager(
+    Agent("RestoreHost", "Coordinator", root_client),
+    ATTConfig(workspace_root="att_workspace"),
+    db_path="att_state.db",
+)
+manager.register_llm_client("root-model", root_client)
+manager.register_llm_client("analysis", MyLLMClient())
+manager.register_llm_client("shared-agent", MyLLMClient())
+manager.register_generator_handler(my_generator_handler)
+await manager.load_state("att_state.db")
+root_agent = manager.root_ai
+config = manager.config
+```
+
+The persisted Agent UUID and personal state remain the same, while successful restore replaces Python runtime objects.
+
+Reacquire the current Root, configuration, and other active Agents by saved IDs from `manager.agents.values()` before using them again.
+
+Runtime tools, auditors, counters, and observers also need their Host bindings restored; interrupted people may become eligible immediately after publication.
+
+Continue with [Personal Activity](../Personal_Activity.md), [Personal Conversations](../Personal_Conversations.md), and [Background Tasks](../Background_Tasks.md) for current runtime behavior and exact authority boundaries.

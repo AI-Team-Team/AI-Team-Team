@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ai-team-team"
 version = "0.1.0"
-description = "A generic hierarchical dynamic multi-agent collaboration framework (ATT)."
+description = "A Python framework for independent AI agents to act and communicate autonomously, form teams, and reorganize them."
 readme = "README.md"
 requires-python = ">=3.11"
 
@@ -23,7 +23,7 @@ keywords = [
     "ai-agents",
     "agent-framework",
     "agent-collaboration",
-    "hierarchical-agents",
+    "autonomous-agents",
     "llm",
 ]
 
@@ -98,13 +98,22 @@ warn_unused_ignores = true
 [tool.coverage.run]
 branch = true
 source = ["ai_team_team"]
+relative_files = true
 
 
 [tool.coverage.report]
 exclude_also = [
-    "if TYPE_CHECKING:",
-    '\.\.\.',
+    '^\s*if TYPE_CHECKING\s*:',
+    '^\s*\.\.\.\s*(?:#.*)?$',
 ]
 fail_under = 70
 show_missing = true
 skip_covered = true
+skip_empty = true
+precision = 2
+
+
+[tool.coverage.html]
+directory = "htmlcov"
+title = "ATT Coverage Report"
+skip_covered = false

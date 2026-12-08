@@ -9,7 +9,7 @@ from ai_team_team import (
     ATTManager,
     Agent,
     AgentTeam,
-    DiscussionResult,
+    InteractionResult,
     FileReadConfig,
     FileReadResult,
     LLMClientProto,
@@ -58,7 +58,7 @@ assert_type(config.file_read, FileReadConfig)
 assert_type(config.model_token_limits["default"], int)
 assert_type(tool.json_schema, Dict[str, Any])
 assert_type(ToolResult("call-1", "noop", "done"), ToolResult)
-assert_type(DiscussionResult, type[DiscussionResult])
+assert_type(InteractionResult, type[InteractionResult])
 assert_type(FileReadResult, type[FileReadResult])
 
 
@@ -86,3 +86,10 @@ def create_shared_memberships(
         existing_member_ids=[shared.agent_id],
     )
     return by_object, by_id
+
+
+async def create_with_receipt(manager: ATTManager, creator: Agent, invitee: Agent) -> None:
+    team_or_proposal = await manager.create_agent_team_async(
+        creator, existing_member_ids=[invitee.agent_id], member_count=3,
+    )
+    assert_type(team_or_proposal, AgentTeam | TeamFormationRequest)

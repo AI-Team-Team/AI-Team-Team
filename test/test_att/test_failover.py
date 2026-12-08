@@ -1,212 +1,506 @@
-import os
-import sys
-import unittest
-import json
-from unittest.mock import MagicMock, AsyncMock
+"""A parent remedy is an independent bounded case, never a nested discussion."""
 
-# Setup paths
-CURRENT_DIR = os.path.dirname(__file__)
-ROOT_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", ".."))
-SRC_DIR = os.path.join(ROOT_DIR, "src")
-if SRC_DIR not in sys.path:
-    sys.path.insert(0, SRC_DIR)
+import asyncio
+import sqlite3
+import threading
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
 
-from ai_team_team import AgentTurnStatus, ATTManager, Agent, ATTConfig, DiscussionStatus, TokenLimitExceededError
-from test.governance_client import governance_action
+from ai_team_team import Agent, TokenLimitExceededError
+from ai_team_team.core.adapters import ManagerDefaultClientAdapter
+from test.async_waits import wait_for_runtime
+from test.governance_client import PersonalGovernanceClient, settle_governance_activity, submit_case_ballots
+from test.test_att.test_agent_activity._support import ActivityTestCase, idle
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep, ScriptedModelClient
 
-class TestATTFailover(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        import tempfile, os, shutil
-        self._test_old_cwd = os.getcwd()
-        self._test_tmpdir = tempfile.mkdtemp(prefix="att_test_")
-        os.chdir(self._test_tmpdir)
-        self.addCleanup(os.chdir, self._test_old_cwd)
-        self.addCleanup(shutil.rmtree, self._test_tmpdir, ignore_errors=True)
 
-        self.mock_client = MagicMock()
-        # Default mock response for standard LLM calls
-        self.mock_client.generate = AsyncMock(return_value="Final Answer: Done.")
-        self.mock_client.supports_output_token_limit.return_value = (
-            "max_output_tokens"
-        )
-        self.root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_client)
-
-    async def test_token_limit_exceeded_is_isolated_by_default(self):
-        """Verify that a hard token limit produces incomplete member turns by default."""
-        config = ATTConfig(
-            model_token_limits={"default": 2}  # Set very small limit to guarantee immediate circuit breaker
-        )
-        manager = ATTManager(root_ai=self.root_ai, config=config)
-        team = manager.create_agent_team(creator=self.root_ai, member_count=3)
-        
-        # Disable failover to let exception propagate directly
-        manager.config.failover_policy = "none"
-
-        result = await manager.execute_team_discussion_detailed(
-            team, "Let's debate", rounds=1, skip_audit=True
-        )
-        self.assertIs(result.status, DiscussionStatus.PARTIAL)
-        self.assertTrue(
-            all(
-                turn.status is AgentTurnStatus.INCOMPLETE
-                and turn.error_kind == "token_limit_exhausted"
-                for turn in result.rounds[0].turns
-            )
-        )
-
-    async def test_auto_fallback_failover(self):
-        """Verify that agent automatically falls back to another model under budget when auto failover is set."""
-        config = ATTConfig(
-            model_token_limits={"default": 5, "gemini-3.5": 10000},
-            failover_policy="auto"
-        )
-        manager = ATTManager(root_ai=self.root_ai, config=config)
-        
-        # Register a gemini-3.5 mock client
-        mock_gemini = MagicMock()
-        mock_gemini.generate = AsyncMock(return_value="Final Answer: Resolved on Gemini.")
-        mock_gemini.supports_output_token_limit.return_value = (
-            "max_output_tokens"
-        )
-        manager.llm_clients["gemini-3.5"] = mock_gemini
-        
-        # Setup system event tracker
-        system_events = []
-        def on_system_event(event_type, details):
-            system_events.append((event_type, details))
-        manager.on_system_event = on_system_event
-
-        team = manager.create_agent_team(creator=self.root_ai, member_count=3)
-        
-        # Execute debate: first turn will trigger limit for default model, and hot-swap to gemini-3.5
-        transcript = await manager.execute_team_discussion(
-            team, "Debate prompt", rounds=1, skip_audit=True
-        )
-        await manager.flush_callbacks()
-        
-        # Verify it completed successfully using gemini-3.5
-        self.assertIn("Resolved on Gemini.", transcript)
-        
-        # Verify event callback fired
-        self.assertTrue(any(e[0] == "model_failover" for e in system_events))
-        failover_event = next(e for e in system_events if e[0] == "model_failover")[1]
-        self.assertEqual(failover_event["old_model"], "default")
-        self.assertEqual(failover_event["new_model"], "gemini-3.5")
-
-    async def test_parent_agent_team_majority_failover(self):
-        """Verify that parent failover uses an AgentTeam-wide model ballot."""
-        async def root_generate(require_json=False, **kwargs):
-            if require_json:
-                return '{"is_healthy": true, "reason": "healthy"}'
-            return "Final Answer: Done."
-
-        self.mock_client.generate = root_generate
-        config = ATTConfig(
-            model_token_limits={
-                "default": 50000,
-                "low-budget": 5,
-                "opus-4.8": 5000,
-            },
-            failover_policy="parent"
-        )
-        manager = ATTManager(root_ai=self.root_ai, config=config)
-        manager.llm_clients["low-budget"] = self.mock_client
-        
-        # Mock opus client
-        mock_opus = MagicMock()
-        mock_opus.generate = AsyncMock(return_value="Final Answer: Resolved on Claude Opus.")
-        mock_opus.supports_output_token_limit.return_value = (
-            "max_output_tokens"
-        )
-        manager.llm_clients["opus-4.8"] = mock_opus
-
-        governor = MagicMock()
-
-        async def govern(prompt=None, require_json=False, **kwargs):
-            action = governance_action(prompt, model_alias="opus-4.8")
-            if action is not None:
-                return action
-            if require_json:
-                return '{"is_healthy": true, "reason": "healthy"}'
-            return "Final Answer: Parent discussion."
-
-        governor.generate = govern
-        governor.supports_output_token_limit.return_value = "max_output_tokens"
-        manager.llm_clients["governor"] = governor
-
-        parent_team = manager.create_agent_team(
-            creator=self.root_ai,
-            member_configs={
-                "P1": {"model": "governor"},
-                "P2": {"model": "governor"},
-                "P3": {"model": "governor"},
-            },
-        )
-        child_team = manager.create_agent_team(
-            creator=parent_team,
-            member_configs={
-                "C1": {"model": "low-budget"},
-                "C2": {"model": "low-budget"},
-                "C3": {"model": "low-budget"},
-            },
-        )
-        error = TokenLimitExceededError("budget exhausted")
+class TestATTFailover(ActivityTestCase):
+    def exhausted(self):
+        error = TokenLimitExceededError("The configured model quota is exhausted.")
         error.required_tokens = 1
-        changed = await manager.handle_failover(
-            child_team.members[0], child_team, error
-        )
+        return error
 
-        self.assertTrue(changed)
-        self.assertIs(child_team.members[0].llm_client, mock_opus)
+    def setup_models(self, *, respond=True):
+        governor = PersonalGovernanceClient(native=True, model_alias="replacement", respond=respond)
+        limited = ScriptedModelClient()
+        replacement = ScriptedModelClient(*(ModelStep(idle()) for _ in range(8)))
+        self.root.llm_client = governor
+        self.manager.llm_clients.pop("fixture")
+        self.manager.register_llm_client("governor", governor)
+        self.manager.register_llm_client("limited", limited)
+        self.manager.register_llm_client("replacement", replacement)
+        self.manager.config.model_token_limits["limited"] = 0
+        self.manager.config.failover_policy = "parent"
+        return limited, replacement
 
-    async def test_top_level_parent_failover_uses_root_agent(self):
-        async def root_govern(prompt=None, require_json=False, **kwargs):
-            action = governance_action(prompt, model_alias="high")
-            if action is not None:
-                return action
-            if require_json:
-                return '{"is_healthy": true, "reason": "healthy"}'
-            return "Final Answer: Done."
+    def child(self, parent=None):
+        return self.manager.create_agent_team(self.root, parent=parent,
+            member_configs={name: {"model": "limited"} for name in ("A", "B", "C")})
 
-        self.mock_client.generate = root_govern
-        config = ATTConfig(
-            model_token_limits={
-                "default": 50000,
-                "low": 5,
-                "high": 5000,
-            },
-            failover_policy="parent",
-            parent_failover_timeout_seconds=1,
-        )
-        manager = ATTManager(root_ai=self.root_ai, config=config)
-        low_client = MagicMock()
-        low_client.generate = AsyncMock(return_value="Final Answer: low")
-        low_client.supports_output_token_limit.return_value = (
-            "max_output_tokens"
-        )
-        manager.register_llm_client("low", low_client)
-        high_client = MagicMock()
-        high_client.generate = AsyncMock(return_value="Final Answer: high")
-        high_client.supports_output_token_limit.return_value = (
-            "max_output_tokens"
-        )
-        manager.register_llm_client("high", high_client)
-        team = manager.create_agent_team(
-            creator=self.root_ai,
-            member_configs={
-                "A": {"model": "low"},
-                "B": {"model": "low"},
-                "C": {"model": "low"},
-            },
-        )
-        error = TokenLimitExceededError("budget exhausted")
-        error.required_tokens = 1
+    def forwarded_child(self, handler):
+        team = self.child(self.root)
+        person = team.members[0]
+        person.llm_client = ManagerDefaultClientAdapter(self.manager)
+        self.manager.register_model("default", {})
+        self.manager.config.model_token_limits["default"] = 0
+        self.manager.register_generator_handler(handler)
+        return team, person
 
-        changed = await manager.handle_failover(team.members[0], team, error)
+    async def test_disabled_remedy_leaves_the_person_and_quota_unchanged(self):
+        limited, _ = self.setup_models()
+        self.manager.config.failover_policy = "none"
+        team = self.child(self.root)
+        person = team.members[0]
+        result = await self.manager.request_model_resource(person, team, self.exhausted())
+        self.assertEqual(result.status, "UNAVAILABLE")
+        self.assertIs(person.llm_client, limited)
+        self.assertFalse(self.records("resource_decisions"))
 
-        self.assertTrue(changed)
-        self.assertIs(team.members[0].llm_client, high_client)
-        await manager.close()
+    async def test_auto_is_an_independent_policy_using_the_same_atomic_ledger(self):
+        limited, replacement = self.setup_models()
+        self.manager.config.failover_policy = "auto"
+        self.manager.config.model_token_limits["governor"] = 0
+        team = self.child()
+        person = team.members[0]
+        result = await self.manager.request_model_resource(person, team, self.exhausted())
+        self.assertEqual(result.status, "APPLIED")
+        self.assertIs(person.llm_client, replacement)
+        self.assertFalse(self.manager._governance.cases)
+        self.assertFalse(self.records("resource_decisions"))
 
-if __name__ == "__main__":
-    unittest.main()
+    async def test_model_remedies_and_parent_member_addition_share_callable_bindings(self):
+        class Generator:
+            def __bool__(self):
+                return False
+
+            async def __call__(self, *, model_name, **kwargs):
+                return f"Generated by {model_name}."
+
+        self.setup_models(respond=False)
+        manager = self.manager
+        generator = Generator()
+        manager.register_generator_handler(generator)
+        manager.register_model("wrapped", {})
+        manager.config.failover_policy = "auto"
+        manager.config.model_token_limits.update({"governor": 0, "replacement": 0})
+        parent = manager.create_agent_team(self.root)
+        child = self.child(parent)
+        person = child.members[0]
+        with patch.object(manager._activity, "schedule_notice"):
+            remedy = await manager.request_model_resource(person, child, self.exhausted())
+            self.assertEqual((remedy.status, remedy.model_alias), ("APPLIED", "wrapped"))
+            actor = manager._active_tool_agent.set(parent.members[0])
+            scope = manager._active_team.set(parent)
+            try:
+                output = await parent.tools["add_team_member"](team_id=child.team_id, role_name="New",
+                    model_name="wrapped", role_description="", system_instructions="")
+            finally:
+                manager._active_team.reset(scope)
+                manager._active_tool_agent.reset(actor)
+        self.assertIn("Successfully added new member", output)
+        member = next(item for item in child.members if item.role == "New")
+        for agent in (person, member):
+            self.assertIs(agent.llm_client.handler, generator)
+            self.assertEqual((await agent.llm_client.generate("Ready?")).text, "Generated by wrapped.")
+
+    async def test_parent_team_requires_every_explicit_ballot_before_alias_application(self):
+        _, replacement = self.setup_models()
+        parent = self.manager.create_agent_team(self.root)
+        child = self.child(parent)
+        person = child.members[0]
+        before = person.agent_id, person.private_doc_library_id
+        result = await self.manager.request_model_resource(person, child, self.exhausted())
+        self.assertEqual(result.status, "PENDING")
+        await settle_governance_activity(self.manager)
+        row = self.manager._records.index[("resource_decisions", (result.attempt_id,))]
+        self.assertEqual(row.values["status"], "applied")
+        self.assertIs(person.llm_client, replacement)
+        self.assertEqual((person.agent_id, person.private_doc_library_id), before)
+        case = self.manager._governance.cases[row.values["decision_case_id"]]
+        self.assertEqual(case.principal.kind, "agent_team")
+        self.assertEqual(len(case.ballots), 3)
+        self.assertFalse(any(key.startswith("deadline:") and not task.done() for key, task in self.manager._failover.tasks.items()))
+
+    async def test_explicit_root_agent_votes_as_itself_not_as_a_team_replacement(self):
+        self.setup_models()
+        child = self.child(self.root)
+        result = await self.manager.request_model_resource(child.members[0], child, self.exhausted())
+        await settle_governance_activity(self.manager)
+        row = self.manager._records.index[("resource_decisions", (result.attempt_id,))]
+        case = self.manager._governance.cases[row.values["decision_case_id"]]
+        self.assertEqual((case.principal.kind, case.principal.principal_id), ("agent", self.root.agent_id))
+        self.assertEqual(case.voter_agent_ids, [self.root.agent_id])
+        self.assertEqual(row.values["status"], "applied")
+
+    async def test_no_parent_and_self_parent_fail_closed_without_an_automatic_fallback(self):
+        self.setup_models()
+        child = self.child()
+        person = child.members[0]
+        result = await self.manager.request_model_resource(person, child, self.exhausted())
+        self.assertEqual(result.status, "UNAVAILABLE")
+        shared_parent = self.manager.bootstrap_agent_team(self.root,
+            existing_members=[person], member_configs={"Helper1": {}, "Helper2": {}})
+        target = self.manager.bootstrap_agent_team(self.root, parent=shared_parent,
+            existing_members=[person], member_configs={"Helper3": {}, "Helper4": {}})
+        result = await self.manager.request_model_resource(person, target, self.exhausted())
+        self.assertEqual(result.status, "UNAVAILABLE")
+        self.assertFalse(self.records("resource_decisions"))
+
+    async def test_requester_joining_the_parent_closes_the_existing_case_without_self_votes(self):
+        limited, _replacement = self.setup_models(respond=False)
+        manager = self.manager
+        parent = manager.create_agent_team(self.root)
+        child = self.child(parent)
+        person = child.members[0]
+        with patch.object(manager._activity, "schedule_notice"):
+            attempt = await manager.request_model_resource(person, child, self.exhausted())
+            await manager._failover.tasks[f"prepare:{attempt.attempt_id}"]
+            (original,) = manager._governance.cases.values()
+            voter = parent.members[0]
+            token = manager._active_tool_agent.set(voter)
+            try:
+                await manager.submit_governance_choice(original.case_id, {"model_alias": "replacement"}, actor=voter)
+            finally:
+                manager._active_tool_agent.reset(token)
+            await manager._messaging.replace_members(parent, [*parent.members, person], actor=self.root)
+            await settle_governance_activity(manager)
+        (decision,) = self.records("resource_decisions")
+        self.assertEqual(decision.values["status"], "cancelled")
+        (case,) = manager._governance.cases.values()
+        self.assertEqual((case.case_id, case.status), (original.case_id, "CANCELLED"))
+        self.assertEqual([item.voter_agent_id for item in case.ballots], [voter.agent_id])
+        self.assertNotIn(person.agent_id, case.voter_agent_ids)
+        self.assertIs(person.llm_client, limited)
+        self.assertFalse(manager.list_agent_inbox(person.agent_id))
+        self.assertFalse(manager._failover.tasks or manager._failover._pending_bindings)
+
+    async def test_retained_death_receipt_closes_the_attempt_case_and_timer(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        self.setup_models(respond=False)
+        manager = self.manager
+        child = self.child(self.root)
+        person = child.members[0]
+        await manager.save_state()
+        with patch.object(manager._activity, "schedule_notice"):
+            attempt = await manager.request_model_resource(person, child, self.exhausted())
+            await manager._failover.tasks[f"prepare:{attempt.attempt_id}"]
+            timer = manager._failover.tasks[f"deadline:{attempt.attempt_id}"]
+            (case,) = manager._governance.cases.values()
+            await manager.mark_agent_dead(person.agent_id, confirm=True)
+            await asyncio.gather(timer, return_exceptions=True)
+            self.assertTrue(timer.cancelled())
+            self.assertEqual(person.lifecycle_state, "dead")
+            self.assertEqual(manager._governance.cases[case.case_id].status, "CANCELLED")
+            self.assertEqual(self.records("resource_decisions")[0].values["status"], "cancelled")
+            self.assertNotIn(attempt.attempt_id, manager._failover._pending_bindings)
+            state = await manager._persistence.read(manager.db_path)
+            self.assertEqual(state["governance_cases"][0]["status"], "CANCELLED")
+            recorded = next(row for row in state["records"] if row.table_name == "resource_decisions")
+            self.assertEqual(recorded.values["status"], "cancelled")
+            await manager.load_state(manager.db_path)
+            self.assertFalse(manager._failover.tasks)
+            self.assertEqual(manager._agents_by_id[person.agent_id].lifecycle_state, "dead")
+
+    async def test_application_waiting_on_the_requester_uses_the_latest_approved_case(self):
+        self.setup_models(respond=False)
+        manager = self.manager
+        parent = manager.create_agent_team(self.root)
+        child = self.child(parent)
+        person = child.members[0]
+        with patch.object(manager._activity, "schedule_notice"), patch.object(manager._activity, "schedule_activation"):
+            attempt = await manager.request_model_resource(person, child, self.exhausted())
+            await manager._failover.tasks[f"prepare:{attempt.attempt_id}"]
+            (original,) = manager._governance.cases.values()
+            async with person.invocation_guard():
+                await submit_case_ballots(manager, original, model_alias="replacement")
+                async with asyncio.timeout(10):
+                    while f"apply:{attempt.attempt_id}" not in manager._failover.tasks:
+                        await asyncio.sleep(0)
+                new_voter = manager.register_agent(Agent("NewVoter", "Researcher", self.root.llm_client))
+                await manager._messaging.replace_members(parent, [*parent.members, new_voter], actor=self.root)
+                async with asyncio.timeout(10):
+                    while (renewed := manager._governance.latest("failover", attempt.attempt_id,
+                            original.principal)).case_id == original.case_id:
+                        await asyncio.sleep(0)
+                await submit_case_ballots(manager, renewed, model_alias="governor")
+                task = manager._governance.tasks.get(f"resolve:{renewed.case_id}")
+                if task is not None:
+                    await task
+            await settle_governance_activity(manager)
+        (record,) = self.records("resource_decisions")
+        self.assertEqual(record.values["decision_case_id"], renewed.case_id)
+        self.assertEqual(record.values["selected_alias"], "governor")
+        self.assertIs(person.llm_client, self.root.llm_client)
+
+    async def test_stale_application_closes_the_renewed_case_with_the_attempt(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        limited, _ = self.setup_models(respond=False)
+        manager.config.migration_policy = "permissive"
+        parent = manager.create_agent_team(self.root)
+        child = self.child(parent)
+        person = child.members[0]
+        with patch.object(manager._activity, "schedule_notice"):
+            attempt = await manager.request_model_resource(person, child, self.exhausted())
+            await manager._failover.tasks[f"prepare:{attempt.attempt_id}"]
+            original, = manager._governance.cases.values()
+            async with person.invocation_guard():
+                await submit_case_ballots(manager, original, model_alias="replacement")
+                async with asyncio.timeout(10):
+                    while f"apply:{attempt.attempt_id}" not in manager._failover.tasks:
+                        await asyncio.sleep(0)
+                extra = manager.register_agent(Agent("NewVoter", "Researcher", self.root.llm_client))
+                await manager._messaging.replace_members(parent, [*parent.members, extra], actor=self.root)
+                async with asyncio.timeout(10):
+                    while (renewed := manager._governance.latest("failover", attempt.attempt_id,
+                            original.principal)).case_id == original.case_id:
+                        await asyncio.sleep(0)
+                token = manager._active_tool_agent.set(extra)
+                try:
+                    await manager.submit_governance_choice(renewed.case_id, {"model_alias": "replacement"}, actor=extra)
+                finally:
+                    manager._active_tool_agent.reset(token)
+                previous_ballots = manager._governance.cases[renewed.case_id].ballots
+                move = await manager.negotiate_and_execute_migration(child, None, "Voluntary independence.")
+                self.assertEqual(move.status, "EXECUTED")
+            await settle_governance_activity(manager)
+
+        state = await manager._persistence.read(manager.db_path)
+        attempt_row, = [row for row in state["records"] if row.table_name == "resource_decisions"]
+        self.assertEqual(attempt_row.values["status"], "cancelled")
+        self.assertEqual(attempt_row.values["decision_case_id"], renewed.case_id)
+        cases = {row["case_id"]: row for row in state["governance_cases"]}
+        self.assertEqual(cases[original.case_id]["status"], "APPROVED")
+        self.assertEqual(cases[renewed.case_id]["status"], "CANCELLED")
+        self.assertEqual(manager._governance.cases[renewed.case_id].ballots, previous_ballots)
+        self.assertFalse(manager._failover.tasks or manager._failover._pending_bindings)
+        self.assertIs(person.llm_client, limited)
+
+    async def test_returning_pending_does_not_expire_the_attempt_but_its_own_deadline_does(self):
+        self.manager.register_runtime_clock(self.clock)
+        self.setup_models(respond=False)
+        child = self.child(self.root)
+        result = await self.manager.request_model_resource(child.members[0], child, self.exhausted())
+        async with asyncio.timeout(5):
+            while not any(case.business_id == result.attempt_id for case in self.manager._governance.cases.values()):
+                await asyncio.sleep(0)
+        self.assertEqual(self.records("resource_decisions")[0].values["status"], "pending")
+        self.clock.advance(120)
+        await settle_governance_activity(self.manager)
+        row = self.records("resource_decisions")[0]
+        self.assertEqual(row.values["status"], "expired")
+        case = self.manager._governance.cases[row.values["decision_case_id"]]
+        self.assertEqual(case.status, "EXPIRED")
+
+    async def test_old_scope_cannot_reuse_a_pending_case_after_approved_detachment(self):
+        self.setup_models(respond=False)
+        manager = self.manager
+        manager.config.migration_policy = "permissive"
+        original_parent, current_parent = (manager.create_agent_team(self.root) for _ in range(2))
+        original_team = self.child(original_parent)
+        person = original_team.members[0]
+        current_team = manager.bootstrap_agent_team(self.root, parent=current_parent, existing_members=[person],
+            member_configs={"NewA": {}, "NewB": {}})
+        service = manager._failover
+        finish = service.finish
+        barrier = AsyncBarrier()
+
+        async def delay_background_cancellation(attempt_id, status, **kwargs):
+            if asyncio.current_task().get_name() == f"att-resource-cancel:{attempt_id}":
+                await barrier.pause()
+            return await finish(attempt_id, status, **kwargs)
+
+        with patch.object(manager._activity, "schedule_notice"), patch.object(service, "finish", delay_background_cancellation):
+            old = await manager.request_model_resource(person, original_team, self.exhausted())
+            await service.tasks[f"prepare:{old.attempt_id}"]
+            (old_case,) = manager._governance.cases.values()
+            try:
+                detached = await manager.negotiate_and_execute_migration(original_team, None, "Become independent.")
+                self.assertEqual(detached.status, "EXECUTED")
+                await barrier.wait_entered()
+                cancellation = service.tasks[f"cancel:{old.attempt_id}"]
+                self.assertEqual(manager._governance.cases[old_case.case_id].status, "PENDING")
+                new = await manager.request_model_resource(person, current_team, self.exhausted())
+                self.assertEqual(new.status, "PENDING")
+                self.assertNotEqual(new.attempt_id, old.attempt_id)
+                await service.tasks[f"prepare:{new.attempt_id}"]
+            finally:
+                barrier.release()
+            await cancellation
+        rows = {row.values["attempt_id"]: row for row in self.records("resource_decisions")}
+        self.assertEqual(rows[old.attempt_id].values["status"], "cancelled")
+        self.assertEqual(manager._governance.cases[old_case.case_id].status, "CANCELLED")
+        new_case = manager._governance.cases[rows[new.attempt_id].values["decision_case_id"]]
+        self.assertEqual(new_case.principal.principal_id, current_parent.team_id)
+        self.assertEqual(set(new_case.voter_agent_ids), {voter.agent_id for voter in current_parent.members})
+
+    async def assert_resource_writer_acceptance(self, delay, *, apply):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        manager.register_runtime_clock(self.clock)
+        limited, replacement = self.setup_models(respond=False)
+        child = self.child(self.root)
+        person = child.members[0]
+        await manager.save_state()
+
+        def saved_binding():
+            with closing(sqlite3.connect(manager.db_path)) as connection:
+                return connection.execute("SELECT model_alias, state_version FROM agents WHERE agent_id = ?",
+                    (person.agent_id,)).fetchone()
+
+        initial_binding = saved_binding()
+        store = manager._persistence._store(manager.db_path)
+        entered, release = asyncio.Event(), threading.Event()
+        loop = asyncio.get_running_loop()
+        materialize = store._materialize
+        with patch.object(manager._activity, "schedule_notice"), patch.object(manager._activity, "schedule_activation"):
+            result = await manager.request_model_resource(person, child, self.exhausted())
+            await manager._failover.tasks[f"prepare:{result.attempt_id}"]
+            (case,) = manager._governance.cases.values()
+            operation_id = f"RESOURCE-APPLY-{result.attempt_id}"
+
+            def slow_application(snapshot):
+                if any(receipt.operation_id == operation_id for receipt in snapshot["_operations"]):
+                    loop.call_soon_threadsafe(entered.set)
+                    if not release.wait(10):
+                        raise AssertionError("The test did not release model application on the writer.")
+                return materialize(snapshot)
+
+            with patch.object(store, "_materialize", slow_application):
+                try:
+                    await submit_case_ballots(manager, case, model_alias="replacement")
+                    await asyncio.wait_for(entered.wait(), 5)
+                    self.assertNotIn(operation_id, manager._records.receipts)
+                    self.assertIs(person.llm_client, limited)
+                    self.assertEqual(self.records("resource_decisions")[0].values["status"], "pending")
+                    self.clock.advance(delay)
+                    manager.register_model("unrelated-config", {"description": "Queued behind the application."})
+                finally:
+                    release.set()
+                await settle_governance_activity(manager)
+            state = await manager._persistence.read(manager.db_path)
+            attempt, = [row for row in state["records"] if row.table_name == "resource_decisions"]
+            self.assertEqual(attempt, self.records("resource_decisions")[0])
+            self.assertEqual(attempt.values["status"], "applied" if apply else "expired")
+            self.assertEqual(attempt.values["selected_alias"], "replacement" if apply else None)
+            self.assertEqual(attempt.values["resolved_at"], delay)
+            self.assertIn("unrelated-config", state["configs"]["model_configs"])
+            approved, = state["governance_cases"]
+            self.assertEqual(approved["status"], "APPROVED")
+            self.assertEqual(approved["ballots"][0]["choice"]["model_alias"], "replacement")
+            self.assertIs(person.llm_client, replacement if apply else limited)
+            if apply:
+                self.assertEqual(saved_binding(), ("replacement", manager._records.receipts[operation_id][0].state_version))
+            else:
+                self.assertEqual(saved_binding(), initial_binding)
+            self.assertFalse(manager._persistence._acceptance_clocks)
+            await manager.load_state(manager.db_path)
+        self.assertIs(manager._agents_by_id[person.agent_id].llm_client, replacement if apply else limited)
+
+    async def test_timely_model_application_persists_the_writers_acceptance_time(self):
+        await self.assert_resource_writer_acceptance(30, apply=True)
+
+    async def test_approved_model_application_expires_during_sql_preparation(self):
+        await self.assert_resource_writer_acceptance(120, apply=False)
+
+    async def test_restore_interrupts_an_old_attempt_without_replaying_ballots_or_provider_calls(self):
+        self.setup_models(respond=False)
+        child = self.child(self.root)
+        result = await self.manager.request_model_resource(child.members[0], child, self.exhausted())
+        async with asyncio.timeout(5):
+            while not any(case.business_id == result.attempt_id for case in self.manager._governance.cases.values()):
+                await asyncio.sleep(0)
+        await self.settle()
+        path = str(Path(self.workspace.name) / "resource.sqlite")
+        await self.manager.save_state(path)
+        calls = len(self.root.llm_client.calls)
+        await self.manager.load_state(path)
+        await self.settle()
+        row = self.records("resource_decisions")[0]
+        self.assertEqual(row.values["status"], "interrupted")
+        self.assertEqual(len(self.root.llm_client.calls), calls)
+        self.assertTrue(all(item.status == "EXPIRED" for item in self.manager._governance.cases.values()))
+
+    async def test_deadline_is_independent_of_delayed_case_preparation(self):
+        self.manager.register_runtime_clock(self.clock)
+        self.setup_models(respond=False)
+        child = self.child(self.root)
+        entered = asyncio.Event()
+
+        async def blocked(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(self.manager.broker.decision_provider, "request_model_choice", blocked):
+            result = await self.manager.request_model_resource(child.members[0], child, self.exhausted())
+            await entered.wait()
+            self.clock.advance(120)
+            await settle_governance_activity(self.manager)
+        row = self.manager._records.index[("resource_decisions", (result.attempt_id,))]
+        self.assertEqual(row.values["status"], "expired")
+        self.assertFalse(self.manager._governance.cases)
+
+    async def test_parent_approval_cannot_replace_a_new_handler_under_the_same_alias(self):
+        self.setup_models()
+
+        async def original(**kwargs):
+            return idle()
+
+        async def replacement(**kwargs):
+            return idle()
+
+        team, person = self.forwarded_child(original)
+        adapter = person.llm_client
+        service = self.manager._failover
+        commit = self.manager._records.commit
+        barrier = AsyncBarrier()
+
+        async def pause_approved_publication(records, **kwargs):
+            operation_id = kwargs.get("operation_id") or ""
+            if operation_id.startswith("RESOURCE-APPLY-") and kwargs.get("agent_models"):
+                await barrier.pause()
+            return await commit(records, **kwargs)
+
+        with patch.object(self.manager._records, "commit", pause_approved_publication):
+            result = await self.manager.request_model_resource(person, team, self.exhausted())
+            self.assertEqual(result.status, "PENDING")
+            try:
+                await barrier.wait_entered()
+                self.manager.register_generator_handler(replacement)
+            finally:
+                barrier.release()
+            await settle_governance_activity(self.manager)
+
+        row = self.manager._records.index[("resource_decisions", (result.attempt_id,))]
+        self.assertEqual(row.values["status"], "cancelled")
+        self.assertIs(person.llm_client, adapter)
+        self.assertFalse(service._pending_bindings)
+
+    async def test_parent_requests_share_a_case_for_the_same_provider_only(self):
+        self.setup_models(respond=False)
+
+        async def original(**kwargs):
+            return idle()
+
+        async def replacement(**kwargs):
+            return idle()
+
+        team, person = self.forwarded_child(original)
+        old = await self.manager.request_model_resource(person, team, self.exhausted())
+        service = self.manager._failover
+        preparation = service.tasks.get(f"prepare:{old.attempt_id}")
+        if preparation is not None:
+            await wait_for_runtime(self.manager, asyncio.shield(preparation), label="Resource case preparation")
+        await self.settle()
+        duplicate = await self.manager.request_model_resource(person, team, self.exhausted())
+        self.assertEqual(duplicate.attempt_id, old.attempt_id)
+
+        self.manager.register_generator_handler(replacement)
+        current = await self.manager.request_model_resource(person, team, self.exhausted())
+        self.assertEqual(current.status, "PENDING")
+        self.assertNotEqual(current.attempt_id, old.attempt_id)
+        rows = {row.values["attempt_id"]: row.values for row in self.records("resource_decisions")}
+        self.assertEqual(rows[old.attempt_id]["status"], "cancelled")
+        self.assertEqual(rows[current.attempt_id]["status"], "pending")
+        self.assertEqual(set(service._pending_bindings), {current.attempt_id})

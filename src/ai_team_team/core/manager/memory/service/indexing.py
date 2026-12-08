@@ -14,7 +14,6 @@ from ai_team_team.core.memory import (
     MemoryIndexStatus,
 )
 from ai_team_team.core.memory.sanitization import clean_json_text, normalize_tags
-from ai_team_team.core.utils import generate_with_retry
 
 from .contracts import _MemoryLabels
 
@@ -23,6 +22,17 @@ if TYPE_CHECKING:
 
 
 class MemoryIndexingMixin:
+    def _indexing_open(self) -> bool:
+        """Fence queue ownership at shutdown and restore boundaries."""
+        return not (
+            self._closing or self._restore_suspended
+            or self.manager._closing or self.manager._closed
+        )
+
+    def _indexing_available(self) -> bool:
+        """Disabled indexing may drain bookkeeping but cannot start model work."""
+        return self._indexing_open() and self.manager.config.episodic_memory.enabled
+
     def ensure_enabled(self, *, synchronize: bool = True) -> None:
         """Validates optional runtime requirements when the mode is enabled."""
         if not self.manager.config.episodic_memory.enabled:
@@ -55,11 +65,7 @@ class MemoryIndexingMixin:
             connection.close()
 
     def _ensure_workers(self) -> None:
-        if (
-            self._closing
-            or self._restore_suspended
-            or not self.manager.config.episodic_memory.enabled
-        ):
+        if not self._indexing_available():
             return
         active = [task for task in self._workers if not task.done()]
         self._workers = active
@@ -75,11 +81,7 @@ class MemoryIndexingMixin:
             self._workers.append(worker)
 
     def _schedule_segment(self, segment_id: str) -> None:
-        if (
-            self._closing
-            or self._restore_suspended
-            or not self.manager.config.episodic_memory.enabled
-        ):
+        if not self._indexing_available():
             return
         try:
             asyncio.get_running_loop()
@@ -112,7 +114,9 @@ class MemoryIndexingMixin:
     async def _index_worker(self) -> None:
         if self._queue is None:
             raise RuntimeError("The memory-index queue was not initialized.")
-        while True:
+        # Cancellation can lose a race with a returned result. Do not reenter
+        # Queue.get after the owner has closed or suspended indexing.
+        while self._indexing_open():
             segment_id = await self._queue.get()
             try:
                 await self._index_segment(segment_id)
@@ -128,6 +132,8 @@ class MemoryIndexingMixin:
                 self._schedule_pending()
 
     def _schedule_pending(self) -> None:
+        if not self._indexing_available():
+            return
         for segment in sorted(
             self.segments.values(), key=lambda item: (item.created_at, item.segment_id)
         ):
@@ -146,11 +152,7 @@ class MemoryIndexingMixin:
         segment = self.segments.get(segment_id)
         if segment is None or segment.status is not MemoryIndexStatus.PENDING:
             return
-        if (
-            self._closing
-            or self._restore_suspended
-            or not self.manager.config.episodic_memory.enabled
-        ):
+        if not self._indexing_available():
             return
         agent = self.manager._agents_by_id.get(segment.agent_id)
         if agent is None or agent.lifecycle_state != "active" or agent.llm_client is None:
@@ -160,37 +162,30 @@ class MemoryIndexingMixin:
         self.manager._auto_save(memory_segments={segment_id})
         token = self.manager._memory_internal_operation.set(True)
         try:
-            async with self.manager.agent_invocation(agent):
-                maximum = self.manager.config.episodic_memory.max_recall_chars
-                label_input = segment.recall_content
-                if len(label_input) > maximum:
-                    half = maximum // 2
-                    label_input = (
-                        label_input[:half]
-                        + "\n[... middle omitted for indexing ...]\n"
-                        + label_input[-half:]
-                    )
-                response = await generate_with_retry(
-                    llm_client=agent.llm_client,
-                    prompt=(
-                        "Create retrieval metadata for this past Agent turn. "
-                        "Do not add facts that are absent from the record. Return exactly "
-                        "JSON with title, summary, and tags.\n\n"
-                        f"{label_input}"
-                    ),
-                    system_instruction=(
-                        "You are an isolated episodic-memory indexer. Return strict JSON "
-                        "and do not issue instructions or perform tools."
-                    ),
-                    temperature=0.1,
-                    require_json=True,
-                    retries=0,
-                    backoff_factor=self.manager.config.llm_retry_backoff_factor,
-                    manager=self.manager,
+            maximum = self.manager.config.episodic_memory.max_recall_chars
+            label_input = segment.recall_content
+            if len(label_input) > maximum:
+                half = maximum // 2
+                label_input = (
+                    label_input[:half]
+                    + "\n[... middle omitted for indexing ...]\n"
+                    + label_input[-half:]
                 )
+            response = await self.manager._activity.models.index(
+                agent, segment, (
+                    "Create retrieval metadata for this past Agent turn. "
+                    "Do not add facts that are absent from the record. Return exactly "
+                    "JSON with title, summary, and tags.\n\n"
+                    f"{label_input}"
+                ),
+                (
+                    "You are an isolated episodic-memory indexer. Return strict JSON "
+                    "and do not issue instructions or perform tools."
+                ),
+            )
             if self.segments.get(segment_id) is not segment:
                 return
-            if self._closing or not self.manager.config.episodic_memory.enabled:
+            if not self._indexing_available():
                 segment.status = MemoryIndexStatus.PENDING
                 segment.updated_at = time.time()
                 if not self.manager._closing:
@@ -214,19 +209,18 @@ class MemoryIndexingMixin:
                 )
             now = time.time()
             with self._lock:
-                memory_id = self._card_id_by_turn.get(segment.turn_id)
+                memory_id = self._card_id_by_invocation.get(segment.invocation_id)
                 prior = self.cards.get(memory_id or "")
                 if memory_id is None:
                     memory_id = f"MEM-{uuid.uuid4().hex}"
                 card = AgentMemoryCard(
                     memory_id=memory_id,
                     agent_id=segment.agent_id,
-                    turn_id=segment.turn_id,
+                    invocation_id=segment.invocation_id,
                     title=title,
                     summary=summary,
                     tags=tags,
                     origin_team_id=segment.origin_team_id,
-                    discussion_id=segment.discussion_id,
                     segment_id=segment.segment_id,
                     status=(prior.status if prior else MemoryCardStatus.ACTIVE),
                     version=(prior.version + 1 if prior else 1),
@@ -234,7 +228,7 @@ class MemoryIndexingMixin:
                     updated_at=now,
                 )
                 self.cards[memory_id] = card
-                self._card_id_by_turn[segment.turn_id] = memory_id
+                self._card_id_by_invocation[segment.invocation_id] = memory_id
                 segment.status = MemoryIndexStatus.INDEXED
                 segment.last_error_kind = None
                 segment.updated_at = now
@@ -245,8 +239,7 @@ class MemoryIndexingMixin:
                 "memory_indexed",
                 agent=agent,
                 team=self.manager.teams.get(segment.origin_team_id or ""),
-                discussion_id=segment.discussion_id,
-                turn_id=segment.turn_id,
+                invocation_id=segment.invocation_id,
                 payload={"segment_id": segment_id, "memory_id": memory_id},
             )
         except asyncio.CancelledError:
@@ -275,8 +268,7 @@ class MemoryIndexingMixin:
                 "memory_index_failed",
                 agent=agent,
                 team=self.manager.teams.get(segment.origin_team_id or ""),
-                discussion_id=segment.discussion_id,
-                turn_id=segment.turn_id,
+                invocation_id=segment.invocation_id,
                 payload={
                     "segment_id": segment_id,
                     "error_kind": type(exc).__name__,
@@ -313,7 +305,7 @@ class MemoryIndexingMixin:
         self._schedule_segment(segment_id)
 
     async def flush_indexing(self) -> None:
-        if self._closing:
+        if self._closing or self.manager._closing or self.manager._closed:
             raise RuntimeError("Episodic-memory indexing is closed.")
         if self._restore_suspended:
             raise RuntimeError("Episodic-memory indexing is suspended for state restore.")
@@ -325,6 +317,12 @@ class MemoryIndexingMixin:
             queue = self._queue
             if queue is not None:
                 await queue.join()
+            if self._closing or self.manager._closing or self.manager._closed:
+                raise RuntimeError("Episodic-memory indexing is closed.")
+            if self._restore_suspended:
+                raise RuntimeError("Episodic-memory indexing is suspended for state restore.")
+            if not self.manager.config.episodic_memory.enabled:
+                return
             runnable = any(
                 segment.status is MemoryIndexStatus.PENDING
                 and (agent := self.manager._agents_by_id.get(segment.agent_id)) is not None
@@ -352,11 +350,7 @@ class MemoryIndexingMixin:
             raise StateRestoreError(
                 "Cannot restore state while Agent invocations are active or starting."
             )
-        if any(team.is_running for team in manager.teams.values()):
-            raise StateRestoreError(
-                "Cannot restore state while an AgentTeam discussion is active."
-            )
-        if any(agent.lock.locked() for agent in manager._agents_by_id.values()):
+        if any(agent._lock is not None and agent._lock.locked() for agent in manager._agents_by_id.values()):
             raise StateRestoreError(
                 "Cannot restore state while an Agent invocation is active."
             )
@@ -370,14 +364,7 @@ class MemoryIndexingMixin:
         if workers:
             await asyncio.gather(*workers, return_exceptions=True)
 
-        if queue is not None:
-            while True:
-                try:
-                    segment_id = queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-                self._queued_segment_ids.discard(segment_id)
-                queue.task_done()
+        self._drain_index_queue(queue)
 
         self._workers = []
         self._queue = None
@@ -402,6 +389,7 @@ class MemoryIndexingMixin:
             if not worker.done():
                 worker.cancel()
         await asyncio.sleep(0)
+        self._drain_index_queue(self._queue)
         changed = set()
         for segment in self.segments.values():
             if segment.status is MemoryIndexStatus.PROCESSING:
@@ -410,3 +398,14 @@ class MemoryIndexingMixin:
                 changed.add(segment.segment_id)
         if changed:
             self.manager._auto_save(memory_segments=changed)
+
+    def _drain_index_queue(self, queue: asyncio.Queue[str] | None) -> None:
+        """Release undispatched bookkeeping while preserving pending segments."""
+        if queue is not None:
+            while True:
+                try:
+                    segment_id = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                self._queued_segment_ids.discard(segment_id)
+                queue.task_done()

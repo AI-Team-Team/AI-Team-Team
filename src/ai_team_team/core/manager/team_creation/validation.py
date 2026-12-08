@@ -2,13 +2,29 @@
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai_team_team.doc_library import DocumentLibrary
+from ai_team_team.library_paths import file_namespace, normalize_path
 
 from ...agent import Agent
+from ...exceptions import TeamCreationLimitError
 from ...team import AgentTeam
 
 
 class TeamCreationValidationMixin:
+    def validate_creation_depth(self, parent) -> None:
+        """All creation paths use the live parent position and Host depth limit."""
+        if isinstance(parent, AgentTeam) and parent.depth >= self.manager.config.max_delegation_depth:
+            raise TeamCreationLimitError(
+                f"Maximum delegation depth ({self.manager.config.max_delegation_depth}) would be exceeded."
+            )
+
+    def is_eligible_existing_member(self, agent: Agent, *, include_lifecycle=True) -> bool:
+        manager = self.manager
+        return (manager._agents_by_id.get(agent.agent_id) is agent
+                and manager.agents.get(agent.name) is agent
+                and agent.lifecycle_state == "active"
+                and not manager.supervisor.is_supervisory_agent(agent.agent_id)
+                and not manager._topology.is_agent_pending(agent.agent_id, include_lifecycle=include_lifecycle))
+
     def _resolve_existing_team_members(
         self,
         existing_members: Optional[List[Agent]],
@@ -25,12 +41,7 @@ class TeamCreationValidationMixin:
         for agent in existing_members or []:
             if not isinstance(agent, Agent):
                 raise TypeError("existing_members must contain only Agent instances.")
-            if (
-                manager._agents_by_id.get(agent.agent_id) is not agent
-                or manager.agents.get(agent.name) is not agent
-                or agent.lifecycle_state != "active"
-                or manager.supervisor.is_supervisory_agent(agent.agent_id)
-            ):
+            if not self.is_eligible_existing_member(agent):
                 raise ValueError(
                     f"Existing Agent {agent.name!r} must be actively registered with this manager."
                 )
@@ -40,12 +51,7 @@ class TeamCreationValidationMixin:
             if not isinstance(agent_id, str) or not agent_id:
                 raise ValueError("existing_member_ids must contain non-empty strings.")
             agent = manager._agents_by_id.get(agent_id)
-            if (
-                agent is None
-                or manager.agents.get(agent.name) is not agent
-                or agent.lifecycle_state != "active"
-                or manager.supervisor.is_supervisory_agent(agent.agent_id)
-            ):
+            if agent is None or not self.is_eligible_existing_member(agent):
                 raise ValueError(f"Existing Agent ID {agent_id!r} is not actively registered.")
             resolved.append(agent)
 
@@ -77,8 +83,11 @@ class TeamCreationValidationMixin:
             raise ValueError("The creator AgentTeam must be registered.")
         if isinstance(creator, AgentTeam) and creator.team_kind != "ordinary":
             raise ValueError("A system AgentTeam cannot create child teams.")
+        if isinstance(creator, AgentTeam):
+            manager._topology.require_available(creator)
         if isinstance(creator, Agent) and (
             creator.lifecycle_state != "active"
+            or manager._topology.is_agent_pending(creator.agent_id)
             or manager._agents_by_id.get(creator.agent_id) is not creator
             or manager.supervisor.is_supervisory_agent(creator.agent_id)
         ):
@@ -96,7 +105,7 @@ class TeamCreationValidationMixin:
             raise TypeError("is_public_visible must be a boolean.")
         if member_configs is not None and not isinstance(member_configs, dict):
             raise TypeError("member_configs must be a dictionary.")
-        if member_configs and roles_and_presets:
+        if member_configs is not None and roles_and_presets is not None:
             raise ValueError("member_configs and roles_and_presets are mutually exclusive.")
         existing = self._resolve_existing_team_members(
             existing_members,
@@ -122,17 +131,7 @@ class TeamCreationValidationMixin:
             raise ValueError(
                 f"An AgentTeam requires at least {manager.config.min_subagent_team_size} members."
             )
-        available_models = set(manager.llm_clients) | set(manager.model_configs)
-        if roles_and_models is not None:
-            if not isinstance(roles_and_models, dict):
-                raise TypeError("roles_and_models must be a dictionary.")
-            for role, alias in roles_and_models.items():
-                if not isinstance(role, str) or not role:
-                    raise ValueError("roles_and_models keys must be non-empty strings.")
-                if not isinstance(alias, str) or not alias:
-                    raise ValueError("roles_and_models aliases must be non-empty strings.")
-                if alias != "default" and alias not in available_models:
-                    raise ValueError(f"Model {alias!r} is not registered.")
+        self.validate_creation_models(roles_and_models, member_configs)
         if roles_and_presets is not None:
             if not isinstance(roles_and_presets, list) or any(
                 not isinstance(item, tuple)
@@ -143,6 +142,37 @@ class TeamCreationValidationMixin:
                 raise TypeError(
                     "roles_and_presets must contain non-empty (name, role) string tuples."
                 )
+        if initial_docs is not None:
+            if not isinstance(initial_docs, dict):
+                raise TypeError("initial_docs must be a dictionary.")
+            paths = []
+            for path, content in initial_docs.items():
+                if not isinstance(path, str) or not path.strip():
+                    raise ValueError("Initial document paths must be non-empty strings.")
+                try:
+                    paths.append(normalize_path(path, allow_root=False))
+                except PermissionError as exc:
+                    raise ValueError(f"Invalid initial document path {path!r}.") from exc
+                if not isinstance(content, str):
+                    raise TypeError(f"Initial document content for {path!r} must be a string.")
+            file_namespace(paths)
+
+    def missing_creation_model_bindings(self, aliases, *, model_configs=None):
+        """Validate explicit aliases while allowing new Agents to inherit the Root default."""
+        return {alias for alias in aliases if alias != "default"
+                and not self.manager._runtime.has_model_binding(alias, model_configs=model_configs)}
+
+    def validate_creation_models(self, roles_and_models, member_configs):
+        aliases = set()
+        if roles_and_models is not None:
+            if not isinstance(roles_and_models, dict):
+                raise TypeError("roles_and_models must be a dictionary.")
+            for role, alias in roles_and_models.items():
+                if not isinstance(role, str) or not role:
+                    raise ValueError("roles_and_models keys must be non-empty strings.")
+                if not isinstance(alias, str) or not alias.strip():
+                    raise ValueError("roles_and_models aliases must be non-empty strings.")
+                aliases.add(alias)
         for role, config in (member_configs or {}).items():
             if not isinstance(role, str) or not role:
                 raise ValueError("Member role names must be non-empty strings.")
@@ -164,69 +194,25 @@ class TeamCreationValidationMixin:
                     f"Unknown member configuration fields for {role!r}: {sorted(unknown)}."
                 )
             alias = config.get("model")
-            if alias and alias != "default" and alias not in available_models:
-                raise ValueError(f"Model {alias!r} is not registered.")
+            if alias is not None:
+                if not isinstance(alias, str) or not alias.strip():
+                    raise ValueError(f"Model alias for {role!r} must be non-empty text.")
+                aliases.add(alias)
             for field in {"role_description", "system_instructions"}:
                 if field in config and not isinstance(config[field], str):
                     raise TypeError(f"{field} for {role!r} must be a string.")
-        if initial_docs is not None:
-            if not isinstance(initial_docs, dict):
-                raise TypeError("initial_docs must be a dictionary.")
-            for path, content in initial_docs.items():
-                if not isinstance(path, str) or not path.strip():
-                    raise ValueError("Initial document paths must be non-empty strings.")
-                try:
-                    DocumentLibrary._normalize_path(path, allow_root=False)
-                except PermissionError as exc:
-                    raise ValueError(f"Invalid initial document path {path!r}.") from exc
-                if not isinstance(content, str):
-                    raise TypeError(f"Initial document content for {path!r} must be a string.")
+        if missing := self.missing_creation_model_bindings(aliases):
+            if len(missing) == 1 and (alias := next(iter(missing))) not in self.manager.model_configs:
+                raise ValueError(f"Model {alias!r} is not registered.")
+            raise ValueError("Model aliases have no usable runtime binding: " + ", ".join(sorted(missing)))
 
     def _validate_team_creation_commit(self, stage: Dict[str, Any]) -> None:
         """Revalidates all live references immediately before publication."""
         manager = self.manager
         if manager._closing:
             raise RuntimeError("ATTManager is closing and rejects new teams.")
+        self._validate_creation_authority(stage)
         team = stage["team"]
-        creator = team.creator
-        if isinstance(creator, Agent) and (
-            creator.lifecycle_state != "active"
-            or manager._agents_by_id.get(creator.agent_id) is not creator
-            or manager.agents.get(creator.name) is not creator
-        ):
-            raise ValueError("The creator Agent changed during team staging.")
-        if stage.get("parent_override_provided"):
-            current_parent = stage["parent"]
-            if current_parent is not None and manager.teams.get(current_parent.team_id) is not current_parent:
-                raise ValueError("The intended parent changed during team staging.")
-            if isinstance(creator, AgentTeam) and current_parent is not creator:
-                raise ValueError("An AgentTeam creator must be the intended parent.")
-        elif isinstance(creator, AgentTeam):
-            if manager.teams.get(creator.team_id) is not creator:
-                raise ValueError("The creator AgentTeam changed during team staging.")
-            current_parent = creator
-        else:
-            if creator.lifecycle_state != "active":
-                raise ValueError("The creator Agent is no longer active.")
-            current_parent = manager.get_agent_team(creator)
-        if current_parent is not stage["parent"]:
-            raise ValueError("The proposed parent changed during team staging.")
-        required_agent_id = stage.get("required_creator_member_agent_id")
-        if required_agent_id is not None:
-            required_agent = manager._agents_by_id.get(required_agent_id)
-            if (
-                required_agent is None
-                or required_agent.lifecycle_state != "active"
-                or manager.agents.get(required_agent.name) is not required_agent
-            ):
-                raise ValueError("The formation initiator changed during team staging.")
-            authority_team = creator if isinstance(creator, AgentTeam) else current_parent
-            if authority_team is not None and all(
-                member.agent_id != required_agent_id for member in authority_team.members
-            ):
-                raise ValueError(
-                    "The formation initiator left the creating AgentTeam during staging."
-                )
         if team.team_id in manager.teams:
             raise ValueError(f"AgentTeam ID {team.team_id!r} is already registered.")
         for lib_id in stage["libraries"]:
@@ -237,12 +223,54 @@ class TeamCreationValidationMixin:
             existing_name = manager.agents.get(agent.name)
             if existing_id is not None or existing_name is not None:
                 raise ValueError(f"Agent identity {agent.name!r} changed during team staging.")
-        for agent in stage["existing_agents"]:
+
+    def validate_published_creation(self, stage):
+        """Pending registry objects confer no authority before their exact receipt."""
+        team = stage["team"]
+        if self.manager.teams.get(team.team_id) is not team or not team._publication_pending:
+            raise ValueError("The provisional AgentTeam changed before creation acceptance.")
+        self._validate_creation_authority(stage)
+
+    def _validate_creation_authority(self, stage):
+        """Shared live checks for staging publication and authoritative acceptance."""
+        manager = self.manager
+        team = stage["team"]
+        creator = team.creator
+        if isinstance(creator, Agent) and (
+            creator.lifecycle_state != "active"
+            or manager._topology.is_agent_pending(creator.agent_id)
+            or manager._agents_by_id.get(creator.agent_id) is not creator
+            or manager.agents.get(creator.name) is not creator
+        ):
+            raise ValueError("The creator Agent changed during team staging.")
+        if isinstance(creator, AgentTeam):
+            manager._topology.require_available(creator)
+        current_parent = manager._topology.resolve_parent(stage["parent"])
+        if team.team_kind == "ordinary":
+            self.validate_creation_depth(current_parent)
+        required_agent_id = stage.get("required_creator_member_agent_id")
+        if required_agent_id is not None:
+            required_agent = manager._agents_by_id.get(required_agent_id)
             if (
-                manager._agents_by_id.get(agent.agent_id) is not agent
-                or manager.agents.get(agent.name) is not agent
-                or agent.lifecycle_state != "active"
+                required_agent is None
+                or required_agent.lifecycle_state != "active"
+                or manager._topology.is_agent_pending(required_agent.agent_id)
+                or manager.agents.get(required_agent.name) is not required_agent
             ):
+                raise ValueError("The formation initiator changed during team staging.")
+            authority_team = creator if isinstance(creator, AgentTeam) else current_parent if isinstance(current_parent, AgentTeam) else None
+            if authority_team is not None and all(
+                member.agent_id != required_agent_id for member in authority_team.members
+            ):
+                raise ValueError(
+                    "The formation initiator left the creating AgentTeam during staging."
+                )
+        if len(team.members) < manager.config.min_subagent_team_size:
+            raise ValueError("The founding membership no longer meets the minimum team size.")
+        if missing := self.missing_creation_model_bindings(stage.get("model_aliases", ())):
+            raise ValueError("Model aliases have no usable runtime binding: " + ", ".join(sorted(missing)))
+        for agent in stage["existing_agents"]:
+            if not self.is_eligible_existing_member(agent):
                 raise ValueError(
                     f"Existing Agent {agent.name!r} changed during team staging."
                 )
