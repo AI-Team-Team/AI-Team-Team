@@ -6,7 +6,7 @@ The referenced behavioral ledger supplies the actual test selectors and assertio
 
 A valid link or matching entry count establishes reference integrity, while semantic review still requires reading the stated rule, implementation, and test assertions together.
 
-These routes do not enumerate every archived prose clause; [known implementation differences](../../../todo.md#known-issues) remain open independently of a successful ledger projection.
+Track confirmed unresolved implementation differences in the [project Todo](../../../todo.md#known-issues).
 
 Historical source dispositions are explained in [Archive Integration](Archive_Integration.md), and the [machine-readable routes](documentation_cases.json) retain exact heading names.
 

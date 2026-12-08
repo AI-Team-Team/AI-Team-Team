@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 from ...agent import Agent
 from ...exceptions import TokenLimitExceededError
 from ...team import AgentTeam
+from ..failover import ResourceDecisionResult
 
 
 class RuntimeAPI:
@@ -70,9 +71,9 @@ class RuntimeAPI:
         return self._runtime.resolve_runtime_model_alias(llm_client)
 
     async def request_model_resource(
-        self, agent: Agent, team: AgentTeam, error: TokenLimitExceededError
-    ):
-        """Return a bounded resource-attempt handle without nesting personal activity."""
+        self, agent: Agent, team: AgentTeam | None, error: TokenLimitExceededError
+    ) -> ResourceDecisionResult:
+        """Request a bounded model resource decision in personal or team scope."""
         return await self._failover.request(agent, team, error)
 
     def register_preset(

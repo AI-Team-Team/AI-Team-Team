@@ -20,7 +20,9 @@ Individual source sections may combine current requirements, superseded proposal
 
 Repeated requirements share a canonical explanation, while permission boundaries, failure conditions, recovery rules, and confirmed defaults remain explicit in that explanation.
 
-Original files and historical measurements remain unchanged, and a known implementation difference remains an open issue rather than becoming a revised requirement.
+The archive preserves the original files and historical measurements.
+
+Record confirmed unresolved differences against current contracts in the [project Todo](../../../todo.md#known-issues).
 
 ## Frozen Engineering Contracts
 
@@ -95,7 +97,7 @@ Its remaining engineering dependencies and earlier proposed method names describ
 | [Phase 7 documentation profile](../../../docs_archive/dev/autonomous_activity/Phase_7.md) | Current [user reference](../../user/API_Reference.md), [Quickstart](../../user/Quickstart.md), [architecture topics](../../Autonomous_Agent_Runtime_Architecture/README.md), and [example verification](../testing.md#documentation-and-installed-examples). |
 | [Phase 8 verification profile](../../../docs_archive/dev/autonomous_activity/Phase_8.md) | Current [verification commands and evidence requirements](README.md), [test guide](../testing.md), [performance methodology](../Performance_Measurement.md), and [behavioral coverage](Verification_Coverage.md). |
 
-The current schema reference describes version `16`; earlier activation chronology and earlier schema numbers remain historical evidence.
+The [current schema catalogue](../../Database/Schema.md) specifies the supported version and its table definitions.
 
 Current physical SQL and cross-row validation must agree, rather than treating a later extension document as the complete database definition.
 

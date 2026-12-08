@@ -5,6 +5,7 @@ from typing_extensions import assert_type
 
 from ai_team_team import ATTManager, Agent, PersonalActivityConfig, ConversationConfig, ChatMessagePage, ChatReadResult, ChatOperationResult, ChatRelationship
 from ai_team_team import ExecutionConfig, ExecutionHistoryEntry, TaskPage, TaskView, TaskControlResult, FileReadResult
+from ai_team_team import ResourceDecisionResult, TokenLimitExceededError
 from ai_team_team.core.activity.contracts import BackgroundTaskHandle
 
 from ai_team_team.core.activity.contracts import (
@@ -79,6 +80,10 @@ async def personal_runtime(manager: ATTManager, person: Agent) -> None:
     assert_type(await manager.remove_notification_suppression("preference", actor=person), dict[str, Any])
     assert_type(manager.preview_agent_death(person.agent_id), dict[str, Any])
     assert_type(await manager.mark_agent_dead(person.agent_id, confirm=True), dict[str, Any])
+
+
+async def personal_model_resource(manager: ATTManager, person: Agent, error: TokenLimitExceededError) -> None:
+    assert_type(await manager.request_model_resource(person, None, error), ResourceDecisionResult)
 
 
 async def task_runtime(manager: ATTManager, person: Agent) -> None:
