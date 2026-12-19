@@ -119,6 +119,9 @@ class PersonalActivityService(
             if not future.done():
                 future.set_exception(asyncio.CancelledError("The owner's retained death ended personal activity."))
         for session in sessions.values():
+            session.transient_delivery = ()
+            session.new_transient_observations.clear()
+            session.invocation_observations.clear()
             session.active = False
             session.failure = asyncio.CancelledError("The owner's retained death ended personal activity.")
             session.availability = "closing"
@@ -221,7 +224,7 @@ class PersonalActivityService(
                 from .values import ScopeUnavailable
                 raise ScopeUnavailable()
             session.scope, session.pending_scope = PersonalScope(), None
-        if session.audit_profile is not None and self.clock.wall_time() >= session.audit_profile["deadline"]:
+        if session.audit_profile is not None and self.audit_time_remaining(session.audit_profile) <= 0:
             raise TimeoutError("The total health-assessment deadline elapsed.")
 
     def team_for(self, session):
@@ -645,6 +648,9 @@ class PersonalActivityService(
             await self.sample_cooldowns()
             await self.sample_suppression()
         for session in self.sessions.values():
+            session.transient_delivery = ()
+            session.new_transient_observations.clear()
+            session.invocation_observations.clear()
             if session.intent == "sleep":
                 await self.sample_sleep(session)
             for _mail_id, future in tuple(session.interaction_waiters):

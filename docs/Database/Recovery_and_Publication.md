@@ -83,6 +83,18 @@ The journal and manifest let a later startup reconcile a process exit between th
 
 An accepted publication decision supplies evidence for choosing the complete generation instead of guessing from whichever directories happen to exist.
 
+Permanent Agent deletion checks retained references and journals the intended private directory removal.
+
+The retiring identity is reserved from the reference check through directory cleanup, covering new team references and registration of the same Agent ID.
+
+Before the namespace journal is created, SQLite records the operation's identity and the managed root containing the private library.
+
+Recovery can find the journal even if the database has no committed application configuration yet.
+
+The identity and library deletions have their own SQLite receipt, including when the Host has an open auto-save batch.
+
+If a process stops during deletion, reconciliation uses that receipt to finish removing the directory or settle the uncommitted intent.
+
 ## Failure Boundaries
 
 Validation or staging failure preserves the original manager and files.

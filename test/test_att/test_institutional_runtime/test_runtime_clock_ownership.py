@@ -19,6 +19,22 @@ class RuntimeClockOwnershipTests(ActivityTestCase):
         self.root.llm_client = client
         self.manager.register_llm_client("health-clock", client)
 
+    async def test_invocation_time_preserves_accepted_admission_after_a_wall_clock_rollback(self):
+        self.root = Agent("DurableClock", "Worker", self.client)
+        self.manager = self.make_manager(self.root, durable=True)
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+        self.steps(idle())
+        with patch.object(self.manager._activity, "enqueue"):
+            admission = await self.manager.activate_agent(self.root.agent_id)
+        self.clock._wall -= 30
+        self.manager._activity.enqueue(self.manager._activity.sessions[self.root.agent_id])
+        await self.wait(admission)
+        (opened,) = self.records("activity_invocations")
+        (accepted,) = self.records("activity_admissions")
+        self.assertEqual(opened.values["started_at"], accepted.values["accepted_at"])
+        await self.manager.flush_state()
+
     async def test_clock_can_be_bound_after_untimed_topology_setup(self):
         self.manager.create_agent_team(self.root)
         self.manager.register_runtime_clock(self.clock)

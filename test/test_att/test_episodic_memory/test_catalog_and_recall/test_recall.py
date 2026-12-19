@@ -216,5 +216,25 @@ class TestCatalogAndRecall(EpisodicMemoryTestCase):
         self.assertIn(card.memory_id, business_calls[-1]["system_instruction"])
         self.assertIn("Use the verified result.", business_calls[-1]["system_instruction"])
 
+    async def test_recall_delivered_after_budget_yield_can_be_explicitly_retained(self):
+        source = "Revisit the source after the experiment."
+        await interact_and_idle(self.manager, self.agent, source, team=self.team)
+        await self.manager.flush_memory_indexing()
+        card = next(iter(self.manager._memory.cards.values()))
+        self.manager.config.activity.model_requests_per_invocation = 1
+        self.client.responses = [
+            f"Action: recall_memory(memory_id={card.memory_id!r})",
+            f"Action: keep_memory_in_context(memory_id={card.memory_id!r}, note='Review the source.')",
+            "Action: set_activity_intent(intent={'kind': 'idle'})",
+        ]
+        start = len(self.client.calls)
+        admission = await self.manager.activate_agent(self.agent.agent_id)
+        await asyncio.wait_for(self.manager.wait_for_activity_checkpoint(admission.admission_id, intent="idle"), 10)
+        calls = [item for item in self.client.calls[start:] if not item["require_json"]]
+        recalled = next(item for item in reversed(calls[1]["prompt"]) if item.get("source_execution_id"))
+        self.assertIn(source, recalled["content"])
+        (reference,) = self.manager._memory.references.values()
+        self.assertEqual((reference.memory_id, reference.note), (card.memory_id, "Review the source."))
+
 
 

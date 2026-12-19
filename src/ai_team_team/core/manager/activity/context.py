@@ -2,6 +2,7 @@
 
 import json
 
+from ai_team_team.core.memory.sanitization import TransientObservation, sanitize_working_context_message
 from ai_team_team.core.strategies.shared import (
     _append_agent_message,
     _append_transient_window_message,
@@ -10,6 +11,8 @@ from ai_team_team.core.strategies.shared import (
     _record_tool_result,
 )
 from ai_team_team.tool import render_tool_prompt
+
+from .values import PendingObservation, scope_fields
 
 
 class ContextMixin:
@@ -21,6 +24,10 @@ class ContextMixin:
         if not config.enable_memory_compression or len(agent.messages) <= limit + 2:
             return
         cut = len(agent.messages) - limit
+        if session.transient_delivery:
+            execution_ids = {observation.execution_id for observation in session.transient_delivery}
+            cut = min((index for index, message in enumerate(agent.messages[:cut])
+                       if message.get("source_execution_id") in execution_ids), default=cut)
         while cut > 1 and agent.messages[cut].get("role") in {"tool", "function"}:
             cut -= 1
         if cut <= 2:
@@ -157,6 +164,16 @@ class ContextMixin:
             else:
                 placeholder = "[transient tool result omitted]"
             _append_transient_window_message(agent, message, team, placeholder=placeholder)
+            if not result.failed and result._execution_id is not None:
+                recall = None
+                if result.name == "recall_memory" and tools[result.name]._builtin:
+                    payload = json.loads(result.content)
+                    memory_id = payload.get("memory_id")
+                    if memory_id in self.manager._memory._recalled_by_invocation.get(session.invocation_id, ()):
+                        recall = memory_id, payload["segment_version"]
+                observation = PendingObservation(result._execution_id, message["content"], recall)
+                session.invocation_observations[observation.execution_id] = observation
+                session.new_transient_observations.append(observation)
         else:
             self.append(
                 session,
@@ -166,3 +183,46 @@ class ContextMixin:
             )
         if result._chat_read_acknowledgement is not None and not result.failed:
             session.pending_chat_read_acknowledgements.append(result._chat_read_acknowledgement)
+
+    def capture_transient_input(self, session, prompt):
+        """Keep successful observations out of provider kwargs until dispatch authorizes them."""
+        candidates = (*session.invocation_observations.values(), *session.transient_delivery)
+        messages = []
+        other_transient = False
+        for message in prompt:
+            if isinstance(message, TransientObservation):
+                if message.get("source_execution_id") in session.invocation_observations:
+                    message = sanitize_working_context_message(message)
+                else:
+                    other_transient = True
+            messages.append(message)
+        return messages, candidates, other_transient
+
+    def transient_prompt(self, session, prompt, observations, *, eligible=None):
+        """Project the authorized observations over their existing protocol messages."""
+        if not observations:
+            return prompt, ()
+        by_execution = {item.execution_id: item for item in observations}
+        owner = self.require_agent(session.agent_id)
+        scope = scope_fields(session.scope)
+        result, presented = [], []
+        for message in prompt:
+            item = by_execution.pop(message.get("source_execution_id"), None)
+            if item is not None:
+                execution = self.manager._records.index.get(("executions", (item.execution_id,)))
+                allowed = (
+                    execution is not None and execution.values["agent_id"] == session.agent_id
+                    and execution.values["runtime_generation"] == session.generation
+                    and execution.values["invocation_id"] == message.get("invocation_id")
+                    and execution.values["status"] == "completed"
+                    and (eligible is None or item.execution_id in eligible)
+                    and all(execution.values[field] == value for field, value in scope.items())
+                    and self.manager._executions.source_authorized(execution, owner, committing=True)
+                    and (item.recall is None or self.manager._memory.recall_delivery_allowed(owner, *item.recall))
+                )
+                if allowed:
+                    presented.append(item)
+                content = item.content if allowed else "[transient tool result expired before presentation]"
+                message = {**message, "content": content}
+            result.append(message)
+        return result, tuple(presented)

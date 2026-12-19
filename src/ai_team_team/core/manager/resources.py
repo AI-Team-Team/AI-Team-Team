@@ -7,7 +7,7 @@ from typing import Any
 from pathlib import Path
 from contextlib import contextmanager
 
-from ..exceptions import StateRestoreError, ToolPermissionError
+from ..exceptions import RuntimeAdmissionClosedError, StateRestoreError, ToolPermissionError
 
 
 @dataclass
@@ -104,13 +104,21 @@ class ResourceGate:
             raise RuntimeError("The managed resource belongs to an obsolete runtime generation.")
         if self.manager.libraries.get(library.lib_id) is not library:
             raise RuntimeError("The document library is no longer registered.")
-        if (Path(library.root_dir).parent / ".att-publication.json").exists():
+        registry = self.manager._agent_registry
+        deletion = registry.deletion
+        if library.library_kind == "agent_private" and registry.is_deleting(library.owner_agent_id):
+            raise RuntimeAdmissionClosedError("The private library has an active deletion.")
+        root = Path(library.root_dir).parent
+        owns_deletion = deletion is not None and deletion.journal is not None and (
+            deletion.journal.owns_intent and deletion.journal.root == root
+        )
+        if not owns_deletion and (root / ".att-publication.json").exists():
             journal = getattr(self.manager, "_publication_journal", None)
             decision = self.manager._records.index.get(("publication_manifests", (journal.publication_id,))) if journal else None
             if decision is None or decision.values["status"] != "published" or decision.values["target_generation"] != self.generation:
                 raise RuntimeError("An unresolved publication must be recovered before managed resource access.")
         actor = self.manager._active_tool_agent.get()
-        if actor is not None and not accepted and actor.agent_id in self.manager._agent_registry.lifecycle_pending:
+        if actor is not None and not accepted and registry.lifecycle_in_progress(actor.agent_id):
             raise PermissionError("New resource operations are fenced during this owner's lifecycle transition.")
         if actor is not None and (self.manager._agents_by_id.get(actor.agent_id) is not actor or actor.lifecycle_state != "active"):
             raise PermissionError("The captured resource owner is no longer active.")

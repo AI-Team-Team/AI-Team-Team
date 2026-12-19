@@ -153,8 +153,8 @@ class FormationStateMixin:
         return eligible
 
     def _require_settled_founding_lifecycles(self, founders):
-        pending = self.manager._agent_registry.lifecycle_pending
-        if any(agent.agent_id in pending for agent in founders):
+        registry = self.manager._agent_registry
+        if any(registry.lifecycle_in_progress(agent.agent_id) for agent in founders):
             raise ValueError("A founding Agent has a pending lifecycle transition. Retry after it settles.")
 
     def _validate_founding_plan(self, request: TeamFormationRequest, eligible: list[Agent]):

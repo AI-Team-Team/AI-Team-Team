@@ -26,7 +26,7 @@ class TopologyService:
 
     def is_agent_pending(self, agent_id, *, include_lifecycle=True):
         """Staging membership never grants a new person's runtime authority."""
-        return (include_lifecycle and agent_id in self.manager._agent_registry.lifecycle_pending) or any(getattr(team, "_publication_pending", False)
+        return (include_lifecycle and self.manager._agent_registry.lifecycle_in_progress(agent_id)) or any(getattr(team, "_publication_pending", False)
             and agent_id in getattr(team, "_provisional_agent_ids", ())
             for team in self.manager.teams.values())
 

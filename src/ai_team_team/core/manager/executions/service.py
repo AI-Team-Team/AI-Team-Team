@@ -136,7 +136,8 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
         parent = self.manager._records.index.get(("executions", (self.manager._active_tool_invocation_id.get(),))) if session is not None else None
         call_id = parent.values["call_id"] if parent is not None else None
         job = await self.admit(context, tool, (), arguments, call_id=call_id,
-                               visibility="explicit_background", description=description, labels=labels)
+                               visibility="explicit_background", description=description, labels=labels,
+                               redact_input=session is not None and session.transient_input_presented)
         return self.handle(job)
 
     def handle(self, job):
@@ -158,7 +159,8 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
             return await self.execute_coordinated(session, tool, args, kwargs, call_id=call_id)
         try:
             context = ExecutionContext(session.agent_id, session.invocation_id, session.generation, session.scope)
-            job = await self.admit(context, tool, args, kwargs, call_id=call_id)
+            job = await self.admit(context, tool, args, kwargs, call_id=call_id,
+                                   redact_input=session.transient_input_presented)
             return await self.observe(job)
         except (ToolError, PermissionError, FileNotFoundError) as error:
             result = ToolExecutor.failure_result(error, call_id=call_id, tool_name=name)
@@ -171,7 +173,8 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
         from ai_team_team.core.exceptions import ToolError
         context = ExecutionContext(session.agent_id, session.invocation_id, session.generation, session.scope)
         try:
-            job = await self.admit(context, tool, args, kwargs, call_id=call_id, enqueue=False)
+            job = await self.admit(context, tool, args, kwargs, call_id=call_id, enqueue=False,
+                                   redact_input=session.transient_input_presented)
             job.task = asyncio.current_task()
             try:
                 await self.run(job, coordinated=True)
@@ -247,7 +250,7 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
             self.wakeup.clear()
             blocked = []
             for job in tuple(self.ready):
-                if job.context.agent_id in self.manager._agent_registry.lifecycle_pending:
+                if self.manager._agent_registry.lifecycle_in_progress(job.context.agent_id):
                     continue
                 if job.cancellation_requested:
                     self.ready.remove(job)

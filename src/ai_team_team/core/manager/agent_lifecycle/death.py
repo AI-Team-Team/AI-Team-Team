@@ -50,6 +50,8 @@ async def _transition(manager, owner):
     registry = manager._agent_registry
     with manager._resources.topology_mutation():
         manager._activity.check_open()
+        if registry.is_deleting(owner):
+            raise ValueError("The Agent identity has an unsettled deletion.")
         generation = manager._resources.generation
         registry.lifecycle_pending.add(owner)
     committed = False

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ai_team_team import ATTConfig, ATTManager, Agent
+from ai_team_team.database.persistence.constants import AGENT_DELETION_INTENT_KEY
 from ai_team_team.database.persistence.store import reconciliation
 from test.test_att.test_agent_activity._support import idle
 from test.test_att.test_runtime_contracts._fixtures import ModelStep
@@ -27,6 +28,32 @@ class PublicationCrashBoundaryTests(unittest.IsolatedAsyncioTestCase):
             [sys.executable, "-m", module, *map(str, arguments)], cwd=root, env=environment,
             capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(result.returncode, 73, result.stderr)
+
+    async def test_exit_before_first_deletion_receipt_recovers_the_managed_root(self):
+        manager, _, client = make_manager(self)
+        for phase in ("before_journal", "after_journal"):
+            with self.subTest(phase=phase):
+                workspace = Path(manager.config.workspace_root) / phase
+                path = workspace / "state.sqlite"
+                managed_root = workspace / ".att_doc_libs"
+                await self.child("test.reliability._publication_crash", "delete-agent", path, workspace, phase)
+                journal = managed_root / ".att-publication.json"
+                self.assertEqual(journal.exists(), phase == "after_journal")
+                (source,) = tuple(managed_root.glob("PDL-*/note.txt"))
+                with closing(sqlite3.connect(path)) as database:
+                    self.assertIsNone(database.execute("SELECT 1 FROM manager_config WHERE config_key='att_config'").fetchone())
+                    self.assertIsNotNone(database.execute("SELECT 1 FROM manager_config WHERE config_key=?",
+                                                          (AGENT_DELETION_INTENT_KEY,)).fetchone())
+                async with ATTManager(Agent("Successor", "Architect", client), ATTConfig(workspace_root=str(workspace)),
+                                      db_path=str(path)) as restarted:
+                    restarted.register_llm_client("fixture", client)
+                    await restarted._persistence.prepare_runtime(str(path))
+                    self.assertFalse(journal.exists())
+                    self.assertEqual(source.read_text(encoding="utf-8"), "Before the first commit")
+                    with closing(sqlite3.connect(path)) as database:
+                        self.assertIsNone(database.execute("SELECT 1 FROM manager_config WHERE config_key=?",
+                                                           (AGENT_DELETION_INTENT_KEY,)).fetchone())
+                    restarted.libraries[restarted.root_ai.private_doc_library_id].write_file("ready.txt", "Recovered")
 
     async def test_process_exit_between_library_swaps_rolls_back_every_original_directory(self):
         manager, path, client = make_manager(self)

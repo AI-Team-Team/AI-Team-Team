@@ -2,13 +2,14 @@
 
 import asyncio
 import contextvars
-import inspect
 import json
 import math
 import random
 from contextlib import asynccontextmanager
 from email.utils import parsedate_to_datetime
+from threading import Event
 
+from ai_team_team.core.adapters import HandlerClientAdapter
 from ai_team_team.core.exceptions import ModelProtocolError
 from ai_team_team.core.response import LLMResponse, ToolCall
 from ai_team_team.core.utils import (
@@ -18,7 +19,7 @@ from ai_team_team.core.utils import (
     _is_retryable_llm_error,
     _output_limit_parameter,
     _usage_field,
-    _invoke_sync_provider,
+    _invoke_provider,
 )
 from ai_team_team.database.persistence.records import freeze, thaw
 
@@ -111,14 +112,13 @@ class ModelRequestService:
 
             await settle_commit(asyncio.create_task(release()))
 
-    async def _call(self, client, kwargs):
+    async def _call(self, client, kwargs, prepare_dispatch):
         generate = getattr(client, "generate", client)
-        if inspect.iscoroutinefunction(generate):
-            return await generate(**kwargs)
-        result = await _invoke_sync_provider(generate, **kwargs)
-        return await result if inspect.isawaitable(result) else result
+        if isinstance(client, HandlerClientAdapter) and getattr(generate, "__func__", None) is HandlerClientAdapter.generate:
+            return await generate(**kwargs, _prepare_dispatch=prepare_dispatch)
+        return await _invoke_provider(generate, kwargs, prepare_dispatch=prepare_dispatch)
 
-    async def bounded_call(self, session, client, kwargs, timeout):
+    async def bounded_call(self, session, client, kwargs, timeout, prepare_dispatch):
         deadline = self.activity.clock.monotonic() + timeout
         previous = self.live.get(session.agent_id)
         if previous is not None and not previous.done():
@@ -131,8 +131,14 @@ class ModelRequestService:
         # A trusted adapter can inspect factual scope, but receives no tool
         # actor, personal admission, or inherited governance authority.
         provider_context.run(self.manager._active_team.set, self.activity.team_for(session))
+        request_context = contextvars.copy_context()
+        stopped = Event()
+
+        def prepare(prompt):
+            return request_context.run(prepare_dispatch, prompt, deadline, stopped)
+
         task = asyncio.create_task(
-            self._call(client, kwargs),
+            self._call(client, kwargs, prepare),
             context=provider_context,
             name=f"att-provider-{session.agent_id}",
         )
@@ -159,6 +165,7 @@ class ModelRequestService:
                 error = TimeoutError("The model response arrived after its admitted deadline.")
                 error.observed_response = result
                 raise error
+            stopped.set()
             task.cancel()
             await asyncio.sleep(0)
             error = TimeoutError("The model request exceeded its admitted local wait budget.")
@@ -170,6 +177,7 @@ class ModelRequestService:
                     error.request_sent = getattr(task.exception(), "request_sent", None)
             raise error
         except asyncio.CancelledError:
+            stopped.set()
             task.cancel()
             raise
         finally:
@@ -267,16 +275,23 @@ class ModelRequestService:
         deadline = start + policy.sequence_timeout_seconds
         if audit_profile is not None:
             deadline = min(
-                deadline, start + max(0, audit_profile["deadline"] - activity.clock.wall_time())
+                deadline, start + max(0, activity.audit_time_remaining(audit_profile))
             )
         earliest = None
         failure = None
+        captured_observations = ()
+        other_transient = False
+        if ordinary:
+            prompt, captured_observations, other_transient = activity.capture_transient_input(session, prompt)
         immutable_prompt = freeze(prompt)
         prompt_copy = await asyncio.to_thread(thaw, immutable_prompt)
         if system_instruction_factory is not None:
             system_instruction = system_instruction_factory()
+        estimated_prompt, eligible = activity.transient_prompt(
+            session, prompt_copy, captured_observations,
+        )
         input_tokens = await asyncio.to_thread(
-            _count_request_input_tokens, manager, alias, prompt_copy, system_instruction, tools
+            _count_request_input_tokens, manager, alias, estimated_prompt, system_instruction, tools
         )
         output_budget = _configured_output_limit(manager, alias)
         retries = policy.max_retries if maintenance_segment is None else 0
@@ -285,14 +300,18 @@ class ModelRequestService:
                 await activity.prepare_frame(session)
                 if system_instruction_factory is not None:
                     system_instruction = system_instruction_factory()
-                prompt_copy = await asyncio.to_thread(
-                    thaw, freeze(activity.require_agent(session.agent_id).messages)
+                retry_prompt, captured_observations, other_transient = activity.capture_transient_input(
+                    session, activity.require_agent(session.agent_id).messages,
+                )
+                prompt_copy = await asyncio.to_thread(thaw, freeze(retry_prompt))
+                estimated_prompt, eligible = activity.transient_prompt(
+                    session, prompt_copy, captured_observations,
                 )
                 input_tokens = await asyncio.to_thread(
                     _count_request_input_tokens,
                     manager,
                     alias,
-                    prompt_copy,
+                    estimated_prompt,
                     system_instruction,
                     tools,
                 )
@@ -361,6 +380,32 @@ class ModelRequestService:
             claim_id = None
             sent = False
             response = None
+            projected_handoff = ()
+            transient_presented = False
+            eligible_ids = frozenset(item.execution_id for item in eligible)
+
+            def prepare_dispatch(provider_prompt, provider_deadline, stopped):
+                nonlocal sent, projected_handoff, transient_presented
+                # Direct clients and built-in handlers reach this point inside
+                # the provider task or its synchronous worker, without another queue hop.
+                with manager._resources._lock, manager._snapshot_lock:
+                    if stopped.is_set():
+                        raise TimeoutError("The model request expired before provider dispatch.")
+                    self.check_request(session, maintenance_segment, audit_profile,
+                                       auxiliary_invocation=auxiliary_invocation)
+                    projected, presented = activity.transient_prompt(
+                        session, provider_prompt, captured_observations, eligible=eligible_ids,
+                    )
+                    if stopped.is_set() or activity.clock.monotonic() >= provider_deadline:
+                        raise TimeoutError("The model request expired before provider dispatch.")
+                    if ordinary:
+                        presented_ids = {item.execution_id for item in presented}
+                        projected_handoff = tuple(item for item in session.transient_delivery if item.execution_id in presented_ids)
+                        session.transient_delivery = ()
+                        transient_presented = other_transient or bool(presented)
+                    sent = True
+                return projected
+
             try:
                 self.check_request(session, maintenance_segment, audit_profile, auxiliary_invocation=auxiliary_invocation)
                 claim_id = await manager.token_budget.reserve_request(
@@ -430,8 +475,7 @@ class ModelRequestService:
                     timeout = min(timeout, remaining_now)
                     if tracks_availability:
                         session.availability = "waiting_model"
-                    sent = True
-                    response = await self.bounded_call(session, client, kwargs, timeout)
+                    response = await self.bounded_call(session, client, kwargs, timeout, prepare_dispatch)
                     self.check_request(session, maintenance_segment, audit_profile,
                                        received=True, auxiliary_invocation=auxiliary_invocation)
                 if isinstance(response, str):
@@ -469,8 +513,18 @@ class ModelRequestService:
                 if tracks_availability:
                     session.last_request_id = request_id
                     session.availability = "ready"
+                if transient_presented:
+                    session.transient_input_presented = True
+                    manager._memory.accept_recall_delivery(
+                        session.invocation_id, {item.recall[0] for item in projected_handoff if item.recall is not None}
+                    )
                 return response
             except BaseException as error:
+                if transient_presented:
+                    if getattr(error, "request_sent", None) is False and response is None:
+                        session.transient_delivery = projected_handoff
+                    else:
+                        session.transient_input_presented = True
                 # Cancellation may have arrived after a claim committed but before
                 # reserve_request returned its identity to this observer.
                 if claim_id is None:
@@ -630,7 +684,7 @@ class ModelRequestService:
                 or not any(agent.agent_id == session.agent_id for agent in team.members)
             ):
                 raise asyncio.CancelledError("The scoped audit request is no longer eligible.")
-            if audit_profile["deadline"] <= self.activity.clock.wall_time():
+            if self.activity.audit_time_remaining(audit_profile) <= 0:
                 raise TimeoutError("The audit request deadline has elapsed.")
             return
         if segment is None:

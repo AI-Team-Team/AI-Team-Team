@@ -331,6 +331,11 @@ class StateCoordinator:
 
     def _submit_dirty_state(self, dirty: Dict[str, Any]) -> None:
         with self.manager._snapshot_lock:
+            deletion = self.manager._agent_registry.deletion
+            if deletion is not None:
+                dirty = deletion.defer_autosave(dirty)
+                if not self._dirty_state_has_changes(dirty):
+                    return
             try:
                 self.manager._state_version += 1
                 snapshot = self.manager._capture_state_snapshot(dirty)

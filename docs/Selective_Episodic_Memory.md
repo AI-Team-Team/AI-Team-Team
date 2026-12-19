@@ -89,7 +89,7 @@ The following tools appear in the invocation-scoped tool view only while the fea
 
 - `search_memories(query=None, tags=None, team_id=None, invocation_id=None, limit=20, cursor=None)` returns only Agent-owned card metadata and provenance.
 - `recall_memory(memory_id, start_line=1, end_line=None, start_character=1, character_count=None, expected_segment_version=None)` returns a bounded historical-data observation from one active Agent-owned card.
-- `keep_memory_in_context(memory_id, note=None)` retains only a compact reference after the same card was recalled earlier in the current personal invocation.
+- `keep_memory_in_context(memory_id, note=None)` retains a compact reference to a card recalled or delivered in the current personal invocation.
 - `forget_memory(memory_id, reason=None)` hides the card and removes its retained references without modifying Journal events or source records.
 
 Recall content is prefixed as historical reference data rather than instructions.
@@ -100,9 +100,13 @@ Line and Unicode-character coordinates are one-based.
 A partial result returns `next_line`, `next_character`, and the immutable Segment digest as `segment_version`.
 The next call supplies those coordinates and `expected_segment_version`; this makes long single lines, Unicode, and multi-line content reachable without gaps or duplication and rejects a continuation if its source Segment changed.
 
-The recalled body is available only to the current invocation and is replaced in Working Context with `[Historical memory recalled: <memory_id>]` when that invocation ends.
+Working Context uses `[Historical memory recalled: <memory_id>]` when the invocation ends.
 
-A normal assistant answer derived from a recall remains part of the new personal invocation because it is new Agent output.
+If a scheduling budget ends the invocation before presentation, ATT can deliver the body in memory to the next authorized request of the same continuing Agent in the same scope.
+
+The delivered card is eligible for deliberate retention with `keep_memory_in_context` during that invocation.
+
+The runtime redacts ordinary assistant prose derived from the transient observation in saved history.
 
 Precise long-term material should be deliberately rewritten into the Agent's Private DocLib with `write_private_file` rather than retained as a large Working Context block.
 

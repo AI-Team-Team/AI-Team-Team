@@ -91,7 +91,9 @@ class HandlerClientAdapter:
         tools: Optional[List["Tool"]] = None,
         max_output_tokens: Optional[int] = None,
         temperature: float = 0.3,
-        require_json: bool = False
+        require_json: bool = False,
+        *,
+        _prepare_dispatch: Optional[Callable[..., Any]] = None,
     ) -> LLMResponse:
         try:
             sig = inspect.signature(self.handler)
@@ -123,11 +125,8 @@ class HandlerClientAdapter:
             ):
                 kwargs["max_output_tokens"] = max_output_tokens
 
-        from .utils import _invoke_sync_provider
-        res = (self.handler(**kwargs) if inspect.iscoroutinefunction(self.handler)
-               else await _invoke_sync_provider(self.handler, **kwargs))
-        if inspect.isawaitable(res):
-            res = await res
+        from .utils import _invoke_provider
+        res = await _invoke_provider(self.handler, kwargs, prepare_dispatch=_prepare_dispatch)
         
         if isinstance(res, LLMResponse):
             return res

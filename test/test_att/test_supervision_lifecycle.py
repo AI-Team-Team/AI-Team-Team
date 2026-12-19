@@ -270,10 +270,19 @@ class TestSupervisoryTeamLifecycle(ActivityTestCase):
         finally:
             remaining.set()
             await manager.wait_for_health_assessment(audit.audit_id)
+        with closing(sqlite3.connect(path)) as database:
+            database.execute("CREATE TEMP TABLE reversed_participants AS SELECT * FROM audit_participants ORDER BY position DESC")
+            database.execute("DELETE FROM audit_participants")
+            database.execute("INSERT INTO audit_participants SELECT * FROM reversed_participants ORDER BY position DESC")
+            database.commit()
+            self.assertEqual(database.execute("SELECT position FROM audit_participants ORDER BY rowid").fetchall(), [(2,), (1,), (0,)])
+            self.assertEqual(database.execute("PRAGMA foreign_key_check").fetchall(), [])
         await manager.load_state(path)
         self.assert_no_auditors()
         (summary,) = self.records("audit_evidence")
         self.assertEqual(summary.values["result"], "unknown")
+        run = next(row for row in self.records("audit_runs") if row.values["audit_id"] == audit.audit_id)
+        self.assertEqual(tuple(item["agent_id"] for item in summary.values["identity_snapshots"]), run.values["electorate"])
         (finding,) = self.records("audit_findings")
         self.assertEqual(summary.values["findings"]["members"], (finding.values,))
 

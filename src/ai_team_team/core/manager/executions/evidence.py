@@ -10,10 +10,17 @@ from .dispatch import digest
 
 class EvidenceMixin:
     async def admission_records(self, context, tool, args, kwargs, *, execution_id, call_id,
-                                visibility="foreground", description="", labels=(), sources=()):
+                                visibility="foreground", description="", labels=(), sources=(), redact_input=False):
         bound = tool._signature.bind(*thaw(args), **thaw(kwargs))
         private = _is_private_call(tool.name, dict(bound.arguments))
-        inputs = {"arguments": {} if private else {"args": thaw(args), "kwargs": thaw(kwargs)}, "transient": private}
+        transient = private or redact_input
+        if transient:
+            # The source identity is required to validate transitive result ownership on restore.
+            source = next((item for item in sources if item["kind"] == "execution_result"), None)
+            arguments = {"args": [], "kwargs": {"execution_id": source["execution_id"]}} if source is not None else {}
+        else:
+            arguments = {"args": thaw(args), "kwargs": thaw(kwargs)}
+        inputs = {"arguments": arguments, "transient": transient}
         input_digest = await asyncio.to_thread(digest, inputs)
         return (
             capture(self.manager, "executions", execution_id=execution_id, agent_id=context.agent_id,
@@ -23,7 +30,8 @@ class EvidenceMixin:
                 created_at=self.clock.wall_time(), call_id=call_id,
                 contract_snapshot={**tool.execution_contract.model_dump(mode="json"), "executor": tool.executor,
                                    "result_storage": tool.result_storage},
-                metadata={"description": description, "labels": list(labels), "origin": "model" if context.invocation_id else "host"},
+                metadata={"description": "" if redact_input else description, "labels": [] if redact_input else list(labels),
+                          "origin": "model" if context.invocation_id else "host"},
                 source_references=sources),
             capture(self.manager, "execution_payloads", payload_id=f"INPUT-{execution_id}", agent_id=context.agent_id,
                 execution_id=execution_id, content_kind="input", content=inputs, digest=input_digest),

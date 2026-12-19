@@ -45,6 +45,16 @@ async def _invoke_sync_provider(function, **kwargs):
     return result
 
 
+async def _invoke_provider(function, kwargs, *, prepare_dispatch=None):
+    def invoke():
+        if prepare_dispatch is not None:
+            kwargs["prompt"] = prepare_dispatch(kwargs["prompt"])
+        return function(**kwargs)
+
+    result = invoke() if inspect.iscoroutinefunction(function) else await _invoke_sync_provider(invoke)
+    return await result if inspect.isawaitable(result) else result
+
+
 def _is_retryable_llm_error(error: BaseException) -> bool:
     """Classifies transient failures by type or explicit provider metadata."""
     if isinstance(

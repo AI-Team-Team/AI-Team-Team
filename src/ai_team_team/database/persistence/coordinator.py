@@ -205,6 +205,20 @@ class PersistenceCoordinator:
         await self.wait_for_export(db_path)
         return await self._store_call(db_path, self._read, reconcile)
 
+    async def record_agent_deletion_intent(self, db_path, publication_id, agent_id, root):
+        from .store.reconciliation import record_agent_deletion_intent
+
+        await self._store_call(db_path, lambda path: record_agent_deletion_intent(
+            self._store(path), publication_id, agent_id, root,
+        ), wait_pending=False)
+
+    async def clear_agent_deletion_intent(self, db_path, publication_id):
+        from .store.reconciliation import clear_agent_deletion_intent
+
+        await self._store_call(db_path, lambda path: clear_agent_deletion_intent(
+            self._store(path), publication_id,
+        ), wait_pending=False)
+
     async def receipt(self, db_path: str, operation_id: str, *, wait_pending: bool = True):
         """Look up an accepted operation after its caller lost the response."""
         def read(path):

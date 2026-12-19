@@ -12,6 +12,14 @@ from ..activity.values import capture, identifier
 from ..timing import wait_until
 
 
+def _audit_identity_snapshots(records, audit_id):
+    participants = sorted(
+        (row for row in records if row.table_name == "audit_participants" and row.values["audit_id"] == audit_id),
+        key=lambda row: row.values["position"],
+    )
+    return [thaw(row.values["identity_snapshot"]) for row in participants]
+
+
 class HealthAssessmentMixin:
     @staticmethod
     def unknown(reason, *, framework_status=OperationalStatus.UNKNOWN, framework_reason="Assessment was unavailable."):
@@ -39,7 +47,7 @@ class HealthAssessmentMixin:
         return AuditResult(status=status, reason="Complete predefined structured findings were aggregated by strict majority.",
             operational_status=operational, operational_reason="Runtime health is independent of the health conclusion.")
 
-    async def run_assessment(self, audit_id, team):
+    async def run_assessment(self, audit_id, team, profile):
         manager = self.manager
         result = self.unknown("The assessment did not produce a confirmed result.")
         failure = None
@@ -47,16 +55,15 @@ class HealthAssessmentMixin:
         row = manager._records.index[("audit_runs", (audit_id,))]
         try:
             await manager._records.commit((capture(manager, "audit_runs", audit_id=audit_id, status="running"),))
-            clock = manager._activity.clock
-            deadline = clock.monotonic() + max(0.0, row.values["deadline"] - clock.wall_time())
-            timer = asyncio.create_task(wait_until(clock, deadline), context=contextvars.Context())
+            timer = asyncio.create_task(wait_until(manager._activity.clock, profile["monotonic_deadline"]),
+                                        context=contextvars.Context())
             sessions = [await manager._activity.admit_auditor(member.agent_id, self.profiles[member.agent_id]) for member in team.members]
             while True:
                 findings = [item for item in manager._records.snapshot() if item.table_name == "audit_findings" and item.values["audit_id"] == audit_id]
                 if len(findings) == len(team.members):
                     result = self.aggregate(row, findings)
                     break
-                if clock.monotonic() >= deadline:
+                if manager._activity.audit_time_remaining(profile) <= 0:
                     result = self.unknown_for_run(row, "The total assessment deadline elapsed.")
                     break
                 if any(session.failure is not None or not session.active and not any(
@@ -97,9 +104,9 @@ class HealthAssessmentMixin:
         with manager._resources.settlement():
             await manager._activity.stop_auditors(audit_id)
             run = manager._records.index[("audit_runs", (audit_id,))]
-            findings = [thaw(row.values) for row in manager._records.snapshot() if row.table_name == "audit_findings" and row.values["audit_id"] == audit_id]
-            identities = [thaw(row.values["identity_snapshot"]) for row in manager._records.snapshot()
-                          if row.table_name == "audit_participants" and row.values["audit_id"] == audit_id]
+            retained = manager._records.snapshot()
+            findings = [thaw(row.values) for row in retained if row.table_name == "audit_findings" and row.values["audit_id"] == audit_id]
+            identities = _audit_identity_snapshots(retained, audit_id)
             records = (capture(manager, "audit_runs", audit_id=audit_id,
                 status="unknown" if result.status is AuditStatus.UNKNOWN else "completed"),
                 capture(manager, "audit_evidence", audit_id=audit_id,
@@ -138,8 +145,7 @@ class HealthAssessmentMixin:
                     result = self.unknown_for_run(row, "The previous process ended before this assessment finished.")
                     audit_id = row.values["audit_id"]
                     retained = manager._records.snapshot()
-                    identities = [thaw(item.values["identity_snapshot"]) for item in retained
-                        if item.table_name == "audit_participants" and item.values["audit_id"] == audit_id]
+                    identities = _audit_identity_snapshots(retained, audit_id)
                     findings = [thaw(item.values) for item in retained
                         if item.table_name == "audit_findings" and item.values["audit_id"] == audit_id]
                     await manager._records.commit((capture(manager, "audit_runs", audit_id=row.values["audit_id"], status="interrupted"),

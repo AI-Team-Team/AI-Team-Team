@@ -49,13 +49,14 @@ def directory_digest(staged, *, synchronize=False):
 class PublicationJournal:
     """Durable intent precedes the first rename; reconciliation is repeatable."""
 
-    def __init__(self, managed_root, publication_id):
+    def __init__(self, managed_root, publication_id, *, deleted_agent_id=None):
         self.root = Path(managed_root).resolve()
         self.publication_id = publication_id
         self.path = self.root / ".att-publication.json"
         self.entries = []
         self.database_path = None
         self.status = "prepared"
+        self.deleted_agent_id = deleted_agent_id
         self.lease = None
         self._intent_written = False
 
@@ -67,10 +68,14 @@ class PublicationJournal:
         if not self.owns_intent:
             raise StateRestoreError("Changing a publication requires its journal and namespace lease.")
 
-    def prepare(self, libraries, old_libraries):
-        self.lease = WriterLease(str(self.root / ".att-publication"))
+    def reserve_namespace(self):
+        if self.lease is None:
+            self.lease = WriterLease(str(self.root / ".att-publication"))
         if os.path.lexists(self.path):
-            raise StateRestoreError("An unresolved publication must be reconciled before another restore.")
+            raise StateRestoreError("An unresolved publication must be reconciled before another publication.")
+
+    def prepare(self, libraries, old_libraries):
+        self.reserve_namespace()
         for lib_id in sorted(set(libraries) | set(old_libraries)):
             final = self.root / lib_id
             if final.parent != self.root or final.is_symlink():
@@ -90,8 +95,11 @@ class PublicationJournal:
         descriptor, temporary = tempfile.mkstemp(prefix=".att-publication-write-", dir=self.root)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump({"publication_id": self.publication_id, "database_path": self.database_path,
-                           "status": self.status, "entries": self.entries}, stream, sort_keys=True)
+                data = {"publication_id": self.publication_id, "database_path": self.database_path,
+                        "status": self.status, "entries": self.entries}
+                if self.deleted_agent_id is not None:
+                    data["deleted_agent_id"] = self.deleted_agent_id
+                json.dump(data, stream, sort_keys=True)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
@@ -113,9 +121,10 @@ class PublicationJournal:
             return None
         except (ValueError, UnicodeError) as exc:
             raise StateRestoreError("Invalid publication journal encoding.") from exc
-        if not isinstance(data, dict) or set(data) != {"publication_id", "database_path", "status", "entries"}:
+        required = {"publication_id", "database_path", "status", "entries"}
+        if not isinstance(data, dict) or set(data) - {"deleted_agent_id"} != required:
             raise StateRestoreError("Invalid publication journal structure.")
-        journal = cls(root, data["publication_id"])
+        journal = cls(root, data["publication_id"], deleted_agent_id=data.get("deleted_agent_id"))
         if type(journal.publication_id) is not str or len(journal.publication_id) != 32 or any(character not in "0123456789abcdef" for character in journal.publication_id):
             raise StateRestoreError("Invalid publication identity.")
         journal.entries = data["entries"]
@@ -144,6 +153,13 @@ class PublicationJournal:
                 raise StateRestoreError("Invalid publication staging reference.")
             if type(entry["existed"]) is not bool:
                 raise StateRestoreError("Invalid publication existence evidence.")
+        if "deleted_agent_id" in data and (
+            type(journal.deleted_agent_id) is not str or not journal.deleted_agent_id
+            or journal.database_path is None or len(journal.entries) != 1
+            or Path(journal.entries[0]["final"]).name != f"PDL-{journal.deleted_agent_id}"
+            or journal.entries[0]["staged"] is not None
+        ):
+            raise StateRestoreError("Invalid private library deletion evidence.")
         if lease is not None and lease.db_path != str(root / ".att-publication"):
             raise StateRestoreError("The publication journal has a different namespace lease.")
         journal.lease = lease

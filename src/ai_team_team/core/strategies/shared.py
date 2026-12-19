@@ -120,9 +120,9 @@ def _append_transient_window_message(
     agent.append_message(observation, capture_content=False)
 
 
-def _privacy_safe_agent_output(agent: Agent, value: Any) -> str:
+def _privacy_safe_agent_output(agent: Agent, value: Any, *, transient_input_presented=False) -> str:
     """Redacts callback/log output derived from a private model window."""
-    if any(isinstance(message, TransientObservation) for message in agent.messages):
+    if transient_input_presented or any(isinstance(message, TransientObservation) for message in agent.messages):
         return "[private-derived agent output redacted]"
     return str(value)
 
@@ -139,7 +139,7 @@ def _scrub_private_window_messages(agent: Agent) -> None:
 
 
 def _redact_private_tool_calls(
-    tool_calls: List[Dict[str, Any]],
+    tool_calls: List[Dict[str, Any]], *, redact_arguments=False,
 ) -> List[Dict[str, Any]]:
     """Removes private file bodies from structured assistant messages."""
     sanitized = []
@@ -150,7 +150,7 @@ def _redact_private_tool_calls(
         if isinstance(function, dict):
             name = function.get("name", name)
         arguments = function.get("arguments", {}) if isinstance(function, dict) else item.get("arguments", {})
-        if _is_private_call(name, arguments):
+        if redact_arguments or _is_private_call(name, arguments):
             if isinstance(function, dict):
                 safe_function = dict(function)
                 safe_function["arguments"] = {"private_payload": "redacted"}

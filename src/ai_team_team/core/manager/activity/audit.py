@@ -1,6 +1,7 @@
 """Restricted audit persistence profile over the same scheduler and runner."""
 
 import asyncio
+import math
 
 from ai_team_team.core.activity.contracts import AgentTeamScope
 from ai_team_team.core.exceptions import ToolPermissionError
@@ -10,6 +11,17 @@ from .values import Session, capture, identifier
 
 
 class AuditActivityMixin:
+    def audit_time_remaining(self, profile):
+        return profile["monotonic_deadline"] - self.clock.monotonic()
+
+    def audit_event_time(self, profile):
+        remaining = self.audit_time_remaining(profile)
+        if remaining <= 0:
+            raise TimeoutError("The total health-assessment deadline elapsed.")
+        start, end = profile["created_at"], profile["deadline"]
+        # Map live elapsed time into the wall-clock interval captured at admission.
+        return max(start, min(end - remaining, math.nextafter(end, start)))
+
     def require_audit_profile(self, agent_id):
         profile = self.manager.supervisor.profiles.get(agent_id)
         team = self.manager.teams.get(profile["temporary_team_id"]) if profile else None
@@ -27,7 +39,7 @@ class AuditActivityMixin:
             self.check_open()
             if self.require_audit_profile(agent_id) is not profile:
                 raise ToolPermissionError("The registered audit profile changed before admission.")
-            if profile["deadline"] <= self.clock.wall_time():
+            if self.audit_time_remaining(profile) <= 0:
                 raise TimeoutError("The audit admission deadline elapsed.")
             session = Session(agent_id, identifier("AUDIT-ADMISSION"), self.generation,
                 scope=AgentTeamScope(team_id=profile["temporary_team_id"]), audit_profile=profile,

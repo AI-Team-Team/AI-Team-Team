@@ -75,6 +75,66 @@ class HealthAdmissionBoundaryTests(ActivityTestCase):
                 await asyncio.sleep(0)
         await wait_for_runtime(self.manager, running(), label="Assessment starts its total deadline")
 
+    async def test_wall_clock_rollback_cannot_precede_an_audit_run(self):
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+
+        class Client(HealthModelClient):
+            async def generate(inner, *args, **kwargs):
+                self.clock._wall = 995
+                return await super().generate(*args, **kwargs)
+
+        client = Client()
+        self.root.llm_client = client
+        self.manager.register_llm_client("backward-clock", client)
+        admission = await self.manager.request_health_assessment(HealthSubject(kind="att"), {"kind": "host"})
+        result = await self.manager.wait_for_health_assessment(admission.audit_id)
+        self.assertEqual(result.status, AuditStatus.HEALTHY)
+        self.assertEqual(len(self.records("audit_findings")), 3)
+        for finding in self.records("audit_findings"):
+            self.assertEqual(finding.values["created_at"], 1000)
+
+    async def test_rollback_before_the_worker_starts_cannot_extend_the_admitted_deadline(self):
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+        self.manager.config.health.audit_timeout_seconds = 60
+        client = HealthModelClient()
+        self.root.llm_client = client
+        self.manager.register_llm_client("late-worker", client)
+        start = self.manager.supervisor.start_assessment
+
+        def start_late(*args):
+            self.clock._wall -= 120
+            self.clock.advance(61)
+            start(*args)
+
+        with patch.object(self.manager.supervisor, "start_assessment", start_late):
+            admission = await self.manager.request_health_assessment(HealthSubject(kind="att"), {"kind": "host"})
+        result = await self.manager.wait_for_health_assessment(admission.audit_id)
+        self.assertEqual(result.status, AuditStatus.UNKNOWN)
+        self.assertFalse(self.records("audit_model_requests"))
+        self.assertFalse(self.records("audit_findings"))
+
+    async def test_forward_wall_correction_does_not_end_a_live_audit(self):
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+        self.manager.config.health.audit_timeout_seconds = 60
+        client = HealthModelClient()
+        self.root.llm_client = client
+        self.manager.register_llm_client("forward-clock", client)
+        start = self.manager.supervisor.start_assessment
+
+        def adjust_wall_before_start(*args):
+            self.clock._wall += 61
+            self.clock.advance(5)
+            start(*args)
+
+        with patch.object(self.manager.supervisor, "start_assessment", adjust_wall_before_start):
+            admission = await self.manager.request_health_assessment(HealthSubject(kind="att"), {"kind": "host"})
+        result = await self.manager.wait_for_health_assessment(admission.audit_id)
+        self.assertEqual(result.status, AuditStatus.HEALTHY)
+        self.assertEqual([finding.values["created_at"] for finding in self.records("audit_findings")], [1005] * 3)
+
     async def test_total_deadline_includes_waiting_for_common_scheduler_capacity(self):
         self.manager.register_runtime_clock(self.clock)
         self.manager.config.activity.max_concurrent_activities = 1

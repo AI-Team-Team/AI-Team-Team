@@ -96,14 +96,17 @@ class SupervisionService(HealthAssessmentMixin, HealthDetectionMixin, HealthInci
                     team = manager._team_creation.create_supervisory_team()
                 except (TypeError, ValueError, RuntimeError, OSError) as error:
                     raise HealthAssessmentUnavailable("The configured assessment team could not be provisioned.") from error
-                now = manager._activity.clock.wall_time()
+                clock = manager._activity.clock
+                timeout = manager.config.health.audit_timeout_seconds
+                monotonic_deadline = clock.monotonic() + timeout
+                now = clock.wall_time()
                 row = capture(manager, "audit_runs", audit_id=audit_id, **subject.record_fields(),
                     temporary_team_id=team.team_id, template={"preset": "supervisor_audit", "fingerprint": fingerprint,
                         "subject": subject.model_dump(mode="json"), "evidence": evidence,
                         "operational_mode": manager.config.operational_status_decision_mode,
                         "quota_policy": "shared_model_ledger"},
                     electorate=[agent.agent_id for agent in team.members], runtime_generation=manager._resources.generation,
-                    status="prepared", created_at=now, deadline=now + manager.config.health.audit_timeout_seconds, token_budget=0)
+                    status="prepared", created_at=now, deadline=now + timeout, token_budget=0)
                 records = [row]
                 for position, agent in enumerate(team.members):
                     try:
@@ -117,11 +120,11 @@ class SupervisionService(HealthAssessmentMixin, HealthDetectionMixin, HealthInci
                     await manager._records.commit(records, operation_id=operation_id)
                 finally:
                     if operation_id in manager._records.receipts:
-                        profile = thaw(row.values)
+                        profile = {**thaw(row.values), "monotonic_deadline": monotonic_deadline}
                         for member in team.members:
                             self.profiles[member.agent_id] = profile
                         self.changes[audit_id] = asyncio.Event()
-                        self.start_assessment(audit_id, team)
+                        self.start_assessment(audit_id, team, profile)
             return HealthAssessmentAdmission(audit_id=audit_id, status="ADMITTED", deadline=row.values["deadline"])
         except BaseException:
             if team is not None and operation_id not in manager._records.receipts:
@@ -131,8 +134,8 @@ class SupervisionService(HealthAssessmentMixin, HealthDetectionMixin, HealthInci
         finally:
             self.active_tasks.discard(admission_task)
 
-    def start_assessment(self, audit_id, team):
-        task = asyncio.create_task(self.run_assessment(audit_id, team), context=contextvars.Context(), name=f"att-audit-{audit_id}")
+    def start_assessment(self, audit_id, team, profile):
+        task = asyncio.create_task(self.run_assessment(audit_id, team, profile), context=contextvars.Context(), name=f"att-audit-{audit_id}")
         self.active_tasks.add(task)
         self.audit_tasks[audit_id] = task
         def finished(done):

@@ -35,7 +35,7 @@ from ai_team_team.database.models import (
     TeamProposalModel,
     team_members,
 )
-from ai_team_team.database.persistence.constants import STATE_SCHEMA_VERSION
+from ai_team_team.database.persistence.constants import AGENT_DELETION_INTENT_KEY, STATE_SCHEMA_VERSION
 from .governance_reader import read_governance_state
 from .records import read_records, validate_database
 
@@ -65,6 +65,7 @@ class StoreReadMixin:
             validate_database(session)
             config_map = {
                 row.config_key: row.config_value for row in session.query(ManagerConfigModel).all()
+                if row.config_key != AGENT_DELETION_INTENT_KEY
             }
             version = config_map.get("schema_version")
             if version != STATE_SCHEMA_VERSION:

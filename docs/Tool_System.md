@@ -199,7 +199,17 @@ An explicit `memory_capture="content"` opt-in permits a protected observation bo
 
 A foreground `result_storage="transient"` observation is available to the model during its invocation.
 
+If a scheduling budget ends the invocation before the result can be presented, ATT can deliver it in memory to the continuing Agent's next authorized provider request in the same scope.
+
+ATT rechecks access to the recorded source when the provider starts the request, including at the start of a synchronous generator handler.
+
+A pending delivery expires on a stop, scope change, cancellation, or lost authority.
+
 ATT substitutes a placeholder in durable Working Context snapshots, message history, and Journal evidence, even when the tool opts into content capture.
+
+After a model sees a transient observation, tool calls from that invocation still receive their original validated arguments for execution.
+
+Persistent Working Context and generic execution evidence redact those arguments, retaining the identifiers required to validate source references and tool exchanges.
 
 Operational callbacks receive metadata about the result.
 

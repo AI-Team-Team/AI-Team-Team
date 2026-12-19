@@ -36,6 +36,13 @@ class ScopeUnavailable(Exception):
     """End a complete invocation before admitting personal scope without AT authority."""
 
 
+@dataclass(frozen=True)
+class PendingObservation:
+    execution_id: str
+    content: str = field(repr=False)
+    recall: tuple[str, str] | None = None
+
+
 @dataclass
 class Session:
     agent_id: str
@@ -69,6 +76,10 @@ class Session:
     audit_finished: Any = None
     provider_owner_id: str | None = None
     provider_binding: tuple[str, Any] | None = None
+    new_transient_observations: list[PendingObservation] = field(default_factory=list, repr=False)
+    invocation_observations: dict[str, PendingObservation] = field(default_factory=dict, repr=False)
+    transient_delivery: tuple[PendingObservation, ...] = field(default=(), repr=False)
+    transient_input_presented: bool = False
 
 
 def capture(manager, table: str, **values) -> DomainRecord:

@@ -25,6 +25,8 @@ class RunnerMixin(ForegroundToolMixin):
         manager = self.manager
         agent = manager._agents_by_id.get(session.agent_id)
         tokens = []
+        next_delivery = ()
+        invocation_id = None
         try:
             self.check_generation(session)
             async with manager.agent_invocation(agent):
@@ -32,12 +34,13 @@ class RunnerMixin(ForegroundToolMixin):
                 # checkpoints, stay inside the same person's invocation guard.
                 try:
                     self.check_generation(session)
-                    session.invocation_id = identifier("INVOCATION")
+                    invocation_id = session.invocation_id = identifier("INVOCATION")
+                    session.transient_input_presented = False
                     tokens = [
                         (self.current, self.current.set(session)),
                         (manager._active_team, manager._active_team.set(self.team_for(session))),
                     ]
-                    await self.run_invocation(session, agent)
+                    next_delivery = await self.run_invocation(session, agent) or ()
                 except ScopeUnavailable:
                     await self.end_invocation(session)
                 except BaseException as error:
@@ -47,6 +50,7 @@ class RunnerMixin(ForegroundToolMixin):
                         raise
                 finally:
                     session.provider_binding = None
+                    manager._memory._recalled_by_invocation.pop(invocation_id, None)
                     _scrub_private_window_messages(agent)
                     self.manager._executions.scrub_transient_results(session.agent_id, session.invocation_id)
         except BaseException as error:
@@ -65,6 +69,9 @@ class RunnerMixin(ForegroundToolMixin):
                 )
             raise
         finally:
+            session.transient_delivery = next_delivery if session.active and not self.closing else ()
+            session.new_transient_observations.clear()
+            session.invocation_observations.clear()
             for variable, token in reversed(tokens):
                 variable.reset(token)
             session.running = False
@@ -121,6 +128,7 @@ class RunnerMixin(ForegroundToolMixin):
         manager = self.manager
         if session.audit_profile is None:
             async with self.lock:
+                admission = manager._records.index[("activity_admissions", (session.admission_id,))]
                 invocation = capture(
                     manager,
                     "activity_invocations",
@@ -130,7 +138,7 @@ class RunnerMixin(ForegroundToolMixin):
                     runtime_generation=session.generation,
                     **scope_fields(session.scope),
                     context_version=session.context_version,
-                    started_at=self.clock.wall_time(),
+                    started_at=max(self.clock.wall_time(), admission.values["accepted_at"]),
                     interrupted=0,
                 )
                 await self.commit(session, (invocation, self.marker(session)))
@@ -160,6 +168,7 @@ class RunnerMixin(ForegroundToolMixin):
         )
         batches = 0
         for _request_index in range(manager.config.activity.model_requests_per_invocation):
+            session.new_transient_observations.clear()
             self.check_generation(session)
             tools = manager.get_available_tools(self.team_for(session), agent)
             if session.audit_profile is not None:
@@ -211,7 +220,8 @@ class RunnerMixin(ForegroundToolMixin):
                 break
             if batches >= manager.config.activity.tool_batches_per_invocation:
                 break
-        await self.end_invocation(session)
+        budget_yield = session.pending_intent is None and session.pending_scope is None
+        return await self.end_invocation(session, budget_yield=budget_yield)
 
     async def native_response(self, session, response, tools, *, scope_lost=False):
         agent = self.require_agent(session.agent_id)
@@ -225,12 +235,16 @@ class RunnerMixin(ForegroundToolMixin):
         await self.manager.supervisor.observe_model(session, valid=True)
         message = {
             "role": "assistant",
-            "content": _privacy_safe_agent_output(agent, response.text or ""),
+            "content": _privacy_safe_agent_output(
+                agent, response.text or "", transient_input_presented=session.transient_input_presented
+            ),
         }
         if calls:
             if any(_is_private_call(call.name, call.arguments) for call in calls):
                 message["content"] = "[private tool payload redacted]"
-            message["tool_calls"] = _redact_private_tool_calls([call.to_dict() for call in calls])
+            message["tool_calls"] = _redact_private_tool_calls(
+                [call.to_dict() for call in calls], redact_arguments=session.transient_input_presented,
+            )
         self.append(session, message, capture_content=not calls)
         async with self.lock:
             await self.checkpoint(
@@ -286,7 +300,9 @@ class RunnerMixin(ForegroundToolMixin):
         agent = self.require_agent(session.agent_id)
         has_action = has_text_action(text)
         action = failure = None
-        content = _privacy_safe_agent_output(agent, text)
+        content = _privacy_safe_agent_output(
+            agent, text, transient_input_presented=session.transient_input_presented
+        )
         if has_action:
             try:
                 action = parse_text_action(text)
@@ -371,7 +387,7 @@ class RunnerMixin(ForegroundToolMixin):
                     session.invocation_id or session.last_checkpoint_invocation_id,
                 ))
 
-    async def end_invocation(self, session):
+    async def end_invocation(self, session, *, budget_yield=False):
         if session.audit_profile is not None:
             return await self.finish_audit_invocation(session)
         async with self.lock:
@@ -435,6 +451,7 @@ class RunnerMixin(ForegroundToolMixin):
             self.finish_boundary(session)
         if session.intent in {"idle", "sleep"}:
             await self.manager.supervisor.release_claims(session.agent_id)
+        return tuple(session.new_transient_observations) if budget_yield and session.active else ()
 
     def finish_boundary(self, session):
         segment_id = getattr(session, "pending_segment_id", None)

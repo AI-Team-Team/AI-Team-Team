@@ -90,6 +90,10 @@ The predefined electorate is retained before auditor execution begins.
 
 The total deadline defaults to `health.audit_timeout_seconds=600`, starts at admission, and includes scheduler queueing, provider waits, tool work, and communication.
 
+The live deadline uses the runtime's monotonic clock, so wall-clock corrections leave the admitted duration intact.
+
+Findings record elapsed time against the wall-clock interval captured at admission.
+
 It is independent of the 120-second parent-failover deadline.
 
 Late provider responses or finding tools cannot acquire authority after that deadline.

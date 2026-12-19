@@ -11,6 +11,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from ai_team_team import ATTConfig, ATTManager, Agent
 from ai_team_team.database.persistence.lease import WriterLease
@@ -65,8 +66,29 @@ async def before_notice(path, workspace):
     raise AssertionError("The recovery handoff exit did not occur.")
 
 
+async def before_first_deletion_receipt(path, workspace, phase):
+    client = UnusedClient()
+    manager = ATTManager(Agent("Root", "Architect", client), ATTConfig(workspace_root=workspace), db_path=path)
+    manager.register_llm_client("fixture", client)
+    prepare = PublicationJournal.prepare
+
+    def interrupt(journal, libraries, old_libraries):
+        if phase == "after_journal":
+            prepare(journal, libraries, old_libraries)
+        os._exit(73)
+
+    async with manager.suppress_auto_save():
+        owner = manager.register_agent(Agent("Draft", "Writer", client))
+        manager.libraries[owner.private_doc_library_id].write_file("note.txt", "Before the first commit")
+        with patch.object(PublicationJournal, "prepare", interrupt):
+            await manager.retire_agent(owner.agent_id, "delete", confirm_delete=True)
+    raise AssertionError("The deletion exit did not occur.")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "files":
         partial_files(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
+    elif sys.argv[1] == "delete-agent":
+        asyncio.run(before_first_deletion_receipt(sys.argv[2], sys.argv[3], sys.argv[4]))
     else:
         asyncio.run(before_notice(sys.argv[2], sys.argv[3]))

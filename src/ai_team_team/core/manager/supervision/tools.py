@@ -37,7 +37,7 @@ class AuditToolMixin:
                 row = capture(self.manager, "audit_chat_evidence", event_id=identifier("AUDIT-MESSAGE"),
                     audit_id=profile["audit_id"], scoped_agent_id=session.agent_id,
                     sequence=sequence, event_kind="send", findings={"message": message},
-                    created_at=self.manager._activity.clock.wall_time())
+                    created_at=self.manager._activity.audit_event_time(profile))
                 await self.manager._records.commit((row,), authority_check=current)
             return {"status": "PUBLISHED", "event_id": row.values["event_id"]}
 
@@ -62,7 +62,7 @@ class AuditToolMixin:
                 if set(finding.evidence_references) - allowed_refs:
                     raise ToolPermissionError("A finding cannot claim evidence outside the admitted assessment.")
                 row = capture(self.manager, "audit_findings", audit_id=profile["audit_id"],
-                    scoped_agent_id=session.agent_id, **payload, created_at=self.manager._activity.clock.wall_time())
+                    scoped_agent_id=session.agent_id, **payload, created_at=self.manager._activity.audit_event_time(profile))
                 try:
                     await self.manager._records.commit((row,), authority_check=current)
                 finally:

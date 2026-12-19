@@ -404,6 +404,20 @@ class MemoryCatalogMixin:
             truncated=truncated,
         )
 
+    def recall_delivery_allowed(self, owner, memory_id, segment_version):
+        with self._lock:
+            if not self.manager.config.episodic_memory.enabled:
+                return False
+            card = self.cards.get(memory_id)
+            if card is None or card.agent_id != owner.agent_id or card.status is not MemoryCardStatus.ACTIVE:
+                return False
+            segment = self.segments.get(card.segment_id)
+            return segment is not None and segment.content_sha256 == segment_version
+
+    def accept_recall_delivery(self, invocation_id, recalled):
+        if recalled:
+            self._recalled_by_invocation.setdefault(invocation_id, set()).update(recalled)
+
     async def keep(self, memory_id: str, note: Optional[str] = None) -> MemoryOperationResult:
         self._require_catalog_enabled()
         agent = self._require_active_agent()
@@ -413,7 +427,7 @@ class MemoryCatalogMixin:
         session = self.manager._activity.current.get()
         invocation_id = session.invocation_id if session is not None and session.agent_id == agent.agent_id else None
         if not invocation_id or memory_id not in self._recalled_by_invocation.get(invocation_id, set()):
-            raise ValueError("The memory must be recalled earlier in the current personal invocation.")
+            raise ValueError("The memory must be recalled or delivered in the current personal invocation.")
         retained_note = card.summary if note is None else note.strip()
         if not retained_note or len(retained_note) > 1000:
             raise ValueError("A retained memory note must contain 1 to 1000 characters.")

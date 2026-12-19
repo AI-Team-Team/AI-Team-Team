@@ -2,10 +2,11 @@
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from unittest.mock import patch
 
-from ai_team_team import LLMResponse, StateRestoreError
+from ai_team_team import Agent, LLMResponse, StateRestoreError, ToolCall
 from test.test_att.test_agent_activity._support import call, idle
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
 
@@ -13,6 +14,105 @@ from ._support import BackgroundTestCase, contract
 
 
 class ForegroundResultStorageTests(BackgroundTestCase):
+    async def test_fair_yield_carries_only_the_pending_observation_to_its_owner(self):
+        manager = self.manager
+        manager.config.activity.max_concurrent_activities = 1
+        manager.config.working_context_message_limit = 1
+        library = manager.libraries[self.root.private_doc_library_id]
+        for native, budget in ((True, "model_requests_per_invocation"), (False, "tool_batches_per_invocation")):
+            with self.subTest(native=native):
+                manager.config.tool_calling_mode = "native" if native else "react"
+                manager.config.activity.model_requests_per_invocation = 5
+                manager.config.activity.tool_batches_per_invocation = 5
+                setattr(manager.config.activity, budget, 1)
+                secret = f"ONE_DELIVERY_SECRET_{native}"
+                library.write_file("note.txt", secret)
+                peer = manager.register_agent(Agent(f"Peer{native}", "Reader", self.client))
+                action = call("read_private_file", {"path": "note.txt"}) if native else LLMResponse(
+                    text="Action: read_private_file(path='note.txt')"
+                )
+                first, delivered = AsyncBarrier(), AsyncBarrier()
+                start = len(self.client.requests)
+                self.client.steps.extend((
+                    ModelStep(action, first), ModelStep(idle(native=native)),
+                    ModelStep(LLMResponse(text=secret), delivered), ModelStep(idle(native=native)),
+                ))
+                owner = await manager.activate_agent(self.root.agent_id)
+                try:
+                    await first.wait_entered()
+                    other = await manager.activate_agent(peer.agent_id)
+                    first.release()
+                    await delivered.wait_entered()
+                    await self.wait(other)
+                    requests = self.client.requests[start:]
+                    self.assertIn(peer.agent_id, requests[1].system_instruction)
+                    self.assertNotIn(secret, repr(requests[1].prompt))
+                    self.assertIn(self.root.agent_id, requests[2].system_instruction)
+                    self.assertIn(secret, repr(requests[2].prompt))
+                    self.assertNotIn(secret, repr(self.root.messages))
+
+                    path = str(Path(self.workspace.name) / f"one-delivery-{native}.sqlite")
+                    await manager.save_state(path)
+                    with closing(sqlite3.connect(path)) as database:
+                        for table in ("agent_messages", "system_memory_events", "execution_payloads"):
+                            self.assertNotIn(secret, repr(database.execute(f"SELECT * FROM {table}").fetchall()))
+                finally:
+                    first.release()
+                    delivered.release()
+                await self.wait(owner)
+                await self.settle()
+                self.assertNotIn(secret, repr(self.client.requests[-1].prompt))
+                self.assertNotIn(secret, repr(self.root.message_history))
+
+    async def test_retained_result_authority_is_rechecked_after_waiting_for_dispatch(self):
+        manager = self.manager
+        manager.config.activity.model_requests_per_invocation = 1
+        secret = "PROTECTED_RESULT_WHILE_SOURCE_IS_READABLE"
+        manager.register_tool("external_result", func=lambda: secret, execution_contract=contract())
+        handle = await self.start("external_result")
+        await self.finish(handle)
+        ready = AsyncBarrier()
+        provider_slot = manager._activity.models.provider_slot
+
+        @asynccontextmanager
+        async def hold_delivery_slot(session, timeout):
+            async with provider_slot(session, timeout):
+                if session.transient_delivery:
+                    await ready.pause()
+                yield
+
+        with patch.object(manager._activity.models, "provider_slot", hold_delivery_slot):
+            self.steps(call("read_background_task_result", {"execution_id": handle.execution_id}), idle())
+            admission = await manager.activate_agent(self.root.agent_id)
+            try:
+                await ready.wait_entered()
+                manager.config.executions.retain_results_after_source_revocation = False
+            finally:
+                ready.release()
+            await self.wait(admission)
+        observation = next(item for item in self.client.requests[-1].prompt if item.get("source_execution_id"))
+        self.assertEqual(observation["tool_status"], "success")
+        self.assertEqual(observation["content"], "[transient tool result expired before presentation]")
+        self.assertNotIn(secret, repr(self.client.requests[-1].prompt))
+
+    async def test_same_batch_scope_change_ends_transient_delivery(self):
+        manager = self.manager
+        manager.config.activity.model_requests_per_invocation = 1
+        team = manager.bootstrap_agent_team(
+            self.root, existing_members=[self.root],
+            member_configs={"ScopeA": {"model": "fixture"}, "ScopeB": {"model": "fixture"}},
+        )
+        secret = "ORIGINAL_SCOPE_FILE_CONTENT"
+        manager.libraries[self.root.private_doc_library_id].write_file("scope.txt", secret)
+        self.steps(LLMResponse(tool_calls=[
+            ToolCall("read", "read_private_file", {"path": "scope.txt"}),
+            ToolCall("scope", "set_operation_scope", {"scope": {"kind": "agent_team", "team_id": team.team_id}}),
+        ]), idle())
+        admission = await manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+        self.assertIn(team.team_id, self.client.requests[-1].system_instruction)
+        self.assertNotIn(secret, repr(self.client.requests[-1].prompt))
+
     async def assert_transient_capture(self, *, native):
         secret = "INVOCATION_ONLY_OBSERVATION_私有正文"
         events = []

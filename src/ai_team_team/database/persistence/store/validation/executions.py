@@ -132,9 +132,14 @@ def validate_executions(rows, source, get, require):
                 require(set(content) == {"arguments", "transient"} and type(content["transient"]) is bool,
                         "invalid execution input envelope")
                 arguments = content["arguments"]
-                require(arguments == {} if content["transient"] else type(arguments) is dict
-                        and set(arguments) == {"args", "kwargs"} and type(arguments["args"]) is list and type(arguments["kwargs"]) is dict,
-                        "invalid or unredacted execution arguments")
+                if content["transient"]:
+                    original = result_sources.get(row["execution_id"])
+                    reference = {"args": [], "kwargs": {"execution_id": original}} if original is not None else {}
+                    require(arguments == reference, "transient execution input contains more than its required source identity")
+                else:
+                    require(type(arguments) is dict and set(arguments) == {"args", "kwargs"}
+                            and type(arguments["args"]) is list and type(arguments["kwargs"]) is dict,
+                            "invalid execution arguments")
     for row in rows["execution_observations"]:
         if row["attempt_id"]:
             require(get("execution_attempts", row["attempt_id"])["execution_id"] == row["execution_id"], "observation attempt mismatch")

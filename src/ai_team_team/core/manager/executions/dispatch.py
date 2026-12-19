@@ -63,8 +63,9 @@ class DispatchMixin:
                 sources = (*sources, {"kind": "external", "executor": tool.executor})
         return tuple(sorted(set(claims), key=lambda item: (item.namespace, item.resource_id, item.path, item.access, item.subtree))), sources
 
-    async def admit(self, context, tool, args, kwargs, *, call_id, visibility="foreground", description="", labels=(), enqueue=True):
-        if context.agent_id in self.manager._agent_registry.lifecycle_pending:
+    async def admit(self, context, tool, args, kwargs, *, call_id, visibility="foreground", description="", labels=(), enqueue=True,
+                    redact_input=False):
+        if self.manager._agent_registry.lifecycle_in_progress(context.agent_id):
             raise PermissionError("New execution admission is fenced during the owner's lifecycle transition.")
         tool = copy.copy(tool)
         owner = self.check(context, team_required=tool.execution_contract.required_scope == "agent_team")
@@ -81,7 +82,8 @@ class DispatchMixin:
         job = Job(execution_id, context, tool, args, kwargs,
                   call_id or identifier("MODEL-CALL" if context.invocation_id else "HOST-CALL"), claims, sources, retry)
         admission = await self.admission_records(context, tool, args, kwargs, execution_id=execution_id,
-            call_id=job.call_id, visibility=visibility, description=description, labels=labels, sources=sources)
+            call_id=job.call_id, visibility=visibility, description=description, labels=labels, sources=sources,
+            redact_input=redact_input)
         operation_id = identifier("EXECUTION-ADMISSION")
         try:
             await self.commit_admission(job, owner, admission, operation_id, enqueue=enqueue)
@@ -95,7 +97,7 @@ class DispatchMixin:
     async def commit_admission(self, job, owner, admission, operation_id, *, enqueue):
         context, tool, execution_id = job.context, job.tool, job.execution_id
         async with owner.lifecycle_lock, self.manager._activity.lock:
-            if owner.agent_id in self.manager._agent_registry.lifecycle_pending:
+            if self.manager._agent_registry.lifecycle_in_progress(owner.agent_id):
                 raise PermissionError("The owner's lifecycle changed before execution admission.")
             self.check(context, team_required=tool.execution_contract.required_scope == "agent_team")
             cooling = self.manager._records.index.get(("tool_cooldowns", (owner.agent_id, tool.name)))
@@ -151,7 +153,7 @@ class DispatchMixin:
                         return
 
                     async def before_attempt(index):
-                        if job.context.agent_id in self.manager._agent_registry.lifecycle_pending:
+                        if self.manager._agent_registry.lifecycle_in_progress(job.context.agent_id):
                             raise PermissionError("A new execution attempt cannot start during the owner's lifecycle transition.")
                         self.check(job.context, team_required=job.tool.execution_contract.required_scope == "agent_team")
                         current_claims, _sources = self.resolve_resources(job.context, job.tool, job.args, job.kwargs)

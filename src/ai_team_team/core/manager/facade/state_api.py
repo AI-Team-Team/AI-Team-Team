@@ -145,6 +145,7 @@ class StateAPI:
         try:
             async with self._runtime_gate:
                 await self._apply_state_snapshot(state)
+                self._agent_registry.finish_deletion_recovery(self._restore_source_path)
             recovered = True
         finally:
             await self._finish_restore_protection(new_source)
