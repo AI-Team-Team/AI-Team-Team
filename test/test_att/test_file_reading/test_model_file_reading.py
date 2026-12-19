@@ -345,6 +345,7 @@ class ModelFileReadingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["content"], "hello world")
         self.assertEqual(payload["token_count_method"], "registered_tokenizer")
         self.assertFalse(payload["estimated"])
+        self.assertEqual(self.manager.count_tokens("hello world hello", "exact"), 3)
 
     async def test_strict_mode_and_invalid_ranges_are_structured_failures(self):
         self.manager.config.file_read.tokenizer_fallback = "strict"

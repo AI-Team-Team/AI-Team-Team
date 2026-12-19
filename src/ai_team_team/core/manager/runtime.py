@@ -284,6 +284,10 @@ class RuntimeRegistry:
             tokenizer = Tokenizer.from_file(tokenizer_name_or_path)
         else:
             tokenizer = Tokenizer.from_pretrained(tokenizer_name_or_path)
+        # Tokenizers 1.x separates the editable configuration from the encoder.
+        compile_tokenizer = getattr(tokenizer, "compile", None)
+        if callable(compile_tokenizer):
+            tokenizer = compile_tokenizer()
         manager._tokenizer_cache[tokenizer_name_or_path] = tokenizer
         return tokenizer
 
