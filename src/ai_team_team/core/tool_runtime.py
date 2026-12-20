@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from .exceptions import (
     ATTException,
+    ResourceNotFoundError,
     RetryableToolError,
     RuntimeAdmissionClosedError,
     ToolArgumentError,
@@ -32,7 +33,7 @@ class ToolExecutor:
             status, kind = ToolResultStatus.INVALID_ARGUMENTS, error.error_kind or "argument_validation"
         elif isinstance(error, (ToolPermissionError, PermissionError)):
             status, kind = ToolResultStatus.DENIED, getattr(error, "error_kind", None) or "permission_denied"
-        elif isinstance(error, FileNotFoundError):
+        elif isinstance(error, (FileNotFoundError, ResourceNotFoundError)):
             status, kind = ToolResultStatus.BUSINESS_ERROR, "not_found"
         elif isinstance(error, ToolBusinessError):
             status, kind = ToolResultStatus.BUSINESS_ERROR, error.error_kind or "business_error"

@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from ai_team_team.core.exceptions import ResourceNotFoundError
 from ai_team_team.core.health import HealthSubject
 from ai_team_team.database.persistence.records import thaw
 
@@ -91,14 +92,20 @@ class HealthIncidentMixin:
             and (not pending_only or row.values["status"] != "acknowledged")
             and self.incident_access_allowed(row, actor, team, observe=True))
 
+    def require_incident(self, incident_id):
+        row = self.manager._records.index.get(("health_incidents", (incident_id,)))
+        if row is None:
+            raise ResourceNotFoundError(incident_id)
+        return row
+
     def inspect_incident(self, incident_id, actor=None):
-        row = self.manager._records.index[("health_incidents", (incident_id,))]
+        row = self.require_incident(incident_id)
         self.authorize_incident(row, actor, observe=True)
         return thaw(row.values)
 
     async def claim_incident(self, incident_id, actor=None):
         async with self.incident_lock:
-            row = self.manager._records.index[("health_incidents", (incident_id,))]
+            row = self.require_incident(incident_id)
             owner = self.authorize_incident(row, actor)
             if row.values["status"] == "acknowledged":
                 return {"status": "ALREADY_ACKNOWLEDGED", "incident_id": incident_id}
@@ -123,7 +130,7 @@ class HealthIncidentMixin:
         if type(occurrence_count) is not int or occurrence_count < 1:
             raise ValueError("Acknowledgement requires an explicit positive occurrence generation.")
         async with self.incident_lock:
-            row = self.manager._records.index[("health_incidents", (incident_id,))]
+            row = self.require_incident(incident_id)
             owner = self.authorize_incident(row, actor)
             evidence = thaw(row.values["evidence"])
             claim = evidence.get("claim")

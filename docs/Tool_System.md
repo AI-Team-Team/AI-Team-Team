@@ -143,9 +143,13 @@ Fast results and background handles can close the same exchange, while a later d
 
 In Text mode the parsed Action reaches the same execution service, so a different wire format supplies no alternate authorization or retry path.
 
-An argument failure supplies a correction observation before executor dispatch.
+Schema validation reports invalid arguments before executor dispatch.
 
-An actual execution failure supplies attempt evidence and the configured retry or cooldown behavior.
+The tool can also report invalid arguments after inspecting the requested source, such as a line number past the end of a chat message.
+
+Technical execution failures supply attempt evidence and the configured retry or cooldown behavior.
+
+A corrected call can proceed immediately after an argument error, permission denial, or business refusal.
 
 A framework cancellation or state-integrity failure revokes outstanding authority and retains interrupted evidence instead of manufacturing a normal successful result.
 

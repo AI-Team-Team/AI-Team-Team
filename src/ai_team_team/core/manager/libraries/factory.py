@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import uuid
 
+from ai_team_team.core.exceptions import LibraryIdentityConflictError
 from ai_team_team.doc_library import DocumentLibrary
 
 
@@ -34,7 +35,7 @@ class LibraryFactoryMixin:
                     manager._resources.authorize(team.doc_library, "write_file", ("/",))
                     target = os.path.join(managed, lib_id)
                     if lib_id in manager.libraries or os.path.lexists(target):
-                        raise FileExistsError("The reserved library identity is occupied.")
+                        raise LibraryIdentityConflictError("The reserved library identity is occupied.")
                     os.rename(staging, target)
                     library.root_dir = target
                     manager._resources.bind(library)

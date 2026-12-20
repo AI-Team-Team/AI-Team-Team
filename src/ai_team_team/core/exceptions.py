@@ -11,6 +11,14 @@ class TeamCreationLimitError(ValueError):
     """A valid formation cannot satisfy the Host's live creation limits."""
 
 
+class AgentTeamUnavailableError(ValueError):
+    """A team is unavailable for an operation that requires an active participant."""
+
+
+class LibraryIdentityConflictError(FileExistsError):
+    """The reserved identity for a new document library is occupied."""
+
+
 class LLMGenerationError(ATTException):
     """Raised when LLM generation fails after all retry attempts."""
     pass
@@ -38,6 +46,10 @@ class DatabaseOwnershipError(ATTException):
 
 class AmbiguousTeamContextError(ATTException):
     """Raised when a shared agent has no invocation-scoped team context."""
+
+
+class ResourceNotFoundError(KeyError):
+    """An explicit lookup found no managed resource with the requested identity."""
 
 
 class TransientLLMError(ATTException):

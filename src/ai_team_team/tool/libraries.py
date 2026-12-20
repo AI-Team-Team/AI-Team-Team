@@ -4,9 +4,11 @@ from typing import Annotated, Any, Dict, Optional
 
 from pydantic import Field
 
-from ..gated_reader import FileReadError, FileReadRangeError, FileReadResult
+from ..gated_reader import FileReadResult
 
 from ..core.exceptions import (
+    AgentTeamUnavailableError,
+    LibraryIdentityConflictError,
     ToolArgumentError,
     ToolBusinessError,
     ToolError,
@@ -14,12 +16,19 @@ from ..core.exceptions import (
 )
 from .context import _resolve_actual_team
 from .contract import Tool
+from .reading import classify_read_errors
 
 
 PositiveInt = Annotated[int, Field(ge=1)]
 
 
 def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
+    async def change_library_permission(owner, lib_id, path, target_team_id, permission):
+        try:
+            return await att_manager._library_service.change_permission(owner, lib_id, path, target_team_id, permission)
+        except AgentTeamUnavailableError as error:
+            raise ToolBusinessError(str(error), error_kind="team_unavailable") from error
+
     async def create_doc_library(name: str, description: str, is_public: bool = False) -> str:
         """Creates a new document library owned by the caller's team. Arguments: name (str), description (str), is_public (bool)"""
         if not att_manager:
@@ -29,7 +38,10 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
         if not caller_team:
             raise ToolPermissionError("The active AgentTeam could not be resolved.")
             
-        lib = await att_manager._library_service.create_team_library(caller_team, name, description, is_public)
+        try:
+            lib = await att_manager._library_service.create_team_library(caller_team, name, description, is_public)
+        except LibraryIdentityConflictError as error:
+            raise ToolBusinessError(str(error), error_kind="library_conflict") from error
         return f"Successfully created document library '{name}' with ID '{lib.lib_id}'."
 
     async def update_library_metadata(lib_id: str, description: Optional[str] = None, is_public: Optional[bool] = None) -> str:
@@ -69,14 +81,14 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
         """Grants permission ('READ' or 'WRITE') to a target team for a path in a library owned by the caller's team. Arguments: lib_id (str), path (str), target_team_id (str), permission (str)"""
         if not att_manager:
             raise ToolBusinessError("ATTManager is not available in tools context.")
-        if lib_id not in att_manager.libraries:
+        lib = att_manager.libraries.get(lib_id)
+        if lib is None:
             raise ToolBusinessError(f"Document library {lib_id!r} was not found.")
         if target_team_id not in att_manager.teams:
             raise ToolBusinessError(f"Target AgentTeam {target_team_id!r} was not found.")
         if permission not in {"READ", "WRITE"}:
             raise ToolArgumentError("permission must be 'READ' or 'WRITE'.")
             
-        lib = att_manager.libraries[lib_id]
         caller_team = _resolve_actual_team(caller_node, att_manager)
         if not caller_team or lib.owner_team_id != caller_team.team_id:
             raise ToolPermissionError(
@@ -87,17 +99,17 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             clean_path = att_manager.normalize_library_path(path)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        await att_manager._library_service.change_permission(caller_team, lib_id, clean_path, target_team_id, permission)
+        await change_library_permission(caller_team, lib_id, clean_path, target_team_id, permission)
         return f"Successfully granted '{permission}' permission for path '{clean_path}' in library '{lib_id}' to team '{target_team_id}'."
 
     async def revoke_library_permission(lib_id: str, path: str, target_team_id: str) -> str:
         """Revokes all permissions for a target team under a path in a library owned by the caller's team. Arguments: lib_id (str), path (str), target_team_id (str)"""
         if not att_manager:
             raise ToolBusinessError("ATTManager is not available in tools context.")
-        if lib_id not in att_manager.libraries:
+        lib = att_manager.libraries.get(lib_id)
+        if lib is None:
             raise ToolBusinessError(f"Document library {lib_id!r} was not found.")
             
-        lib = att_manager.libraries[lib_id]
         caller_team = _resolve_actual_team(caller_node, att_manager)
         if not caller_team or lib.owner_team_id != caller_team.team_id:
             raise ToolPermissionError(
@@ -108,7 +120,7 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             clean_path = att_manager.normalize_library_path(path)
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
-        removed = await att_manager._library_service.change_permission(caller_team, lib_id, clean_path, target_team_id, None)
+        removed = await change_library_permission(caller_team, lib_id, clean_path, target_team_id, None)
         if removed:
             return f"Successfully revoked permissions for path '{clean_path}' in library '{lib_id}' for team '{target_team_id}'."
         return f"No permissions found for path '{clean_path}' in library '{lib_id}' for team '{target_team_id}'."
@@ -197,24 +209,17 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             )
             
         try:
-            return await att_manager.read_library_file(
-                caller_team.team_id,
-                lib_id,
-                path,
-                start_line,
-                end_line,
-                start_character,
-                character_count,
-                expected_file_version,
-            )
-        except FileReadRangeError as exc:
-            raise ToolArgumentError(
-                str(exc), error_kind=exc.error_kind
-            ) from exc
-        except FileReadError as exc:
-            raise ToolBusinessError(
-                str(exc), error_kind=exc.error_kind
-            ) from exc
+            with classify_read_errors():
+                return await att_manager.read_library_file(
+                    caller_team.team_id,
+                    lib_id,
+                    path,
+                    start_line,
+                    end_line,
+                    start_character,
+                    character_count,
+                    expected_file_version,
+                )
         except ToolError:
             raise
         except PermissionError as exc:
@@ -308,22 +313,15 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
         if not att_manager:
             raise ToolBusinessError("ATTManager is not available in tools context.")
         try:
-            return await att_manager.read_private_file(
-                path,
-                start_line,
-                end_line,
-                start_character,
-                character_count,
-                expected_file_version,
-            )
-        except FileReadRangeError as exc:
-            raise ToolArgumentError(
-                str(exc), error_kind=exc.error_kind
-            ) from exc
-        except FileReadError as exc:
-            raise ToolBusinessError(
-                str(exc), error_kind=exc.error_kind
-            ) from exc
+            with classify_read_errors():
+                return await att_manager.read_private_file(
+                    path,
+                    start_line,
+                    end_line,
+                    start_character,
+                    character_count,
+                    expected_file_version,
+                )
         except PermissionError as exc:
             raise ToolPermissionError(str(exc)) from exc
         except (OSError, ValueError) as exc:

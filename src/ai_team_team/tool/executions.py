@@ -3,9 +3,9 @@
 from typing import Any, Optional
 
 from ..core.activity.contracts import ToolExecutionContract
-from ..core.exceptions import ToolPermissionError, ToolArgumentError, ToolBusinessError
-from ..gated_reader import FileReadError, FileReadRangeError
+from ..core.exceptions import ToolPermissionError
 from .contract import Tool
+from .reading import classify_read_errors
 
 
 def build_execution_tools(manager):
@@ -33,13 +33,9 @@ def build_execution_tools(manager):
     async def read_background_task_result(execution_id: str, start_line: int = 1, end_line: Optional[int] = None,
                                          start_character: int = 1, character_count: Optional[int] = None,
                                          expected_file_version: Optional[str] = None):
-        try:
+        with classify_read_errors():
             return await service.read_result(execution_id, actor=owner(), start_line=start_line, end_line=end_line,
                 start_character=start_character, character_count=character_count, expected_file_version=expected_file_version)
-        except FileReadRangeError as error:
-            raise ToolArgumentError(str(error), error_kind=error.error_kind) from error
-        except FileReadError as error:
-            raise ToolBusinessError(str(error), error_kind=error.error_kind) from error
 
     async def cancel_background_task(execution_id: str):
         return await service.request_cancel(execution_id, actor=owner())

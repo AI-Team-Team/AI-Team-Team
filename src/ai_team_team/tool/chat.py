@@ -4,6 +4,7 @@ from typing import Literal, Optional
 
 from ..core.exceptions import ToolPermissionError
 from .contract import Tool
+from .reading import classify_read_errors
 
 
 def build_chat_tools(manager, *, team_scope=False):
@@ -37,9 +38,10 @@ def build_chat_tools(manager, *, team_scope=False):
     async def read_chat_message(message_id: str, version: Optional[int] = None, start_line: int = 1,
                                 end_line: Optional[int] = None, start_character: int = 1,
                                 character_count: Optional[int] = None, expected_file_version: Optional[str] = None):
-        return await manager.read_chat_message(message_id, actor=actor(), version=version, start_line=start_line,
-            end_line=end_line, start_character=start_character, character_count=character_count,
-            expected_file_version=expected_file_version)
+        with classify_read_errors():
+            return await manager.read_chat_message(message_id, actor=actor(), version=version, start_line=start_line,
+                end_line=end_line, start_character=start_character, character_count=character_count,
+                expected_file_version=expected_file_version)
 
     async def edit_chat_message(message_id: str, markdown: str):
         return await manager.edit_chat_message(message_id, markdown, actor=actor())

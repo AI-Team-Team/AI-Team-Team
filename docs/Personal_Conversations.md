@@ -81,6 +81,10 @@ Reading an eligible earlier revision cannot clear a later unread revision or era
 
 A failed or stale read returns no body and does not create a read receipt.
 
+The model-facing tool reports invalid coordinates as `invalid_file_range` and a changed source version as `file_version_changed`.
+
+A corrected read can be attempted immediately.
+
 Personal-runtime reads settle with their tool observations, while a Host read cancelled before returning compensates its own unreturned read update where still applicable.
 
 A body read has both an information-delivery boundary and a read-state boundary.

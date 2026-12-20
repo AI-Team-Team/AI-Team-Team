@@ -1,5 +1,7 @@
 """Technical incident handling, never automatic repair or business supervision."""
 
+from pydantic import PositiveInt
+
 from ai_team_team.database.persistence.records import thaw
 
 from .contract import Tool
@@ -23,7 +25,7 @@ def build_health_tools(manager):
     async def claim_health_incident(incident_id: str) -> dict:
         return await manager.claim_health_incident(incident_id, actor=actor())
 
-    async def acknowledge_health_incident(incident_id: str, occurrence_count: int, claim_token: str) -> dict:
+    async def acknowledge_health_incident(incident_id: str, occurrence_count: PositiveInt, claim_token: str) -> dict:
         return await manager.acknowledge_health_incident(
             incident_id, occurrence_count, actor=actor(), claim_token=claim_token
         )

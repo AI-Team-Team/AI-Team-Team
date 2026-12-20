@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Mapping, Optional
 
 from ..agent import Agent
-from ..exceptions import AmbiguousTeamContextError
+from ..exceptions import AgentTeamUnavailableError, AmbiguousTeamContextError
 from ..team import AgentTeam
 from ..communication import ApprovalPrincipal
 
@@ -37,9 +37,9 @@ class TopologyService:
                     or team.team_kind != "ordinary"
                     or getattr(team, "_lifecycle_state", "active") != "active"
                     or getattr(team, "_publication_pending", False)):
-                raise ValueError("Topology changes require active published registered ordinary AgentTeams.")
+                raise AgentTeamUnavailableError("Topology changes require active published registered ordinary AgentTeams.")
             if team.team_id in self._reserved and self._reserved[team.team_id] is not reservation:
-                raise ValueError("An AgentTeam topology transition is awaiting commit.")
+                raise AgentTeamUnavailableError("An AgentTeam topology transition is awaiting commit.")
 
     def resolve_parent(self, parent):
         """Resolve an explicitly supplied authority without consulting memberships."""

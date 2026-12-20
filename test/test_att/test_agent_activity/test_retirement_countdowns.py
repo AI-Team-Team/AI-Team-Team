@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from ai_team_team import Agent, StatePersistenceError
 from ai_team_team.core.activity.contracts import SuppressionPreference, WakeDuration
+from ai_team_team.core.manager.activity.values import ModelUnavailable
 from ai_team_team.database.persistence.records import record_digest
 from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep, ScriptedModelClient
@@ -76,6 +77,49 @@ class RetirementCountdownTests(ActivityTestCase):
         await asyncio.wait_for(asyncio.gather(*expirations), 10)
         live, = manager.list_notification_suppressions(actor=person)
         self.assertEqual(live["preference_id"], preferences[-1])
+
+    async def test_sleep_expired_with_an_unavailable_model_can_reactivate(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        manager.register_runtime_clock(self.clock)
+        blocked_client = ScriptedModelClient(ModelStep(ValueError("Provider rejected the request.")))
+        manager.register_llm_client("blocked", blocked_client)
+        person = manager.register_agent(Agent("Sleeper", "Researcher", blocked_client))
+        owner = person.agent_id
+
+        first = await manager.activate_agent(owner)
+        with self.assertRaises(ModelUnavailable):
+            await self.wait(first)
+        await self.settle()
+        await manager.retire_agent(owner, policy="retain")
+
+        self.steps(call("set_activity_intent", {"intent": {"kind": "sleep", "countdown": {"minutes": 5}}}))
+        await manager.reactivate_agent(owner, "fixture")
+        admitted = await manager.activate_agent(owner)
+        await self.wait(admitted, "sleep")
+        await self.settle()
+        await manager.retire_agent(owner, policy="archive")
+        await manager.reactivate_agent(owner, "blocked")
+
+        wake = manager._activity.timers[owner]
+        self.clock.advance(300)
+        await asyncio.wait_for(wake, 10)
+        (expired,) = self.records("sleep_plans")
+        view = manager.inspect_agent_activity(owner)
+        session = manager._activity.sessions[owner]
+        self.assertEqual((expired.values["status"], view.intent, view.availability), ("expired", "continuing", "unavailable"))
+        self.assertEqual((session.sleep_id, session.sleep_deadline), (None, None))
+
+        await manager.retire_agent(owner, policy="retain")
+        self.steps(idle())
+        await manager.reactivate_agent(owner, "fixture")
+        admitted = await manager.activate_agent(owner)
+        await self.wait(admitted)
+        await self.settle()
+        self.assertEqual(self.records("sleep_plans"), [expired])
+        self.assertEqual(len(blocked_client.requests), 1)
+        self.assertEqual(len(self.client.requests), 2)
+        await manager.flush_state()
 
     async def test_retain_pauses_sleep_and_suppression_through_repeated_reactivation(self):
         person, preferences = await self.start_countdowns()

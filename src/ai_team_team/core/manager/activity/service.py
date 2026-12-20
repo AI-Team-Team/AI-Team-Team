@@ -158,8 +158,8 @@ class PersonalActivityService(
         now = self.clock.monotonic()
         session = self.sessions.get(owner)
         if session is not None and session.intent == "sleep" and session.sleep_deadline is None:
-            sleep = self.manager._records.index.get(("sleep_plans", (session.sleep_id,)))
-            if sleep is not None and sleep.values["status"] == "active":
+            sleep = self.active_sleep_plan(session)
+            if sleep is not None:
                 session.sleep_deadline = now + sleep.values["remaining_seconds"]
         preferences = tuple(
             row for row in self.manager._records.snapshot()
@@ -316,15 +316,16 @@ class PersonalActivityService(
             ),
             self.marker(session),
         ]
-        if previous is not None and previous.sleep_id:
+        sleep = self.active_sleep_plan(previous)
+        if sleep is not None:
+            deadline = previous.sleep_deadline
+            remaining = sleep.values["remaining_seconds"] if deadline is None else deadline - self.clock.monotonic()
             records.append(
                 capture(
                     self.manager,
                     "sleep_plans",
-                    sleep_id=previous.sleep_id,
-                    status="expired"
-                    if previous.sleep_deadline <= self.clock.monotonic()
-                    else "cancelled",
+                    sleep_id=sleep.values["sleep_id"],
+                    status="expired" if remaining <= 0 else "cancelled",
                 )
             )
         if unavailable is not None:
@@ -402,30 +403,33 @@ class PersonalActivityService(
                     recoverable=True,
                     earliest=earliest,
                 )
-            await self.manager._records.commit(
-                (
-                    capture(
-                        self.manager,
-                        "model_availability",
-                        agent_id=agent_id,
-                        model_alias=alias,
-                        status="available",
-                        reason="host_remediation",
-                        earliest_admission_at=None,
-                    ),
-                )
+            repaired = capture(
+                self.manager,
+                "model_availability",
+                agent_id=agent_id,
+                model_alias=alias,
+                status="available",
+                reason="host_remediation",
+                earliest_admission_at=None,
             )
-            self.manager._emit_callback(
-                "on_system_event",
-                "model_availability_cleared",
-                {"agent_id": agent_id, "model_alias": alias},
-            )
-            session = self.sessions.get(agent_id)
-            if session is not None and session.intent == "continuing":
-                self.schedule_activation(agent_id)
-            else:
-                for notice in self.pending_notices(agent_id):
-                    self.schedule_notice(notice.values["notification_id"])
+            try:
+                await self.manager._records.commit((repaired,))
+            finally:
+                if self.manager._records.index.get(repaired.identity) == repaired:
+                    self.manager._emit_callback(
+                        "on_system_event",
+                        "model_availability_cleared",
+                        {"agent_id": agent_id, "model_alias": alias},
+                    )
+                    session = self.sessions.get(agent_id)
+                    if session is not None and session.intent == "continuing":
+                        self.schedule_activation(agent_id)
+                    else:
+                        # A rejected expiry leaves the accepted sleep and its deadline intact.
+                        if session is not None and self.sleep_deadline_reached(session):
+                            self.arm_timer(session, 0)
+                        for notice in self.pending_notices(agent_id):
+                            self.schedule_notice(notice.values["notification_id"])
 
     async def wait(self, admission_id, *, intent=None):
         if intent not in {None, "continuing", "idle", "sleep"}:

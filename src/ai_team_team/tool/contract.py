@@ -13,7 +13,7 @@ from jsonschema.exceptions import SchemaError, ValidationError as JSONSchemaVali
 from pydantic import BaseModel, PydanticUserError, TypeAdapter, ValidationError
 from typing_extensions import is_typeddict
 
-from ..core.exceptions import ATTException, RuntimeAdmissionClosedError, ToolArgumentError, ToolError
+from ..core.exceptions import ATTException, ResourceNotFoundError, RuntimeAdmissionClosedError, ToolArgumentError, ToolError
 from .schema import _resolve_schema
 
 
@@ -226,6 +226,8 @@ class Tool:
             return self.serialize_result(await self.invoke(*args, **kwargs))
         except ToolError as exc:
             return f"Error: {exc}"
+        except ResourceNotFoundError:
+            return "Error: The requested resource does not exist."
         except Exception as e:
             if isinstance(e, (ATTException, RuntimeAdmissionClosedError)):
                 raise

@@ -14,7 +14,7 @@ class CooldownTransactionTests(ActivityTestCase):
     async def test_parallel_same_tool_faults_serialize_their_record_versions(self):
         self.manager.register_runtime_clock(self.clock)
         for mode in ("include", "exclude"):
-            for exception in (RetryableToolError, RuntimeError):
+            for exception in (RetryableToolError, RuntimeError, KeyError):
                 with self.subTest(mode=mode, exception=exception.__name__):
                     name = f"fault_{mode}_{exception.__name__}"
                     started, release = asyncio.Event(), asyncio.Event()
@@ -78,7 +78,7 @@ class CooldownTransactionTests(ActivityTestCase):
                     self.assertIn(cooldown.values["fault_id"], {row.values["execution_id"] for row in executions})
                     self.assertEqual(self.manager._activity.cooldown_remaining(cooldown), 600)
                     self.assertIsNone(self.manager._activity.sessions[self.root.agent_id].failure)
-        self.assertEqual(len(self.client.requests), 12)
+        self.assertEqual(len(self.client.requests), 18)
         self.assertFalse(self.manager._activity.fatal_errors)
 
     async def active_session(self):

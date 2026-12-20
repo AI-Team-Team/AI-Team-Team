@@ -1,7 +1,9 @@
 """Autonomous AgentTeam communication tools."""
 
 import json
-from typing import Any, Dict
+from typing import Annotated, Any, Dict
+
+from pydantic import Field
 
 from ..core.exceptions import ToolPermissionError
 from .context import _resolve_communication_context
@@ -9,7 +11,7 @@ from .contract import Tool
 
 
 def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
-    async def send_peer_message(team_id: str, message: str) -> str:
+    async def send_peer_message(team_id: str, message: Annotated[str, Field(min_length=1)]) -> str:
         """Sends a message through the ATT-configured communication regime."""
         try:
             actual_team, actual_agent = _resolve_communication_context(
@@ -20,11 +22,11 @@ def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, T
                 {"status": "NO_AGREEMENT", "reason": str(exc)},
                 sort_keys=True,
             )
-        if team_id not in att_manager.teams:
+        target = att_manager.teams.get(team_id)
+        if target is None:
             return json.dumps(
                 {"status": "NO_AGREEMENT", "reason": f"Unknown AgentTeam {team_id!r}."}
             )
-        target = att_manager.teams[team_id]
         result = await att_manager.broker.send_peer_message(
             actual_team,
             target,

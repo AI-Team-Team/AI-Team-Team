@@ -38,6 +38,14 @@ Sleep and timed suppression use monotonic deadlines and sampled remaining durati
 
 Provider unavailability can block a new request but cannot extend the person's saved sleep safeguard.
 
+If the sleep expiry fails to commit, ATT retains the last accepted sleep and reports an `activity_timer_deferred` event.
+
+The next eligible provider recovery or a successful Host model repair can settle the overdue expiry using the original deadline.
+
+A background SQLite write failure remains visible to the Host through persistence operations and blocks model calls on that writer.
+
+After a restart, ATT resumes sleep from its last committed remaining duration.
+
 ### Sleep, Suppression, and New Information
 
 Sleep ends the current model-driven admission through a complete checkpoint and arms a finite timer.
