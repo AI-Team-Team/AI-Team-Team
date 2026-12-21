@@ -454,7 +454,9 @@ Institutional regressions require absence of a production discussion engine, exa
 
 Use `test/test_att/test_institutional_runtime/` for the focused route, receipt-publication, candidate-source, cooldown, and health-deadline regressions.
 
-Queue incident claims and acknowledgements behind a real parent transition, and verify rejected former-parent operations change neither volatile nor durable attention state.
+Queue incident claims and acknowledgements behind a real parent transition, and verify that the position receipt releases claims whose owners lose their authority and that rejected former-parent operations add no attention events.
+
+Keep a provider stop pending after an Agent's death receipt and verify that another authorized handler can immediately claim the pending incident.
 
 Exercise optional-draft and automatic formation paths after depth-limit or parent-position changes, including a lower limit while the authoritative creation commit waits.
 

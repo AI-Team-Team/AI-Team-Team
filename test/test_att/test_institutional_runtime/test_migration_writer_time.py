@@ -4,6 +4,7 @@ import asyncio
 import threading
 from unittest.mock import AsyncMock, patch
 
+from ai_team_team.core.health import HealthSubject
 from ai_team_team.database.persistence.records import record_digest
 from test.governance_client import settle_governance_activity, submit_case_ballots
 from test.test_att.test_agent_activity._support import ActivityTestCase
@@ -21,8 +22,24 @@ class MigrationWriterTimeTests(ActivityTestCase):
             admitted = await self.manager.negotiate_and_execute_migration(child, None, "Voluntary departure.")
         return parent, child, admitted.request_id
 
+    async def claim_child_incidents(self, parent, child):
+        manager = self.manager
+        subject = HealthSubject(kind="agent_team", subject_id=child.team_id)
+        claimed = []
+        scope = manager._active_team.set(parent)
+        try:
+            for label in ("first-incident", "second-incident"):
+                row = await manager.supervisor.record_incident(subject, label, {"kind": "host"}, occurrence_id=label)
+                incident_id = row.values["incident_id"]
+                await manager.claim_health_incident(incident_id, actor=parent.members[0])
+                claimed.append(manager.supervisor.require_incident(incident_id))
+        finally:
+            manager._active_team.reset(scope)
+        return claimed
+
     async def assert_writer_wait_does_not_spend_cooldown(self, *, boundary, mode="include", cancel=False):
         parent, child, request_id = await self.pending_detachment(mode=mode)
+        claimed = await self.claim_child_incidents(parent, child)
         store = self.manager._persistence._store(self.manager.db_path)
         entered, release = asyncio.Event(), threading.Event()
         loop = asyncio.get_running_loop()
@@ -44,6 +61,7 @@ class MigrationWriterTimeTests(ActivityTestCase):
                 self.assertIs(child.parent_team, parent)
                 self.assertNotIn(f"TOPOLOGY-{request_id}", self.manager._records.receipts)
                 self.assertFalse(self.records("team_position_cooldowns"))
+                self.assertEqual([self.manager._records.index[row.identity] for row in claimed], claimed)
                 self.clock.advance(601)
                 if cancel:
                     pending.cancel()
@@ -63,6 +81,15 @@ class MigrationWriterTimeTests(ActivityTestCase):
         self.assertEqual(receipt.record_digest, await asyncio.to_thread(record_digest, rows))
         state = await self.manager._persistence.read(self.manager.db_path)
         self.manager._validate_state_snapshot(state)
+        released = [row for row in rows if row.table_name == "health_incident_events"]
+        self.assertEqual({row.values["event_kind"] for row in released}, {"released"})
+        self.assertCountEqual([row.values["incident_id"] for row in released], [row.values["incident_id"] for row in claimed])
+        persisted = {row.identity: row for row in state["records"]}
+        for old_claim in claimed:
+            current = persisted[old_claim.identity]
+            self.assertEqual(current.values["status"], "pending")
+            self.assertNotIn("claim", current.values["evidence"])
+            self.assertIn(current.receipt_key, receipt.dependencies)
         event = next(row for row in state["records"] if row.table_name == "team_topology_events"
             and row.values["event_id"] == f"POSITION-{request_id}")
         self.assertEqual(event.values["created_at"], 601)
@@ -85,6 +112,7 @@ class MigrationWriterTimeTests(ActivityTestCase):
 
     async def test_invalid_final_clock_reading_rolls_back_the_entire_transaction(self):
         parent, child, request_id = await self.pending_detachment()
+        claimed = await self.claim_child_incidents(parent, child)
         with patch.object(self.manager._persistence, "_acceptance_time", side_effect=ValueError("Invalid final clock")):
             with self.assertRaisesRegex(ValueError, "Invalid final clock"):
                 await self.manager._migration.complete_request(request_id)
@@ -93,10 +121,15 @@ class MigrationWriterTimeTests(ActivityTestCase):
         self.assertFalse(self.records("team_position_cooldowns"))
         self.assertFalse(self.manager._persistence._acceptance_clocks)
         self.assertNotIn(f"TOPOLOGY-{request_id}", self.manager._records.receipts)
+        self.assertEqual([self.manager._records.index[row.identity] for row in claimed], claimed)
         state = await asyncio.to_thread(self.manager._persistence._read, self.manager.db_path, False)
         self.manager._validate_state_snapshot(state)
         self.assertFalse(any(row.table_name == "team_position_cooldowns" for row in state["records"]))
         self.assertEqual(state["migration_requests"][0]["status"], "PENDING")
+        persisted = {row.identity: row for row in state["records"]}
+        self.assertEqual([persisted[row.identity] for row in claimed], claimed)
+        self.assertFalse(any(row.table_name == "health_incident_events" and row.values["event_kind"] == "released"
+                             for row in state["records"]))
         with self.assertRaisesRegex(ValueError, "Invalid final clock"):
             await self.manager.close()
 

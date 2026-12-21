@@ -148,26 +148,39 @@ class HealthIncidentMixin:
                 authority_check=lambda: self.authorize_incident(row, actor))
             return {"status": "ACKNOWLEDGED", "incident_id": incident_id}
 
+    def claim_release_records(self, agent_ids, *, subject_team_id=None, handler_team_id=None, incident_id=None, claim_token=None):
+        """Stage matching claim releases while the caller holds incident_lock through commit."""
+        manager = self.manager
+        updates = []
+        for row in manager._records.snapshot():
+            if row.table_name != "health_incidents" or row.values["status"] != "claimed":
+                continue
+            if subject_team_id is not None and row.values["subject_team_id"] != subject_team_id:
+                continue
+            if incident_id is not None and row.values["incident_id"] != incident_id:
+                continue
+            claim = row.values["evidence"].get("claim")
+            if claim is None or claim["agent_id"] not in agent_ids:
+                continue
+            if claim_token is not None and claim["token"] != claim_token:
+                continue
+            if handler_team_id is not None:
+                handler = self.incident_handler(HealthSubject.from_record(row.values))
+                if handler is None or handler.kind != "agent_team" or handler.principal_id != handler_team_id:
+                    continue
+            evidence = thaw(row.values["evidence"])
+            del evidence["claim"]
+            updates.append(capture(manager, "health_incidents", incident_id=row.values["incident_id"],
+                status="pending", evidence=evidence))
+            updates.append(capture(manager, "health_incident_events", event_id=identifier("HEALTH-RELEASE"),
+                incident_id=row.values["incident_id"], event_kind="released",
+                occurrence_count=row.values["occurrence_count"], actor_agent_id=claim["agent_id"],
+                details={}, created_at=manager._activity.clock.wall_time()))
+        return updates
+
     async def release_claims(self, agent_id, *, incident_id=None, claim_token=None):
         async with self.incident_lock:
-            updates = []
-            for row in self.manager._records.snapshot():
-                if row.table_name != "health_incidents" or row.values["status"] != "claimed":
-                    continue
-                if incident_id is not None and row.values["incident_id"] != incident_id:
-                    continue
-                evidence = thaw(row.values["evidence"])
-                if evidence.get("claim", {}).get("agent_id") != agent_id:
-                    continue
-                if claim_token is not None and evidence.get("claim", {}).get("token") != claim_token:
-                    continue
-                evidence.pop("claim", None)
-                updates.append(capture(self.manager, "health_incidents", incident_id=row.values["incident_id"],
-                    status="pending", evidence=evidence))
-                updates.append(capture(self.manager, "health_incident_events", event_id=identifier("HEALTH-RELEASE"),
-                    incident_id=row.values["incident_id"], event_kind="released",
-                    occurrence_count=row.values["occurrence_count"], actor_agent_id=agent_id,
-                    details={}, created_at=self.manager._activity.clock.wall_time()))
+            updates = self.claim_release_records({agent_id}, incident_id=incident_id, claim_token=claim_token)
             if updates:
                 with self.manager._resources.settlement():
                     await self.manager._records.commit(updates, allow_closing=True)

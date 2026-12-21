@@ -79,6 +79,7 @@ async def _transition(manager, owner):
                 await locks.enter_async_context(manager._failover.lock)
                 await locks.enter_async_context(manager._governance.lock)
                 await locks.enter_async_context(manager._topology.transition_lock)
+                await locks.enter_async_context(manager.supervisor.incident_lock)
                 await locks.enter_async_context(manager._activity.lock)
                 # A formation receipt or membership change can settle while the locks queue.
                 if teams != published_memberships():
@@ -95,6 +96,7 @@ async def _transition(manager, owner):
                     event = manager._memory.record_event("agent_lifecycle_changed", agent=agent,
                         payload={"lifecycle_state": "dead"}, persist=False, inherit_context=False, staged=True)
                     records, changes = manager._topology.parent_loss_records(agent, event.event_id)
+                    records.extend(manager.supervisor.claim_release_records({owner}))
                     memberships = {}
                     for team in teams:
                         memberships[team.team_id] = tuple(member.agent_id for member in team.members if member is not agent)
@@ -163,10 +165,7 @@ async def _transition(manager, owner):
                 # A receipt survives caller cancellation or a failed handoff.
                 # Stop personal and external waits after releasing domain locks.
                 manager._activity.stop_dead_owner(owner)
-                try:
-                    tasks = await manager._executions.stop_retained_owner(agent)
-                finally:
-                    await manager.supervisor.release_claims(owner)
+                tasks = await manager._executions.stop_retained_owner(agent)
         finally:
             registry.lifecycle_pending.discard(owner)
             manager._executions.wakeup.set()

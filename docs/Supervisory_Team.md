@@ -238,6 +238,18 @@ The stable fingerprint merges the repeated condition while its count and first/l
 
 Claims provide exclusive handling evidence, and failure or cancellation releases them to pending.
 
+Retiring an Agent under `retain` or `archive` releases all claims it holds.
+
+The retained death receipt also releases that Agent's claims, so a new handler can take over while external tasks are still stopping.
+
+When an Agent leaves the designated parent AgentTeam, including through team dissolution, only its claims held through that team are released.
+
+When an AgentTeam changes parent or becomes independent, the position change releases claims for that AgentTeam held by Agents who lose handling authority.
+
+The Host and any Agent authorized under the new parent may continue handling an incident they already claimed.
+
+The release commits with the authority change, preserves the incident's evidence and occurrence count, and requires the next handler to obtain a new claim token.
+
 Reading a notice, reaching idle, or completing an unrelated task supplies no handling acknowledgement.
 
 This permits long-lived incidents without a TTL and avoids creating an unbounded new record for every repeat of the same condition.

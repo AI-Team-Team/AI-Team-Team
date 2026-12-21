@@ -211,10 +211,16 @@ class AgentRegistry:
         agent = self.by_id.get(agent_id)
         if agent is None:
             raise KeyError(f"Unknown agent ID {agent_id!r}.")
-        async with agent.lifecycle_lock, self.manager._topology.transition_lock, self.manager._activity.lock:
+        manager = self.manager
+        async with (
+            agent.lifecycle_lock,
+            manager._topology.transition_lock,
+            manager.supervisor.incident_lock,
+            manager._activity.lock,
+        ):
             if self.by_id.get(agent_id) is not agent:
                 raise ValueError("The Agent registration changed before retirement.")
-            with self.manager._topology.reserve_agent_parent(agent):
+            with manager._topology.reserve_agent_parent(agent):
                 await self.retire_locked(agent_id, policy=policy, confirm_delete=confirm_delete)
 
     async def retire_locked(
@@ -223,6 +229,7 @@ class AgentRegistry:
         policy: Optional[str] = None,
         confirm_delete: bool = False,
     ) -> None:
+        """Publish retirement under the lifecycle, topology, incident, and activity locks."""
         manager = self.manager
         manager._resources.check_authority()
         selected = policy or manager.config.agent_private_data_policy
@@ -270,12 +277,13 @@ class AgentRegistry:
                 )
                 parent_loss, parent_changes = manager._topology.parent_loss_records(agent, lifecycle_event.event_id)
                 countdowns, deadlines = manager._activity.retirement_countdowns(agent_id)
+                released_claims = manager.supervisor.claim_release_records({agent_id})
                 dirty = manager._new_dirty_state()
                 dirty["agents"].add(agent_id)
                 dirty["libraries"].add(lib_id)
                 dirty["memory_events"].add(lifecycle_event.event_id)
                 dirty["teams"].update(parent_changes)
-                await manager._records.commit((*parent_loss, *countdowns), dirty=dirty,
+                await manager._records.commit((*parent_loss, *countdowns, *released_claims), dirty=dirty,
                     operation_id=f"RETIRE-{lifecycle_event.event_id}", team_parents=parent_changes,
                     agent_lifecycles={agent_id: state}, countdown_pause_deadlines=deadlines)
             except BaseException:

@@ -13,7 +13,12 @@ class ArchiveMixin:
         team = manager.teams.get(team_id)
         if team is None or team.team_kind != "ordinary":
             raise ValueError("An ordinary AgentTeam is required.")
-        async with team.state_lock, manager._topology.transition_lock, manager._activity.lock:
+        async with (
+            team.state_lock,
+            manager._topology.transition_lock,
+            manager.supervisor.incident_lock,
+            manager._activity.lock,
+        ):
             manager._activity.check_open()
             if manager.teams.get(team_id) is not team:
                 raise ValueError("The AgentTeam changed while archive finalization was waiting.")
@@ -30,6 +35,8 @@ class ArchiveMixin:
         records = [event, cursor]
         parent_loss, parent_changes = manager._topology.parent_loss_records(team, event.values["event_id"])
         records.extend(parent_loss)
+        departing = {member.agent_id for member in team.members}
+        records.extend(manager.supervisor.claim_release_records(departing, handler_team_id=team_id))
         records.extend(capture(manager, "membership_intervals", interval_id=row.values["interval_id"],
                                leave_event_id=event.values["event_id"])
                        for row in self.rows("membership_intervals") if row.values["team_id"] == team_id
@@ -40,7 +47,7 @@ class ArchiveMixin:
         dirty["teams"].update(parent_changes)
         dirty["_relationships_supplied"] = True
         from ..activity.lifecycle_notices import membership_notices
-        notices, ids, events = membership_notices(manager, (member.agent_id for member in team.members),
+        notices, ids, events = membership_notices(manager, departing,
             team_ids=(team_id,), source_id=event.values["event_id"], reason="team_dissolved")
         dirty["memory_events"].update(events)
         operation = identity("DISSOLUTION")

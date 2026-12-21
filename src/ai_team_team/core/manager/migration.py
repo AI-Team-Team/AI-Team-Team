@@ -189,7 +189,14 @@ class MigrationService:
 
     async def complete_request(self, request_id):
         manager = self.manager
-        async with self.lock, self.stage() as candidate, manager._governance.lock, manager._topology.transition_lock, manager._activity.lock:
+        async with (
+            self.lock,
+            self.stage() as candidate,
+            manager._governance.lock,
+            manager._topology.transition_lock,
+            manager.supervisor.incident_lock,
+            manager._activity.lock,
+        ):
             item = self.requests.get(request_id)
             if item is None or item.status != "PENDING" or manager._restore_in_progress:
                 return
@@ -272,7 +279,7 @@ class MigrationService:
                     {"request_id": request_id, "team_id": item.team_id, "status": status})
 
     def position_records(self, item, team, target, cases):
-        """Capture one admitted position change and its exact cooldown together."""
+        """Capture the new position, its cooldown, and claims that lose authority."""
         manager = self.manager
         event_id = f"POSITION-{item.request_id}"
         records = []
@@ -301,6 +308,9 @@ class MigrationService:
             accounting_mode="wall_time" if mode == "include" else "remaining", duration_seconds=600.0,
             deadline=item.resolved_at + 600 if mode == "include" else None,
             remaining_seconds=600.0 if mode == "exclude" else None, sampled_at=item.resolved_at))
+        handlers = manager._governance.electorate(principal_for(target)) if target is not None else ()
+        records.extend(manager.supervisor.claim_release_records(
+            manager._agents_by_id.keys() - {agent.agent_id for agent in handlers}, subject_team_id=team.team_id))
         return records
 
     def resume(self):

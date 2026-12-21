@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from ai_team_team import Agent, StatePersistenceError
 from ai_team_team.core.exceptions import ToolPermissionError
+from ai_team_team.core.health import HealthSubject
 from test.test_att.test_agent_activity._support import ActivityTestCase
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
 from test.test_att.test_agent_activity._support import idle
@@ -60,6 +61,10 @@ class DeathTests(ActivityTestCase):
     async def test_failed_death_receipt_preserves_identity_memberships_and_parent(self):
         team = self.manager.bootstrap_agent_team(self.person, parent=self.person, existing_members=[self.person],
             member_configs={"Peer1": {"model": "fixture"}, "Peer2": {"model": "fixture"}})
+        incident = await self.manager.supervisor.record_incident(HealthSubject(kind="agent_team", subject_id=team.team_id),
+            "pending-death", {"kind": "host"}, occurrence_id="failed-death-incident")
+        incident_id = incident.values["incident_id"]
+        claim = await self.manager.claim_health_incident(incident_id, actor=self.person)
         before = self.manager._records.snapshot()
         with patch.object(self.manager._records, "commit", side_effect=StatePersistenceError("Rejected death")):
             with self.assertRaises(StatePersistenceError):
@@ -68,6 +73,7 @@ class DeathTests(ActivityTestCase):
         self.assertIn(self.person, team.members)
         self.assertEqual(team.organizational_parent.principal_id, self.person.agent_id)
         self.assertEqual(before, self.manager._records.snapshot())
+        self.assertEqual(await self.manager.claim_health_incident(incident_id, actor=self.person), claim)
         self.assertFalse(self.manager._agent_registry.lifecycle_pending)
 
     async def test_active_invocation_is_cancelled_without_an_idle_lock_requirement(self):

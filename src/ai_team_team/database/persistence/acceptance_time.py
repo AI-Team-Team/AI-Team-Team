@@ -96,13 +96,22 @@ class PreparedAcceptanceTime:
         }
         if len(records) == 1 and records[0].table_name == "resource_decisions":
             allowed = {"resource_decisions": {"resolved_at": 0.0}}
-        if len(records) > 3 or len({row.table_name for row in records}) != len(records):
-            raise ValueError("Acceptance-time binding requires one position transition.")
         adjustments = {}
+        timed_tables = set()
         for row in records:
-            if row.table_name not in allowed:
+            table = row.table_name
+            # Claim releases share the receipt with the position change and retain their captured evidence and times.
+            if (table == "health_incidents" and row.values["status"] == "pending"
+                    or table == "health_incident_events" and row.values["event_kind"] == "released"):
+                continue
+            if table not in allowed:
                 raise ValueError("This record domain does not support acceptance-time binding.")
-            adjustments[row.identity] = allowed[row.table_name]
+            if table in timed_tables:
+                raise ValueError("Acceptance-time binding requires one position transition.")
+            timed_tables.add(table)
+            adjustments[row.identity] = allowed[table]
+        if len(adjustments) != len(records) and "team_topology_events" not in timed_tables:
+            raise ValueError("Incident releases in a timed commit require a position transition.")
         return cls._prepare(records, adjustments)
 
     @classmethod

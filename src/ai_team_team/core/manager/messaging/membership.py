@@ -65,17 +65,22 @@ class MembershipMixin:
                 or getattr(team, "_lifecycle_state", "active") != "active" or getattr(team, "_publication_pending", False)):
             raise PermissionError("Membership changes require a live ordinary AgentTeam.")
         identifiers = tuple(member.agent_id for member in members)
-        if not set(registrations).issubset(identifiers):
+        desired_members = set(identifiers)
+        if not set(registrations).issubset(desired_members):
             raise ValueError("A staged Agent registration must be part of the accepted membership.")
-        if len(identifiers) != len(set(identifiers)):
+        if len(identifiers) != len(desired_members):
             raise ValueError("Duplicate membership identities are not allowed.")
         for member in members:
             if agents.get(member.agent_id) is not member or member.lifecycle_state != "active":
                 raise PermissionError("Membership requires this manager's registered person.")
+        current_members = {member.agent_id for member in team.members}
+        joining = desired_members - current_members
+        departing = current_members - desired_members
         async with AsyncExitStack() as gates:
-            joining = set(identifiers) - {member.agent_id for member in team.members}
             for identifier in sorted(joining):
                 await gates.enter_async_context(agents[identifier].lifecycle_lock)
+            if departing:
+                await gates.enter_async_context(manager.supervisor.incident_lock)
             await gates.enter_async_context(manager._activity.lock)
             manager._activity.check_open()
             actor = self.actor(actor)
@@ -88,10 +93,11 @@ class MembershipMixin:
             cursor = thaw(stream.values)
             opened = {row.values["agent_id"]: row for row in self.rows("membership_intervals")
                       if row.values["team_id"] == team.team_id and row.values["leave_event_id"] is None}
-            records = []
-            for owner in sorted(set(opened) ^ set(identifiers)):
+            records = manager.supervisor.claim_release_records(departing, handler_team_id=team.team_id) if departing else []
+            changed_members = set(opened) ^ desired_members
+            for owner in sorted(changed_members):
                 from .base import identity
-                is_join = owner in identifiers
+                is_join = owner in desired_members
                 event = capture(manager, "chat_events", event_id=identity("CE"), stream_id=cursor["stream_id"],
                     sequence=cursor["next_position"], event_kind="join" if is_join else "leave", actor_agent_id=owner,
                     created_at=self.clock.wall_time())
@@ -113,7 +119,7 @@ class MembershipMixin:
             from .base import identity
             operation_id = operation_id or identity("MEMBERSHIP")
             from ..activity.lifecycle_notices import membership_notices
-            protected, protected_ids, event_ids = membership_notices(manager, set(opened) ^ set(identifiers),
+            protected, protected_ids, event_ids = membership_notices(manager, changed_members,
                 team_ids=(team.team_id,), source_id=operation_id, reason="membership_changed")
             dirty["memory_events"].update(event_ids)
             mail_ids, notice_ids = [], ()

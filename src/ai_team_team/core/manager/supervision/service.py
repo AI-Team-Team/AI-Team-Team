@@ -25,6 +25,7 @@ class SupervisionService(HealthAssessmentMixin, HealthDetectionMixin, HealthInci
         self.lock = asyncio.Lock()
         self.detection_lock = asyncio.Lock()
         self.detection_tasks = {}
+        # Incident delivery and authority changes acquire this before the activity lock.
         self.incident_lock = asyncio.Lock()
         self.incident_delivery_tasks = {}
         self.active_tasks = set()

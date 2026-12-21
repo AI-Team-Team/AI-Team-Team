@@ -1,4 +1,4 @@
-"""Incident authority is revalidated after waiting for an unrelated commit."""
+"""Incident handling is serialized with committed changes to its authority."""
 
 import asyncio
 from pathlib import Path
@@ -49,7 +49,9 @@ class IncidentAuthorityPublicationTests(ActivityTestCase):
         incident = await manager.supervisor.record_incident(HealthSubject(kind="agent_team", subject_id=child.team_id),
             "changing-recipients", {"kind": "host"}, occurrence_id="needs-attention", delivery_mode="queue")
         activity = ObservedLock(manager._activity.lock)
-        with patch.object(manager._activity, "lock", activity), patch.object(manager._activity, "schedule_notice"):
+        incidents = ObservedLock(manager.supervisor.incident_lock)
+        with (patch.object(manager._activity, "lock", activity), patch.object(manager.supervisor, "incident_lock", incidents),
+              patch.object(manager._activity, "schedule_notice")):
             async with activity:
                 death = asyncio.create_task(manager.mark_agent_dead(dead.agent_id, confirm=True))
                 async with asyncio.timeout(5):
@@ -57,11 +59,12 @@ class IncidentAuthorityPublicationTests(ActivityTestCase):
                         await asyncio.sleep(0)
                 await activity.wait_for_attempt(manager._agent_registry.death_tasks[dead.agent_id])
                 delivery = asyncio.create_task(manager.supervisor.deliver_incident(incident, "queue"))
-                await activity.wait_for_attempt(delivery)
+                await incidents.wait_for_attempt(delivery)
             await asyncio.gather(death, delivery)
         notices = [row for row in self.records("agent_notifications") if row.values["classification"] == "health"]
         self.assertEqual({row.values["agent_id"] for row in notices}, {person.agent_id for person in parent.members})
         self.assertEqual(len(notices), 2)
+
     async def assert_parent_change_fences(self, action, *, durable):
         if durable:
             self.manager = self.make_manager(self.root, durable=True)
@@ -93,28 +96,40 @@ class IncidentAuthorityPublicationTests(ActivityTestCase):
             migration = await manager.negotiate_and_execute_migration(subject_team, None, "Voluntary independence.")
             await asyncio.sleep(0)
         gate = ObservedLock(manager._runtime_gate)
-        with patch.object(manager._activity, "schedule_notice"), patch.object(manager, "_runtime_gate", gate):
+        incidents = ObservedLock(manager.supervisor.incident_lock)
+        with (patch.object(manager._activity, "schedule_notice"), patch.object(manager, "_runtime_gate", gate),
+              patch.object(manager.supervisor, "incident_lock", incidents)):
             async with gate:
                 moving = asyncio.create_task(manager._migration.complete_request(migration.request_id))
                 await gate.wait_for_attempt(moving)
                 self.assertTrue(manager._topology.transition_lock.locked())
                 mutation = asyncio.create_task(act(action, claim_token=claim.get("token")))
-                await gate.wait_for_attempt(mutation)
-                self.assertTrue(manager.supervisor.incident_lock.locked())
+                await incidents.wait_for_attempt(mutation)
                 self.assertFalse(mutation.done())
             await moving
             self.assertTrue(subject_team.is_independent)
             with self.assertRaises(PermissionError):
                 await mutation
-        self.assertEqual(manager._records.index[incident.identity], previous)
-        self.assertEqual(len(self.records("health_incident_events")), event_count)
+        settled = manager._records.index[incident.identity]
+        if action == "acknowledge":
+            self.assertEqual(settled.values["status"], "pending")
+            self.assertNotIn("claim", settled.values["evidence"])
+            self.assertEqual(settled.values["occurrence_count"], previous.values["occurrence_count"])
+            self.assertEqual(len(self.records("health_incident_events")), event_count + 1)
+            _receipt, records = manager._records.receipts[f"TOPOLOGY-{migration.request_id}"]
+            (released,) = [row for row in records if row.table_name == "health_incident_events"]
+            self.assertEqual(released.values["event_kind"], "released")
+            self.assertEqual(released.values["actor_agent_id"], actor.agent_id)
+        else:
+            self.assertEqual(settled, previous)
+            self.assertEqual(len(self.records("health_incident_events")), event_count)
         if durable:
             state = await manager._persistence.read(manager.db_path, reconcile=False)
             stored = next(row for row in state["records"] if row.identity == incident.identity)
-            self.assertEqual(stored, previous)
-        # Losing the former parent cannot prevent explicit Host handling.
-        result = await manager.acknowledge_health_incident(incident_id, 1)
-        self.assertEqual(result["status"], "ACKNOWLEDGED")
+            self.assertEqual(stored, settled)
+        new_claim = await manager.claim_health_incident(incident_id)
+        self.assertEqual(new_claim["status"], "CLAIMED")
+        self.assertNotEqual(new_claim["token"], claim.get("token"))
 
     async def test_claim_rechecks_parent_authority_before_volatile_acceptance(self):
         await self.assert_parent_change_fences("claim", durable=False)
