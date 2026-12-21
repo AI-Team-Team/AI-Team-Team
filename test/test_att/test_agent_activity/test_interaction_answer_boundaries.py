@@ -1,9 +1,11 @@
 """Fairness and scope checkpoints are not personal answers."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from unittest.mock import patch
 
-from ai_team_team import LLMResponse
+from ai_team_team import LLMResponse, ToolCall
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
 
 from ._support import ActivityTestCase, call, idle
@@ -123,6 +125,110 @@ class InteractionAnswerBoundaryTests(ActivityTestCase):
         )
         self.assertEqual(result.answer, "")
         self.assertEqual(self.manager.inspect_agent_activity(self.root.agent_id).intent, "idle")
+
+    async def test_stop_and_scope_change_report_the_same_invocation_as_sqlite(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        manager.register_runtime_clock(self.clock)
+        first, second = [
+            manager.bootstrap_agent_team(self.root, existing_members=[self.root],
+                member_configs={f"{prefix}Peer1": {"model": "fixture"}, f"{prefix}Peer2": {"model": "fixture"}})
+            for prefix in ("First", "Second")
+        ]
+        for origin, destination, intent in (
+            (first, second, {"kind": "idle"}),
+            (first, second, {"kind": "sleep", "countdown": {"minutes": 5}}),
+            (None, second, {"kind": "idle"}),
+            (first, None, {"kind": "idle"}),
+        ):
+            original_team = origin.team_id if origin else None
+            scope = {"kind": "agent_team", "team_id": destination.team_id} if destination else {"kind": "personal"}
+            with self.subTest(origin=original_team, destination=scope, intent=intent["kind"]):
+                self.steps(LLMResponse(tool_calls=[
+                    ToolCall("scope", "set_operation_scope", {"scope": scope}),
+                    ToolCall("stop", "set_activity_intent", {"intent": intent}),
+                ]))
+                result = await asyncio.wait_for(manager.execute_agent_interaction(self.root, "You may stop", team=origin), 10)
+                await self.settle()
+                with closing(sqlite3.connect(manager.db_path)) as database:
+                    saved_team, boundary_at = database.execute(
+                        "SELECT scope_team_id, boundary_at FROM activity_invocations WHERE invocation_id = ? AND agent_id = ?",
+                        (result.invocation_id, result.agent_id),
+                    ).fetchone()
+                self.assertIsNotNone(boundary_at)
+                self.assertEqual(saved_team, original_team)
+                self.assertEqual(result.team_id, saved_team)
+                self.assertEqual(result.answer, "")
+                view = manager.inspect_agent_activity(self.root.agent_id)
+                self.assertEqual(view.intent, intent["kind"])
+                self.assertEqual(view.scope.model_dump(), scope)
+                self.assertEqual(self.root.last_context["activity_scope"], scope)
+
+    async def test_cancelling_twice_after_sleep_receipt_preserves_the_wake_and_interaction_result(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager, owner = self.manager, self.root.agent_id
+        activity = manager._activity
+        manager.register_runtime_clock(self.clock)
+        team = manager.bootstrap_agent_team(self.root, existing_members=[self.root],
+            member_configs={"Peer1": {"model": "fixture"}, "Peer2": {"model": "fixture"}})
+        self.steps(LLMResponse(tool_calls=[
+            ToolCall("scope", "set_operation_scope", {"scope": {"kind": "agent_team", "team_id": team.team_id}}),
+            ToolCall("sleep", "set_activity_intent", {"intent": {"kind": "sleep", "countdown": {"minutes": 5}}}),
+        ]), idle())
+        accepted, releasing = AsyncBarrier(), AsyncBarrier()
+        commit, release_claims = manager._records.commit, manager.supervisor.release_claims
+
+        async def hold_stop_receipt(records, **kwargs):
+            receipt = await commit(records, **kwargs)
+            if any(row.table_name == "activity_admissions" and row.values["disposition"] == "completed" for row in records):
+                await accepted.pause()
+            return receipt
+
+        async def hold_claim_release(agent_id, **kwargs):
+            await releasing.pause()
+            return await release_claims(agent_id, **kwargs)
+
+        with (
+            patch.object(manager._records, "commit", hold_stop_receipt),
+            patch.object(manager.supervisor, "release_claims", hold_claim_release),
+            patch.object(activity, "arm_timer", wraps=activity.arm_timer) as arm_timer,
+        ):
+            observer = asyncio.create_task(manager.execute_agent_interaction(self.root, "You may sleep"))
+            try:
+                await accepted.wait_entered()
+                session = activity.sessions[owner]
+                worker = session.worker
+                with closing(sqlite3.connect(manager.db_path)) as database:
+                    self.assertEqual(database.execute("SELECT disposition FROM activity_admissions WHERE admission_id = ?",
+                        (session.admission_id,)).fetchone(), ("completed",))
+                worker.cancel()
+                accepted.release()
+                await releasing.wait_entered()
+                worker.cancel()
+                await asyncio.sleep(0)
+                releasing.release()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(worker, 10)
+                arm_timer.assert_called_once()
+                result = await asyncio.wait_for(observer, 10)
+            finally:
+                accepted.release()
+                releasing.release()
+                if not observer.done():
+                    observer.cancel()
+                await asyncio.gather(observer, return_exceptions=True)
+
+        view = manager.inspect_agent_activity(owner)
+        self.assertEqual((view.intent, view.scope.team_id), ("sleep", team.team_id))
+        self.assertEqual((result.answer, result.team_id), ("", None))
+        self.assertEqual(self.records("activity_invocations")[0].values["invocation_id"], result.invocation_id)
+        wake = activity.timers[owner]
+        self.clock.advance(300)
+        await asyncio.wait_for(wake, 10)
+        await self.settle()
+        self.assertEqual(self.records("sleep_plans")[0].values["status"], "expired")
+        self.assertEqual(manager.inspect_agent_activity(owner).intent, "idle")
+        self.assertEqual(len(self.client.requests), 2)
 
     async def test_unpresented_instruction_observer_follows_the_next_admission(self):
         barrier = AsyncBarrier()

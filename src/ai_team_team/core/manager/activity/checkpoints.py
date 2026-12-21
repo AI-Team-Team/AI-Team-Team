@@ -90,7 +90,7 @@ class CheckpointMixin:
                 session.pending_event_ids.difference_update(dirty["memory_events"])
                 del session.pending_chat_read_acknowledgements[:len(read_acknowledgements)]
 
-    async def checkpoint(self, session, *, end_invocation=False, interrupted=False, extra=()):
+    async def checkpoint(self, session, *, end_invocation=False, interrupted=False, extra=(), next_scope=None):
         if session.audit_profile is not None:
             return await self.audit_checkpoint(session, end_invocation=end_invocation, interrupted=interrupted, extra=extra)
         records = list(extra)
@@ -138,11 +138,7 @@ class CheckpointMixin:
 
         agent = self.require_agent(session.agent_id)
         previous_context = agent.last_context
-        scope = (
-            session.pending_scope
-            if end_invocation and not interrupted and session.pending_scope is not None
-            else session.scope
-        )
+        scope = session.scope if next_scope is None else next_scope
         next_context = {
             **(previous_context or {}),
             "activity_scope": scope.model_dump(mode="json"),
@@ -157,6 +153,9 @@ class CheckpointMixin:
         finally:
             if accepted.done() and not accepted.cancelled() and accepted.exception() is None:
                 agent.last_context = next_context
+                if next_scope is not None:
+                    session.scope = next_scope
+                    session.pending_scope = None
                 self.publish_checkpoint(session, end_invocation=end_invocation)
 
     def publish_checkpoint(self, session, *, end_invocation=False):

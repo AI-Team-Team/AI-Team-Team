@@ -109,7 +109,9 @@ The pending control is deliberately distinct from the committed choice.
 
 An idle tool can return `PENDING_BOUNDARY` while another call in the same Native batch is still producing its observation.
 
-The runner finishes that exchange, accepts its checkpoint, and only then releases continuing admission or arms the sleep timer.
+Once the stop checkpoint commits, the runner arms any sleep timer and settles eligible Host interactions before waiting to release incident claims.
+
+A timed wake chooses its current authorized scope under the same activity lock that admits the next invocation.
 
 If the checkpoint fails, the pending control is withdrawn and factual observations remain available for error handling.
 
@@ -123,7 +125,9 @@ Losing membership while waiting therefore prevents that scope from becoming futu
 
 `execute_agent_interaction()` submits a personal instruction and observes an actual answer or explicit stopping boundary through the same runtime.
 
-Its `InteractionResult` contains the real invocation and team provenance.
+Its `InteractionResult` takes both `invocation_id` and `team_id` from the same committed invocation record.
+
+When an Agent requests a scope change and chooses idle or sleep in one batch, the result shows the team of that invocation and `inspect_agent_activity()` shows the accepted scope for the person's next invocation.
 
 Tool-only responses, fairness checkpoints, and scope changes alone do not satisfy an answer observer.
 

@@ -28,25 +28,21 @@ class SleepMixin:
         return (session.intent == "sleep" and session.sleep_deadline is not None
                 and session.sleep_deadline <= self.clock.monotonic())
 
-    async def expire_blocked_sleep(self, session):
-        """An unavailable provider cannot extend a voluntary sleep deadline."""
+    async def expire_blocked_sleep_locked(self, session):
+        """Settle an elapsed sleep deadline while the wake owns the activity lock."""
         if not self.sleep_deadline_reached(session):
             return
-        async with self.lock:
-            if (self.sessions.get(session.agent_id) is not session or not self.countdown_owner_active(session.agent_id)
-                    or not self.sleep_deadline_reached(session)):
-                return
-            sleep = self.active_sleep_plan(session)
-            if sleep is None:
-                return
-            expired = capture(self.manager, "sleep_plans", sleep_id=sleep.values["sleep_id"], status="expired")
-            marker = self.marker(session, intent="continuing", availability="unavailable")
-            try:
-                await self.commit(session, (expired, marker))
-            finally:
-                if self.manager._records.index.get(expired.identity) == expired:
-                    session.intent, session.availability = "continuing", "unavailable"
-                    session.sleep_id = session.sleep_deadline = None
+        sleep = self.active_sleep_plan(session)
+        if sleep is None:
+            return
+        expired = capture(self.manager, "sleep_plans", sleep_id=sleep.values["sleep_id"], status="expired")
+        marker = self.marker(session, intent="continuing", availability="unavailable")
+        try:
+            await self.commit(session, (expired, marker))
+        finally:
+            if self.manager._records.index.get(expired.identity) == expired:
+                session.intent, session.availability = "continuing", "unavailable"
+                session.sleep_id = session.sleep_deadline = None
 
     def invalid_sleep_conditions(self, *, team_memberships=None, team_lifecycles=None, agent_lifecycles=None):
         if not (team_memberships or team_lifecycles or agent_lifecycles):
@@ -68,14 +64,6 @@ class SleepMixin:
             if invalid:
                 result.append(capture(self.manager, "sleep_conditions", condition_id=values["condition_id"], invalidated=1))
         return result
-
-    def wake_scope(self, session):
-        from ai_team_team.core.activity.contracts import PersonalScope
-        try:
-            return self.validate_scope(session.agent_id, session.scope)
-        except PermissionError:
-            self.require_agent(session.agent_id)
-            return PersonalScope()
 
     def validate_sleep_condition(self, owner, condition):
         if condition.kind == "execution":
@@ -167,6 +155,35 @@ class SleepMixin:
             self.arm_timer(session, max(0, error.earliest - self.clock.wall_time()),
                 recovery=True, respect_sleep_deadline=respect_sleep_deadline)
 
+    async def wake_locked(self, session):
+        """Recheck this timer and resolve its scope atomically with admission."""
+        owner = session.agent_id
+        if self.closing or self.sessions.get(owner) is not session or session.generation != self.generation:
+            return
+        self.require_agent(owner)
+        live = self.models.live.get(owner)
+        if live is not None and not live.done():
+            def provider_stopped(_done):
+                if (self.sessions.get(owner) is session and self.countdown_owner_active(owner)
+                        and (session.intent == "continuing" or self.sleep_deadline_reached(session))):
+                    self.schedule_activation(owner)
+
+            # Preserve the recovery opportunity even if the expiry write is rejected.
+            live.add_done_callback(provider_stopped)
+            await self.expire_blocked_sleep_locked(session)
+            return
+        try:
+            await self._activate_locked(owner, scope=self.continuation_scope(session))
+        except ModelUnavailable as error:
+            try:
+                await self.expire_blocked_sleep_locked(session)
+            except Exception:
+                # The elapsed deadline stays due. Retry at the provider's recovery boundary.
+                self.arm_provider_retry(session, error, respect_sleep_deadline=False)
+                raise
+            self.arm_provider_retry(session, error)
+            raise
+
     def arm_timer(self, session, delay, *, recovery=False, respect_sleep_deadline=True):
         if self.closing or self.sessions.get(session.agent_id) is not session or session.generation != self.generation:
             return
@@ -184,34 +201,13 @@ class SleepMixin:
                 await self.clock.sleep(max(0, deadline - self.clock.monotonic()))
                 await self.restore_finished.wait()
                 with self.countdown_handoff():
-                    if self.sessions.get(session.agent_id) is not session:
+                    owner = session.agent_id
+                    if self.closing or self.sessions.get(owner) is not session or not self.countdown_owner_active(owner):
                         return
-                    if self.closing or self.manager._agents_by_id.get(session.agent_id) is None:
-                        return
-                    live = self.models.live.get(session.agent_id)
-                    if live is not None and not live.done():
-                        def provider_stopped(_done):
-                            if (self.sessions.get(session.agent_id) is session
-                                    and self.countdown_owner_active(session.agent_id)
-                                    and (session.intent == "continuing" or self.sleep_deadline_reached(session))):
-                                self.schedule_activation(session.agent_id)
-
-                        # Preserve the recovery opportunity even if the expiry write is rejected.
-                        live.add_done_callback(provider_stopped)
-                        await self.expire_blocked_sleep(session)
-                        return
-                    try:
-                        await self.activate(session.agent_id, scope=self.wake_scope(session))
-                    except ModelUnavailable as error:
-                        try:
-                            await self.expire_blocked_sleep(session)
-                        except Exception:
-                            # The original expiry is still due. Wait for provider recovery
-                            # instead of immediately rearming that elapsed deadline.
-                            self.arm_provider_retry(session, error, respect_sleep_deadline=False)
-                            raise
-                        self.arm_provider_retry(session, error)
-                        raise
+                    # A pending lifecycle transition owns the next timer handoff.
+                    self.require_agent(owner)
+                    async with self.lock:
+                        await self.wake_locked(session)
             except asyncio.CancelledError:
                 raise
             except Exception as error:

@@ -3,7 +3,7 @@
 import asyncio
 import contextvars
 
-from ai_team_team.core.exceptions import ModelProtocolError, ToolArgumentError
+from ai_team_team.core.exceptions import ModelProtocolError, StatePersistenceError, ToolArgumentError
 from ai_team_team.core.response import ToolResult, ToolResultStatus
 from ai_team_team.core.strategies.provider_frames import _close_interrupted_tool_batch
 from ai_team_team.core.strategies.shared import (
@@ -96,9 +96,7 @@ class RunnerMixin(ForegroundToolMixin):
             ("activity_admissions", (session.admission_id,))
         )
         if admission is not None and admission.values["disposition"] == "completed":
-            # An idle/sleep transaction can commit before cancellation reaches
-            # its caller. Its receipt cannot be rewritten as an interruption.
-            self.finish_boundary(session)
+            # The accepted boundary already published the stop.
             return
         session.failure = error
         session.active = False
@@ -381,10 +379,15 @@ class RunnerMixin(ForegroundToolMixin):
             if session.failure is not None:
                 future.set_exception(session.failure)
             elif presented and (answer_ready or stopping):
+                invocation_id = session.last_checkpoint_invocation_id if stopping else session.invocation_id
+                invocation = self.manager._records.index.get(("activity_invocations", (invocation_id,)))
+                if invocation is None or invocation.values["agent_id"] != session.agent_id:
+                    future.set_exception(StatePersistenceError("The observed interaction has no committed invocation for this Agent."))
+                    continue
                 future.set_result((
                     session.answer,
-                    getattr(session.scope, "team_id", None),
-                    session.invocation_id or session.last_checkpoint_invocation_id,
+                    invocation.values["scope_team_id"],
+                    invocation.values["invocation_id"],
                 ))
 
     async def end_invocation(self, session, *, budget_yield=False):
@@ -392,6 +395,7 @@ class RunnerMixin(ForegroundToolMixin):
             return await self.finish_audit_invocation(session)
         async with self.lock:
             invocation_id = session.invocation_id
+            original_scope = session.scope
             previous = (
                 session.intent,
                 session.active,
@@ -399,9 +403,8 @@ class RunnerMixin(ForegroundToolMixin):
                 session.sleep_deadline,
             )
             try:
+                next_scope = self.continuation_scope(session, requested=session.pending_scope)
                 records = []
-                if session.pending_scope is not None:
-                    self.validate_scope(session.agent_id, session.pending_scope)
                 intent = session.pending_intent
                 if intent is not None:
                     session.intent = intent.kind
@@ -433,7 +436,7 @@ class RunnerMixin(ForegroundToolMixin):
                         session.invocation_id,
                     )
                 )
-                await self.checkpoint(session, end_invocation=True, extra=records)
+                await self.checkpoint(session, end_invocation=True, extra=records, next_scope=next_scope)
             except BaseException:
                 if session.invocation_id == invocation_id:
                     # No boundary receipt was published. Withdraw only the
@@ -448,21 +451,23 @@ class RunnerMixin(ForegroundToolMixin):
                     session.pending_sleep_bounds = None
                     session.pending_scope = None
                 raise
-            self.finish_boundary(session)
+            finally:
+                if invocation_id is not None and session.last_checkpoint_invocation_id == invocation_id:
+                    # Publish the accepted boundary before any later cleanup can yield.
+                    self.finish_boundary(session)
         if session.intent in {"idle", "sleep"}:
             await self.manager.supervisor.release_claims(session.agent_id)
-        return tuple(session.new_transient_observations) if budget_yield and session.active else ()
+        if budget_yield and session.active and session.scope == original_scope:
+            return tuple(session.new_transient_observations)
+        return ()
 
     def finish_boundary(self, session):
         segment_id = getattr(session, "pending_segment_id", None)
         if segment_id is not None and not self.closing:
             self.manager._memory._schedule_segment(segment_id)
         session.pending_segment_id = None
-        if session.pending_scope is not None:
-            session.scope = session.pending_scope
         session.pending_intent = None
         session.pending_sleep_bounds = None
-        session.pending_scope = None
         if not self.closing:
             if session.intent == "sleep":
                 self.arm_timer(session, max(0, session.sleep_deadline - self.clock.monotonic()))

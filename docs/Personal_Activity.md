@@ -128,7 +128,11 @@ An Agent requests a subsequent scope explicitly:
 Action: set_operation_scope(scope={"kind": "agent_team", "team_id": "AT-example"})
 ```
 
-The result is `PENDING_BOUNDARY`, and the new scope takes effect only after the complete current batch and its checkpoint.
+The result is `PENDING_BOUNDARY`, and the requested scope takes effect after the complete batch's checkpoint commits with current authority.
+
+If the requested team dissolves or the Agent loses its membership before that checkpoint, the Agent keeps its current authorized scope or falls back to personal scope when that authority has also ended.
+
+An accepted idle or sleep choice can still end the invocation at this boundary.
 
 The Host cannot replace an already active person's scope by submitting another admission or interaction with a different requested scope.
 

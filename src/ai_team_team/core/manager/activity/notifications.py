@@ -331,7 +331,7 @@ class NotificationMixin:
                                 break
                     previous = self.sessions.get(agent_id)
                     if scope is None and previous is not None and previous.intent in {"continuing", "sleep"}:
-                        scope = self.wake_scope(previous)
+                        scope = self.continuation_scope(previous)
                     await self._activate_locked(agent_id, scope=scope)
             except asyncio.CancelledError:
                 raise

@@ -11,7 +11,7 @@ from ai_team_team import Agent, StatePersistenceError
 from ai_team_team.core.activity.contracts import AgentTeamScope
 from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle
 from ai_team_team.core.manager.activity.values import capture
-from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep, ScriptedModelClient
 
 
 class SleepScopeTests(ActivityTestCase):
@@ -70,10 +70,10 @@ class SleepScopeTests(ActivityTestCase):
         self.assertTrue(any(row.values["notification_id"] == notice_id and row.values["status"] == "presented"
             for row in self.records("notification_claims")))
 
-    async def sleep_with_unavailable_model(self, *, earliest=None):
+    async def sleep_with_unavailable_model(self, *, earliest=None, scope=None):
         self.manager.register_runtime_clock(self.clock)
         self.steps(call("set_activity_intent", {"intent": {"kind": "sleep", "countdown": {"minutes": 5}}}), idle())
-        admitted = await self.manager.activate_agent(self.root.agent_id)
+        admitted = await self.manager.activate_agent(self.root.agent_id, scope=scope)
         await self.wait(admitted, "sleep")
         await self.manager._records.commit((capture(self.manager, "model_availability", agent_id=self.root.agent_id,
             model_alias="fixture", sequence_id="host-resource-repair",
@@ -266,3 +266,50 @@ class SleepScopeTests(ActivityTestCase):
         self.assertEqual(self.manager.inspect_agent_activity(self.root.agent_id).scope.kind, "personal")
         self.assertEqual(len(self.client.requests), 2)
         self.assertEqual(self.root.lifecycle_state, "active")
+
+    async def test_dissolution_ahead_of_wake_admission_preserves_expiry_and_provider_retry(self):
+        manager, owner = self.manager, self.root.agent_id
+        activity = manager._activity
+        manager.register_llm_client("peer", ScriptedModelClient(*(ModelStep(idle()) for _ in range(4))))
+        team = manager.bootstrap_agent_team(self.root, existing_members=[self.root],
+            member_configs={"Peer1": {"model": "peer"}, "Peer2": {"model": "peer"}})
+        wake = await self.sleep_with_unavailable_model(earliest=360, scope=AgentTeamScope(team_id=team.team_id))
+        dissolving, wake_queued = AsyncBarrier(), asyncio.Event()
+        commit, acquire = manager._records.commit, activity.lock.acquire
+
+        async def hold_dissolution(records, **kwargs):
+            if (kwargs.get("operation_id") or "").startswith("DISSOLUTION-"):
+                await dissolving.pause()
+            return await commit(records, **kwargs)
+
+        async def observe_wait_for_admission():
+            if asyncio.current_task() is wake and activity.lock.locked():
+                wake_queued.set()
+            return await acquire()
+
+        with patch.object(manager._records, "commit", hold_dissolution), patch.object(activity.lock, "acquire", observe_wait_for_admission):
+            closing_team = asyncio.create_task(manager.close_team_conversation(team.team_id))
+            try:
+                await dissolving.wait_entered()
+                self.clock.advance(300)
+                await asyncio.wait_for(wake_queued.wait(), 10)
+            finally:
+                dissolving.release()
+                await asyncio.wait_for(closing_team, 10)
+            await asyncio.wait_for(wake, 10)
+
+        await self.settle()
+        view = manager.inspect_agent_activity(owner)
+        self.assertEqual((view.intent, view.availability), ("continuing", "unavailable"))
+        self.assertEqual(self.records("sleep_plans")[0].values["status"], "expired")
+        retry = activity.timers[owner]
+        self.clock.advance(59)
+        await asyncio.sleep(0)
+        self.assertFalse(retry.done())
+        self.assertEqual(len(self.client.requests), 1)
+        self.clock.advance(1)
+        await asyncio.wait_for(retry, 10)
+        await self.settle()
+        view = manager.inspect_agent_activity(owner)
+        self.assertEqual((view.intent, view.scope.kind), ("idle", "personal"))
+        self.assertEqual(len(self.client.requests), 2)

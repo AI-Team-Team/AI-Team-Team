@@ -205,6 +205,18 @@ class PersonalActivityService(
                 )
         return scope
 
+    def continuation_scope(self, session, *, requested=None):
+        """Choose the next valid scope for the same person's activity."""
+        if requested is not None:
+            try:
+                return self.validate_scope(session.agent_id, requested)
+            except PermissionError:
+                pass
+        try:
+            return self.validate_scope(session.agent_id, session.scope)
+        except PermissionError:
+            return self.validate_scope(session.agent_id, PersonalScope())
+
     def check_generation(self, session, *, validate_scope=True):
         self.manager._resources.check_authority()
         if self.closing or self.manager._closing or session.generation != self.generation:
