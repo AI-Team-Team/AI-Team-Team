@@ -171,6 +171,10 @@ Per-callback observation tasks isolate self-cancellation from the ordered dispat
     Nested, task-local batching context that merges dirty deltas and submits one write when the outer scope exits.
   * `await execute_agent_interaction(agent, prompt, *, team=None) -> InteractionResult`
     Observes one personal answer without publishing it, stopping continuing activity, or treating it as a ballot.
+
+    When suppression keeps an instruction from the provider, the observer receives `DEFERRED` and the committed `message_id`.
+
+    If a request may have carried the instruction and suppression prevents another presentation, the observer receives `INCOMPLETE` with `error_kind="presentation_unconfirmed"`.
   * `await activate_agent(agent_id, scope=None)` / `await wait_for_activity_checkpoint(admission_id, intent=None)`
     Admit personal activity and observe accepted fairness or intent boundaries.
   * `find_parent_team(target: AgentTeam) -> Optional[AgentTeam]`
@@ -369,6 +373,10 @@ Native filesystem symlinks are rejected.
 Managed file links are resolved through the manager's team-library APIs.
 
 Direct `DocumentLibrary` reads and writes operate on exact physical paths, while listing includes directories implied by links and local deletion can remove link metadata without touching the target.
+
+The `update_library_metadata` tool commits a candidate description or visibility through the manager's library service, revalidating team and member authority at acceptance.
+
+Incremental file and registration writes can supply an insert-only team library dependency, so a file commit captured during a metadata update cannot replace the accepted description or visibility.
 
 ## Policies & Strategy Interfaces
 

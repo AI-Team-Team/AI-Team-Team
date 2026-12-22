@@ -12,19 +12,21 @@ from ai_team_team.core.activity.contracts import (
     PersonalScope,
 )
 from ai_team_team.core.exceptions import StateRestoreError
+from ai_team_team.core.response import InteractionResult, InteractionStatus
 
 from .checkpoints import CheckpointMixin
 from .audit import AuditActivityMixin
 from .context import ContextMixin
 from .controls import ControlMixin
 from .dependencies import InteractionDependencyMixin, WorkerResume
+from .interaction_wake import InteractionWakeMixin
 from .models import ModelRequestService
 from .notifications import NotificationMixin
 from .recovery import ActivityRecoveryMixin
 from .runner import RunnerMixin
 from .sleep import SleepMixin
 from .suppression import SuppressionMixin
-from .values import ModelUnavailable, Session, SystemClock, capture, identifier, scope_fields
+from .values import InteractionWake, ModelUnavailable, Session, SystemClock, capture, identifier, scope_fields
 
 
 _CLOCK_ANCHORED_TABLES = frozenset({
@@ -41,6 +43,7 @@ class PersonalActivityService(
     ContextMixin,
     ControlMixin,
     InteractionDependencyMixin,
+    InteractionWakeMixin,
     NotificationMixin,
     RunnerMixin,
     SleepMixin,
@@ -267,7 +270,7 @@ class PersonalActivityService(
         async with self.lock:
             return await self._activate_locked(agent_id, scope=scope)
 
-    async def _activate_locked(self, agent_id, *, scope=None):
+    async def _activate_locked(self, agent_id, *, scope=None, instruction_notice_id=None):
         """Admission and arrival eligibility share the same mutation lock."""
         self.check_open()
         if self.manager.supervisor.is_supervisory_agent(agent_id):
@@ -277,6 +280,10 @@ class PersonalActivityService(
         await self.reconcile_mail(agent_id)
         previous = self.sessions.get(agent_id)
         if previous is not None and previous.active:
+            if instruction_notice_id is None:
+                await self.confirm_interaction_wake_locked(previous)
+            else:
+                self.add_interaction_wake(previous, instruction_notice_id)
             return ActivityAdmission(
                 admission_id=previous.admission_id,
                 agent_id=agent_id,
@@ -315,6 +322,15 @@ class PersonalActivityService(
             session.interaction_waiters = previous.interaction_waiters
         else:
             session.interaction_waiters = self.unadmitted_interactions.get(agent_id, [])
+        if instruction_notice_id is not None and (previous is None or previous.intent in {"idle", "sleep"}):
+            session.interaction_wake = InteractionWake(
+                frozenset({instruction_notice_id}),
+                previous.scope if previous is not None else PersonalScope(),
+                previous.availability if previous is not None else "ready",
+            )
+            if previous is not None:
+                session.intent = previous.intent
+                session.sleep_id, session.sleep_deadline = previous.sleep_id, previous.sleep_deadline
         records = [
             capture(
                 self.manager,
@@ -329,7 +345,7 @@ class PersonalActivityService(
             self.marker(session),
         ]
         sleep = self.active_sleep_plan(previous)
-        if sleep is not None:
+        if sleep is not None and session.interaction_wake is None:
             deadline = previous.sleep_deadline
             remaining = sleep.values["remaining_seconds"] if deadline is None else deadline - self.clock.monotonic()
             records.append(
@@ -340,7 +356,7 @@ class PersonalActivityService(
                     status="expired" if remaining <= 0 else "cancelled",
                 )
             )
-        if unavailable is not None:
+        if unavailable is not None and session.interaction_wake is None:
             records.append(
                 capture(
                     self.manager,
@@ -359,9 +375,12 @@ class PersonalActivityService(
                 self.sessions[agent_id] = session
                 self.admissions[session.admission_id] = session
                 self.unadmitted_interactions.pop(agent_id, None)
-                timer = self.timers.pop(agent_id, None)
-                if timer is not None and timer is not asyncio.current_task():
-                    timer.cancel()
+                if session.intent == "sleep" and session.sleep_deadline is not None:
+                    self.arm_timer(session, session.sleep_deadline - self.clock.monotonic())
+                else:
+                    timer = self.timers.pop(agent_id, None)
+                    if timer is not None and timer is not asyncio.current_task():
+                        timer.cancel()
                 self.enqueue(session)
         return ActivityAdmission(
             admission_id=session.admission_id,
@@ -472,9 +491,43 @@ class PersonalActivityService(
         async with self.interaction_dependency(agent.agent_id):
             return await self._interact(agent, prompt, scope=scope)
 
-    async def _interact(self, agent, prompt, *, scope=None):
-        from ai_team_team.core.response import InteractionResult, InteractionStatus
+    def defer_suppressed_interaction(self, mail_id, future):
+        notice_id = f"NOTICE-{mail_id}"
+        # The provider entry gate publishes its in-flight selection under the
+        # same lock. A later preference cannot retract an already sent input.
+        with self.manager._snapshot_lock:
+            notice = self.manager._records.index.get(("agent_notifications", (notice_id,)))
+            if notice is None or not self.suppressed(notice):
+                return False
+            owner = notice.values["agent_id"]
+            session = self.sessions.get(owner)
+            if session is not None and notice_id in session.presenting_instructions:
+                return False
+            if self.notice_presented(notice_id):
+                return False
+            if not future.done():
+                uncertain = self.notice_presentation_uncertain(notice_id)
+                future.set_result(InteractionResult(
+                    agent_id=owner,
+                    status=InteractionStatus.INCOMPLETE if uncertain else InteractionStatus.DEFERRED,
+                    message_id=mail_id,
+                    error_kind="presentation_unconfirmed" if uncertain else None,
+                    reason=(
+                        "A model request may have included the instruction. Notification suppression prevents another presentation."
+                        if uncertain else
+                        "Instruction delivered to the inbox. The Agent's notification preference deferred presentation."
+                    ),
+                ))
+            return True
 
+    def defer_suppressed_interactions(self, agent_id):
+        session = self.sessions.get(agent_id)
+        waiters = session.interaction_waiters if session is not None else self.unadmitted_interactions.get(agent_id, ())
+        for mail_id, future in waiters:
+            if not future.done():
+                self.defer_suppressed_interaction(mail_id, future)
+
+    async def _interact(self, agent, prompt, *, scope=None):
         if self.require_agent(agent.agent_id) is not agent or not isinstance(prompt, str):
             raise PermissionError(
                 "Personal interaction requires this manager's Agent and a text prompt."
@@ -485,10 +538,15 @@ class PersonalActivityService(
 
         def accepted(receipt):
             nonlocal waiters, waiter
+            if self.defer_suppressed_interaction(receipt.message_id, future):
+                return
+            notice_id = f"NOTICE-{receipt.message_id}"
+            current = self.sessions.get(agent.agent_id)
+            if current is not None:
+                self.add_interaction_wake(current, notice_id)
             # Mail acceptance still holds the same lock used to build model
             # frames. Attach the observer before anyone can present this ID.
             if not future.done():
-                current = self.sessions.get(agent.agent_id)
                 waiters = (current.interaction_waiters if current is not None
                            else self.unadmitted_interactions.setdefault(agent.agent_id, []))
                 waiter = receipt.message_id, future
@@ -499,7 +557,11 @@ class PersonalActivityService(
                     async with self.lock:
                         if future.done() and not future.cancelled() and future.exception() is None:
                             return
-                        admission = await self._activate_locked(agent.agent_id, scope=scope)
+                        if self.defer_suppressed_interaction(receipt.message_id, future):
+                            return
+                        admission = await self._activate_locked(
+                            agent.agent_id, scope=scope, instruction_notice_id=notice_id,
+                        )
                         session = self.admissions[admission.admission_id]
                         if session.failure is not None and not future.done():
                             future.set_exception(session.failure)
@@ -532,14 +594,7 @@ class PersonalActivityService(
                 schedule=False,
                 _on_commit=accepted,
             )
-            answer, answer_team_id, invocation_id = await future
-            return InteractionResult(
-                agent_id=agent.agent_id,
-                team_id=answer_team_id,
-                invocation_id=invocation_id,
-                status=InteractionStatus.COMPLETED,
-                answer=answer,
-            )
+            return await future
         finally:
             future.cancel()
             if not future.cancelled():

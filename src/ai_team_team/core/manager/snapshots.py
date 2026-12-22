@@ -443,6 +443,17 @@ class SnapshotBuilder:
         library_ids = (
             set(library_lookup) if full else set(dirty["libraries"])
         ) - temporary_library_ids
+        library_metadata = dirty.get("library_metadata", {})
+        # A concurrent file or registration delta may observe metadata before
+        # publication. It can insert the library, but only the accepted metadata
+        # delta or a full checkpoint can replace an existing team's description
+        # and visibility.
+        library_insert_ids = {
+            lib_id for lib_id in library_ids
+            if not full and lib_id in library_lookup and library_lookup[lib_id].library_kind == "team"
+            and lib_id not in library_metadata
+        }
+        library_ids.difference_update(library_insert_ids)
         library_dependency_ids = {
             agent_lookup[agent_id].private_doc_library_id
             for agent_id in agent_dependency_ids
@@ -463,10 +474,11 @@ class SnapshotBuilder:
             )
         library_dependency_ids.difference_update(library_ids | temporary_library_ids)
         serialized_libraries: Dict[str, Dict[str, Any]] = {}
-        for lib_id in sorted(library_ids | library_dependency_ids):
+        for lib_id in sorted(library_ids | library_dependency_ids | library_insert_ids):
             library = library_lookup.get(lib_id)
             if library is None:
                 continue
+            description, is_public = library_metadata.get(lib_id, (library.description, library.is_public_visible))
             serialized_libraries[lib_id] = {
                 "lib_id": library.lib_id,
                 "name": library.name,
@@ -474,8 +486,8 @@ class SnapshotBuilder:
                 "owner_agent_id": library.owner_agent_id,
                 "library_kind": library.library_kind,
                 "lifecycle_state": library.lifecycle_state,
-                "description": library.description,
-                "is_public_visible": library.is_public_visible,
+                "description": description,
+                "is_public_visible": is_public,
             }
         libraries = [
             serialized_libraries[lib_id]
@@ -491,6 +503,9 @@ class SnapshotBuilder:
             for lib_id in sorted(library_dependency_ids)
             if lib_id in serialized_libraries
         ]
+        library_dependencies.extend(
+            serialized_libraries[lib_id] for lib_id in sorted(library_insert_ids - library_dependency_ids)
+        )
 
         permission_ids = (
             set(manager.libraries) if full else set(dirty["permissions"])

@@ -10,6 +10,9 @@ from ..formations.notifications import FORMATION_OUTCOME_MAIL, TEAM_INITIAL_INST
 from .values import Session, capture, identifier
 
 
+_ADDRESSED_INFORMATION = "New addressed information (presentation is not reading, voting, or consent):"
+
+
 class NotificationMixin:
     async def reconcile_mail(self, agent_id):
         """Complete a synchronous creation's addressed-source outbox before inference."""
@@ -119,18 +122,27 @@ class NotificationMixin:
             case_id = mail["payload"].get("case_id")
             if not self.manager._governance.is_outstanding(notice.values["agent_id"], case_id):
                 return False
-        if presented is None:
-            presented = {
-                row.values["notification_id"]
-                for row in self.manager._records.snapshot()
-                if row.table_name == "notification_claims" and row.values["status"] == "presented"
-            }
-        if notice.values["notification_id"] in self.covered_notice_ids():
+        notice_id = notice.values["notification_id"]
+        if notice_id in self.covered_notice_ids():
             return False
         if self.summary_event(notice) is not None and not self.summary_counts(notice):
             return False
-        return (notice.values["notification_id"] not in presented
-                and self.manager._messaging.can_present(notice) and not self.suppressed(notice))
+        already_presented = self.notice_presented(notice_id) if presented is None else notice_id in presented
+        return not already_presented and self.manager._messaging.can_present(notice) and not self.suppressed(notice)
+
+    def notice_presented(self, notice_id):
+        return any(
+            row.table_name == "notification_claims" and row.values["status"] == "presented"
+            and row.values["notification_id"] == notice_id
+            for row in self.manager._records.snapshot()
+        )
+
+    def notice_presentation_uncertain(self, notice_id):
+        return any(
+            row.table_name == "notification_claims" and row.values["status"] == "uncertain"
+            and row.values["notification_id"] == notice_id
+            for row in self.manager._records.snapshot()
+        )
 
     def notice_can_wake(self, notice):
         return self.notice_pending(notice) and self._pending_notice_can_wake(notice)
@@ -324,6 +336,12 @@ class NotificationMixin:
                         ]
                         if not eligible:
                             return
+                        current = self.sessions.get(agent_id)
+                        wake = current.interaction_wake if current is not None else None
+                        if wake is not None and all(
+                            notice.values["notification_id"] in wake.notice_ids for notice in eligible
+                        ):
+                            return
                         for notice in eligible:
                             team_id = self._initial_instruction_team(self._notice_mail(notice))
                             if team_id is not None:
@@ -429,6 +447,10 @@ class NotificationMixin:
             return await self.prepare_audit_frame(session)
         async with self.lock:
             await self.reconcile_mail(session.agent_id)
+            session.frame_instructions.clear()
+            session.presenting_instructions = frozenset()
+            if session.interaction_waiters:
+                self.defer_suppressed_interactions(session.agent_id)
             self.bound_window(session)
             agent = self.require_agent(session.agent_id)
             if (
@@ -461,13 +483,9 @@ class NotificationMixin:
                 for item in notices
             ]
             if references:
-                lines = [
-                    "New addressed information (presentation is not reading, voting, or consent):"
-                ]
+                lines = [_ADDRESSED_INFORMATION]
                 for item in references:
-                    lines.append(
-                        f"- {item['source_kind']}: {item['source_id']} (notification {item['notification_id']})."
-                    )
+                    reference = f"- {item['source_kind']}: {item['source_id']} (notification {item['notification_id']})."
                     if item["source_kind"] == "personal_mail":
                         mail = next(
                             (
@@ -479,6 +497,12 @@ class NotificationMixin:
                             ),
                             None,
                         )
+                        if mail is not None and mail.message_type == "personal_instruction":
+                            # Keep the actual instruction out of the saved window
+                            # until provider entry checks the live preference.
+                            session.frame_instructions[item["notification_id"]] = f"{reference}\n{mail.payload.get('text', '')}"
+                            continue
+                        lines.append(reference)
                         if mail is not None and mail.message_type == "governance_choice_request":
                             lines.append(
                                 f"You received a governance voting email `{mail.message_id}`. You may use open_agent_mail to inspect it and independently decide whether to use submit_governance_choice. Reading is not voting."
@@ -488,13 +512,13 @@ class NotificationMixin:
                                 f"You received a system email `{mail.message_id}` about a membership vote. "
                                 f"Use open_agent_mail to inspect its proposal reference. {MEMBERSHIP_VOTE_MAIL_INSTRUCTIONS}"
                             )
-                        elif mail is not None and mail.message_type == "personal_instruction":
-                            lines.append(str(mail.payload.get("text", "")))
                         else:
                             lines.append(
                                 "Use open_agent_mail to inspect this mail; opening is not a reply or a public choice."
                             )
-                    elif item["source_kind"] == "execution":
+                        continue
+                    lines.append(reference)
+                    if item["source_kind"] == "execution":
                         execution = self.manager._records.index[("executions", (item["source_id"],))]
                         lines.append(f"Execution {item['source_id']}: last confirmed {execution.values['status']}; "
                             f"outcome unconfirmed: {bool(execution.values['outcome_unconfirmed'])}. "
@@ -513,7 +537,8 @@ class NotificationMixin:
                             if handler is not None and handler["kind"] == "agent_team":
                                 lines.append(f"The designated handling AgentTeam is {handler['principal_id']}. "
                                     "Select that current-member team scope before exercising its incident authority; personal mail itself grants no team authority.")
-                self.append(session, {"role": "user", "content": "\n".join(lines)})
+                if len(lines) > 1:
+                    self.append(session, {"role": "user", "content": "\n".join(lines)})
             summaries, chat_references = self.manager._messaging.frame_summaries(agent, include_references=True)
             if summaries:
                 # Context presentation does not mark sources read. Recompute
@@ -533,9 +558,24 @@ class NotificationMixin:
             )
             await self.checkpoint(session, extra=(record,))
 
-    def claim_records(self, session, request_id, status):
+    @staticmethod
+    def instruction_message(instructions):
+        if instructions:
+            return {"role": "user", "content": "\n".join((_ADDRESSED_INFORMATION, *instructions.values()))}
+        return None
+
+    def eligible_frame_instructions(self, session, candidates=None):
+        index = self.manager._records.index
+        return {
+            notice_id: text for notice_id, text in session.frame_instructions.items()
+            if (candidates is None or notice_id in candidates)
+            and self.notice_pending(index[("agent_notifications", (notice_id,))])
+        }
+
+    def claim_records(self, session, request_id, status, *, instructions=None, instructions_only=False):
         if session.audit_profile is not None:
             return ()
+        selected = session.presenting_instructions if instructions is None else instructions
         return tuple(
             capture(
                 self.manager,
@@ -547,4 +587,6 @@ class NotificationMixin:
                 observed_at=self.clock.wall_time(),
             )
             for row in session.frame_notices
+            if row.values["notification_id"] in selected
+            or (not instructions_only and row.values["notification_id"] not in session.frame_instructions)
         )

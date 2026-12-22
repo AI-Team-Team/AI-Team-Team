@@ -27,6 +27,11 @@ class LLMGenerationError(ATTException):
 class ModelProtocolError(LLMGenerationError):
     """A structurally invalid model response, not provider availability or tool input."""
 
+    def __init__(self, message: str, *, response_received: bool = False, usage: object | None = None) -> None:
+        super().__init__(message)
+        self.response_received = response_received
+        self.usage = usage
+
 class TokenLimitExceededError(ATTException):
     """Raised when a model exceeds its allocated session token budget."""
     pass

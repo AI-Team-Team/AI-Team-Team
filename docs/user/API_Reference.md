@@ -241,7 +241,7 @@ The fields below include inherited fields and are checked against the actual mod
 | `ActivityAdmission` | `admission_id`, `agent_id`, `status`, `durability` | `QUEUED` accepts scheduling; `COALESCED` retains an existing person's active admission. |
 | `ActivityCheckpoint` | `admission_id`, `agent_id`, `context_version`, `intent` | A committed personal boundary, not business completion. |
 | `ActivityView` | `agent_id`, `admission_id`, `scope`, `intent`, `availability` | Separates personal intent from runtime availability. |
-| `InteractionResult` | `agent_id`, `team_id`, `invocation_id`, `status`, `answer`, `error_kind`, `reason`, `tool_failures` | An observed answer and its provenance; it does not stop or publish personal activity. |
+| `InteractionResult` | `agent_id`, `team_id`, `invocation_id`, `status`, `message_id`, `answer`, `error_kind`, `reason`, `tool_failures` | A personal answer with invocation provenance or an instruction disposition with its committed mail ID. |
 | `SourceDeliveryReceipt` | `status`, `message_id`, `notification_ids`, `durability`, `state_version` | `DELIVERED` commits a source and references, not reading, reply, or consent. |
 | `BackgroundTaskHandle` | `status`, `execution_id`, `durability`, `state_version` | `BACKGROUND` identifies admitted work, not its outcome. |
 | `TaskView` | `execution_id`, `owner_agent_id`, `scope`, `tool_name`, `description`, `labels`, `execution_state`, `health_state`, `attention_state`, `visibility`, `outcome_unconfirmed`, `created_at`, `started_at`, `finished_at`, `cancellation_requested`, `result_available`, `suspended` | Independent execution, health, attention, and control evidence without a body. |
@@ -318,6 +318,7 @@ External users obtain an `AgentTeam` instance when calling `ATTManager.create_ag
 * **`launch_att(...) -> AgentTeam | TeamFormationRequest`**
   Launches an all-new child AgentTeam immediately, or returns a formation request when existing Agents must consent.
   The initiating member is never added implicitly.
+
 ## 🏛️ `ATTManager`
 
 The master controller managing the overall agent team topology, tool registrations, presets, and callback events.
@@ -486,6 +487,12 @@ Loading a SQLite checkpoint adopts durable mode after successful publication.
 * **`await execute_agent_interaction(agent: Agent, prompt: str, *, team: Optional[AgentTeam] = None) -> InteractionResult`**
   Observes an answer from the same continuing person with actual invocation and team provenance; it neither stops activity nor publishes a shared message.
   `team=None` supplies personal scope, and a concurrent input coalesces without replacing an already active scope.
+
+  The result includes the accepted instruction's `message_id`.
+
+  `InteractionStatus.DEFERRED` reports inbox delivery with presentation suppressed by the Agent's preference, so `answer` and invocation provenance are absent.
+
+  `InteractionStatus.INCOMPLETE` with `error_kind="presentation_unconfirmed"` reports a possibly sent instruction when suppression prevents another presentation.
 * **`await request_model_resource(agent: Agent, team: AgentTeam | None, error: TokenLimitExceededError) -> ResourceDecisionResult`**
   Returns `APPLIED`, `PENDING` with an independently bounded attempt ID, or `UNAVAILABLE`; it never nests a parent model call inside the requester.
 
@@ -939,7 +946,10 @@ See [Managed Link Availability](../Gated_Reading.md#managed-link-availability) f
 * **`create_doc_library(name: str, description: str, is_public: bool = False) -> str`**
   Creates a new document library owned by the caller's team.
 * **`update_library_metadata(lib_id: str, description: Optional[str] = None, is_public: Optional[bool] = None) -> str`**
-  Updates description or visibility of a library owned by the caller's team.
+
+  Updates the description or visibility of a library owned by the caller's current active AgentTeam and reports success after the change commits.
+
+  Public visibility controls directory discovery, and file access follows path ACLs.
 * **`list_public_libraries() -> str`**
   Lists publicly visible DocLibs whose owning AgentTeams have been accepted.
 * **`grant_library_permission(lib_id: str, path: str, target_team_id: str, permission: str) -> str`**

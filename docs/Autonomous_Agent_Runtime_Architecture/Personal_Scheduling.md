@@ -83,7 +83,7 @@ The manager exposes separate admission, inspection, checkpoint, and answer-obser
 | `await activate_agent(agent_id, scope=...)` | A new or coalesced `ActivityAdmission`, without waiting for an answer. |
 | `inspect_agent_activity(agent_id)` | An `ActivityView` of current intent, availability, admission, and scope. |
 | `await wait_for_activity_checkpoint(admission_id, intent=...)` | An accepted personal boundary, optionally filtered by intent. |
-| `await execute_agent_interaction(agent, prompt, team=...)` | An `InteractionResult` observing the same person's answer or explicit stopping boundary. |
+| `await execute_agent_interaction(agent, prompt, team=...)` | An `InteractionResult` reporting that person's answer, explicit stopping boundary, or deferred instruction. |
 
 The [public API reference](../user/API_Reference.md#-attmanager) defines full signatures and observer-cancellation behavior.
 
@@ -125,13 +125,33 @@ Losing membership while waiting therefore prevents that scope from becoming futu
 
 `execute_agent_interaction()` submits a personal instruction and observes an actual answer or explicit stopping boundary through the same runtime.
 
-Its `InteractionResult` takes both `invocation_id` and `team_id` from the same committed invocation record.
+A completed `InteractionResult` takes both `invocation_id` and `team_id` from the same committed invocation record and includes the instruction's `message_id`.
+
+When do-not-disturb suppresses an accepted instruction and the runtime confirms it was withheld from the provider, the Host's observation ends with `DEFERRED` and the committed mail ID.
+
+The runtime checks the recipient's preference when preparing an interaction, reserving its model budget, and handing its input to the provider.
+
+An instruction-only wake preserves the Agent's previous idle or sleep choice during preparation, including any finite sleep deadline.
+
+If suppression removes the only reason to wake before provider entry, preparation ends and the Agent keeps that choice.
+
+An independent activation can take over the prepared activity and continue in its captured scope.
+
+If the eligible instructions change before dispatch, an unused reservation settles as confirmed unsent and the runtime prepares a replacement within the same sequence budget.
+
+A provider response confirms presentation even when its answer fails protocol validation, so the observer can still receive a valid subsequent answer.
+
+If the provider may have received the instruction and suppression prevents another presentation, the Host receives `INCOMPLETE` with the mail ID and the unconfirmed presentation reason.
+
+Deferred text remains available in the recipient's inbox.
+
+When a preference ends during an in-flight attempt, its unread summary leaves the instruction with its existing observer so a confirmed-unsent attempt can still retry it.
 
 When an Agent requests a scope change and chooses idle or sleep in one batch, the result shows the team of that invocation and `inspect_agent_activity()` shows the accepted scope for the person's next invocation.
 
 Tool-only responses, fairness checkpoints, and scope changes alone do not satisfy an answer observer.
 
-An instruction not yet presented when the person chooses idle or sleep remains observable through a subsequent admission.
+An eligible instruction waiting for presentation when the person chooses idle or sleep remains observable through a subsequent admission.
 
 Cancellation before instruction acceptance leaves no partial source or admission, while cancellation after acceptance cannot discard the accepted source or its scheduling handoff.
 

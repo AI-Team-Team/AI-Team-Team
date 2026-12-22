@@ -10,6 +10,7 @@ from ai_team_team import (
     Agent,
     AgentTeam,
     InteractionResult,
+    InteractionStatus,
     FileReadConfig,
     FileReadResult,
     LLMClientProto,
@@ -60,6 +61,13 @@ assert_type(tool.json_schema, Dict[str, Any])
 assert_type(ToolResult("call-1", "noop", "done"), ToolResult)
 assert_type(InteractionResult, type[InteractionResult])
 assert_type(FileReadResult, type[FileReadResult])
+
+
+async def observe_personal_instruction(manager: ATTManager, agent: Agent) -> None:
+    result = await manager.execute_agent_interaction(agent, "Review the notes.")
+    assert_type(result, InteractionResult)
+    assert_type(result.status, InteractionStatus)
+    assert_type(result.message_id, str | None)
 
 
 def create_shared_memberships(

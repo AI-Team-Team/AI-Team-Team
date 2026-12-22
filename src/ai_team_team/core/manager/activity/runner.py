@@ -4,7 +4,7 @@ import asyncio
 import contextvars
 
 from ai_team_team.core.exceptions import ModelProtocolError, StatePersistenceError, ToolArgumentError
-from ai_team_team.core.response import ToolResult, ToolResultStatus
+from ai_team_team.core.response import InteractionResult, InteractionStatus, ToolResult, ToolResultStatus
 from ai_team_team.core.strategies.provider_frames import _close_interrupted_tool_batch
 from ai_team_team.core.strategies.shared import (
     _extract_final_answer,
@@ -17,7 +17,7 @@ from ai_team_team.core.strategies.shared import (
 from ai_team_team.core.text_action import has_text_action, parse_text_action, parse_tool_arguments
 
 from .tools import ForegroundToolMixin
-from .values import ModelUnavailable, ScopeUnavailable, capture, identifier, scope_fields
+from .values import InteractionWakeDeferred, ModelUnavailable, ScopeUnavailable, capture, identifier, scope_fields
 
 
 class RunnerMixin(ForegroundToolMixin):
@@ -70,6 +70,8 @@ class RunnerMixin(ForegroundToolMixin):
             raise
         finally:
             session.transient_delivery = next_delivery if session.active and not self.closing else ()
+            session.presenting_instructions = frozenset()
+            session.frame_instructions.clear()
             session.new_transient_observations.clear()
             session.invocation_observations.clear()
             for variable, token in reversed(tokens):
@@ -185,6 +187,10 @@ class RunnerMixin(ForegroundToolMixin):
                     tools=list(tools.values()) if native else None,
                     audit_profile=session.audit_profile,
                 )
+            except InteractionWakeDeferred:
+                if await self.withdraw_interaction_wake(session):
+                    return ()
+                continue
             except ModelProtocolError:
                 self.append(session, {"role": "user", "content":
                     "The last model response violated the tool-call protocol. No malformed call was executed. Correct the structure."},
@@ -369,25 +375,21 @@ class RunnerMixin(ForegroundToolMixin):
         for mail_id, future in tuple(getattr(session, "interaction_waiters", ())):
             if future.done():
                 continue
-            notice_id = f"NOTICE-{mail_id}"
-            presented = any(
-                row.table_name == "notification_claims"
-                and row.values["notification_id"] == notice_id
-                and row.values["status"] == "presented"
-                for row in self.manager._records.snapshot()
-            )
             if session.failure is not None:
                 future.set_exception(session.failure)
-            elif presented and (answer_ready or stopping):
+            elif (answer_ready or stopping) and self.notice_presented(f"NOTICE-{mail_id}"):
                 invocation_id = session.last_checkpoint_invocation_id if stopping else session.invocation_id
                 invocation = self.manager._records.index.get(("activity_invocations", (invocation_id,)))
                 if invocation is None or invocation.values["agent_id"] != session.agent_id:
                     future.set_exception(StatePersistenceError("The observed interaction has no committed invocation for this Agent."))
                     continue
-                future.set_result((
-                    session.answer,
-                    invocation.values["scope_team_id"],
-                    invocation.values["invocation_id"],
+                future.set_result(InteractionResult(
+                    agent_id=session.agent_id,
+                    team_id=invocation.values["scope_team_id"],
+                    invocation_id=invocation.values["invocation_id"],
+                    status=InteractionStatus.COMPLETED,
+                    message_id=mail_id,
+                    answer=session.answer,
                 ))
 
     async def end_invocation(self, session, *, budget_yield=False):

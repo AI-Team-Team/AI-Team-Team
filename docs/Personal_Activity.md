@@ -14,7 +14,7 @@ The Autonomous Agent Runtime schedules that person's work; Governance, Team Form
 | --- | --- |
 | `ActivityAdmission(status="QUEUED")` | Personal activity was accepted for scheduling, with an admission ID and explicit durability mode. |
 | `ActivityAdmission(status="COALESCED")` | The same person's existing activity receives the input without a concurrent model-driven copy or scope replacement. |
-| `InteractionResult` | That person returned an answer with actual Agent, team, and invocation provenance. |
+| `InteractionResult` | An observed personal answer with actual invocation provenance or a deferred instruction with its committed mail ID. |
 | `ActivityCheckpoint` | The admitted activity committed a personal context boundary with an intent of `continuing`, `idle`, or `sleep`. |
 | `SourceDeliveryReceipt` | A deliberately published source and its delivery references were committed. |
 | `BackgroundTaskHandle` | An owned execution was admitted; it does not establish execution completion. |
@@ -41,6 +41,16 @@ This waits for the Agent's actual idle choice; it is not a Host command to force
 `execute_agent_interaction(person, prompt, team=None)` instead delivers a personal instruction and observes an answer from the same activity.
 
 The answer observer is registered when the addressed instruction commits, before a continuing Agent can answer it.
+
+When the runtime confirms that the Agent's do-not-disturb preference kept the instruction from the provider, the Host receives `InteractionStatus.DEFERRED` and the committed `message_id`.
+
+The instruction remains available in the personal inbox for deliberate reading, and its mail arrival does not wake an idle or sleeping Agent while the preference applies.
+
+When the instruction is the only reason for a wake that is still being prepared, a preference set before provider entry can defer the instruction and preserve the Agent's original idle or sleep choice.
+
+A provider response confirms presentation even if the response needs protocol correction.
+
+When the provider may have received the instruction and suppression prevents another presentation, the Host receives `InteractionStatus.INCOMPLETE` with the same `message_id`.
 
 Cancelling an answer or checkpoint observer does not cancel the person, undo an accepted operation, or acknowledge an unread source.
 

@@ -10,7 +10,7 @@ from email.utils import parsedate_to_datetime
 from threading import Event
 
 from ai_team_team.core.adapters import HandlerClientAdapter
-from ai_team_team.core.exceptions import ModelProtocolError
+from ai_team_team.core.exceptions import ModelProtocolError, TokenLimitExceededError
 from ai_team_team.core.response import LLMResponse, ToolCall
 from ai_team_team.core.utils import (
     _actual_usage,
@@ -23,7 +23,7 @@ from ai_team_team.core.utils import (
 )
 from ai_team_team.database.persistence.records import freeze, thaw
 
-from .values import ModelUnavailable, capture, identifier
+from .values import InstructionFrameChanged, InteractionWakeDeferred, ModelUnavailable, capture, identifier
 
 
 class ModelRequestService:
@@ -175,6 +175,7 @@ class ModelRequestService:
                 else:
                     error.usage = getattr(task.exception(), "usage", None)
                     error.request_sent = getattr(task.exception(), "request_sent", None)
+                    error.response_received = getattr(task.exception(), "response_received", False)
             raise error
         except asyncio.CancelledError:
             stopped.set()
@@ -287,26 +288,38 @@ class ModelRequestService:
         prompt_copy = await asyncio.to_thread(thaw, immutable_prompt)
         if system_instruction_factory is not None:
             system_instruction = system_instruction_factory()
-        estimated_prompt, eligible = activity.transient_prompt(
-            session, prompt_copy, captured_observations,
-        )
-        input_tokens = await asyncio.to_thread(
-            _count_request_input_tokens, manager, alias, estimated_prompt, system_instruction, tools
-        )
         output_budget = _configured_output_limit(manager, alias)
         retries = policy.max_retries if maintenance_segment is None else 0
-        for attempt in range(1, retries + 2):
-            if attempt > 1 and ordinary:
-                await activity.prepare_frame(session)
-                if system_instruction_factory is not None:
-                    system_instruction = system_instruction_factory()
-                retry_prompt, captured_observations, other_transient = activity.capture_transient_input(
-                    session, activity.require_agent(session.agent_id).messages,
-                )
-                prompt_copy = await asyncio.to_thread(thaw, freeze(retry_prompt))
+        attempt = 1
+        rebuild_frame = False
+        candidates = None
+        input_tokens = None
+        while attempt <= retries + 1:
+            if rebuild_frame:
+                if ordinary:
+                    await activity.prepare_frame(session)
+                    if system_instruction_factory is not None:
+                        system_instruction = system_instruction_factory()
+                    retry_prompt, captured_observations, other_transient = activity.capture_transient_input(
+                        session, activity.require_agent(session.agent_id).messages,
+                    )
+                    prompt_copy = await asyncio.to_thread(thaw, freeze(retry_prompt))
+                else:
+                    prompt_copy = await asyncio.to_thread(thaw, immutable_prompt)
+                candidates = None
+                rebuild_frame = False
+            if ordinary:
+                activity.require_interaction_wake(session)
+            instructions = activity.eligible_frame_instructions(session, candidates) if ordinary else {}
+            candidates = frozenset(instructions)
+            instruction_message = activity.instruction_message(instructions)
+            eligible = ()
+            if ordinary or input_tokens is None:
                 estimated_prompt, eligible = activity.transient_prompt(
                     session, prompt_copy, captured_observations,
                 )
+                if instruction_message is not None:
+                    estimated_prompt = [*estimated_prompt, instruction_message]
                 input_tokens = await asyncio.to_thread(
                     _count_request_input_tokens,
                     manager,
@@ -315,8 +328,6 @@ class ModelRequestService:
                     system_instruction,
                     tools,
                 )
-            elif attempt > 1:
-                prompt_copy = await asyncio.to_thread(thaw, immutable_prompt)
             remaining = deadline - activity.clock.monotonic()
             if remaining <= 0:
                 break
@@ -384,6 +395,13 @@ class ModelRequestService:
             transient_presented = False
             eligible_ids = frozenset(item.execution_id for item in eligible)
 
+            def check_instruction_frame():
+                if ordinary:
+                    activity.require_interaction_wake(session)
+                    remaining_instructions = activity.eligible_frame_instructions(session, candidates)
+                    if remaining_instructions.keys() != candidates:
+                        raise InstructionFrameChanged(remaining_instructions)
+
             def prepare_dispatch(provider_prompt, provider_deadline, stopped):
                 nonlocal sent, projected_handoff, transient_presented
                 # Direct clients and built-in handlers reach this point inside
@@ -393,12 +411,16 @@ class ModelRequestService:
                         raise TimeoutError("The model request expired before provider dispatch.")
                     self.check_request(session, maintenance_segment, audit_profile,
                                        auxiliary_invocation=auxiliary_invocation)
+                    check_instruction_frame()
                     projected, presented = activity.transient_prompt(
                         session, provider_prompt, captured_observations, eligible=eligible_ids,
                     )
+                    if instruction_message is not None:
+                        projected = [*projected, dict(instruction_message)]
                     if stopped.is_set() or activity.clock.monotonic() >= provider_deadline:
                         raise TimeoutError("The model request expired before provider dispatch.")
                     if ordinary:
+                        session.presenting_instructions = candidates
                         presented_ids = {item.execution_id for item in presented}
                         projected_handoff = tuple(item for item in session.transient_delivery if item.execution_id in presented_ids)
                         session.transient_delivery = ()
@@ -408,12 +430,14 @@ class ModelRequestService:
 
             try:
                 self.check_request(session, maintenance_segment, audit_profile, auxiliary_invocation=auxiliary_invocation)
+                check_instruction_frame()
                 claim_id = await manager.token_budget.reserve_request(
                     request,
                     input_tokens,
                     output_budget,
-                    related_records=activity.claim_records(session, request_id, "reserved")
+                    related_records=activity.claim_records(session, request_id, "reserved", instructions=candidates)
                     if ordinary else (),
+                    authority_check=check_instruction_frame if ordinary else None,
                 )
                 if tracks_availability:
                     session.last_request_id = request_id
@@ -434,6 +458,7 @@ class ModelRequestService:
                     session, max(0, deadline - activity.clock.monotonic())
                 ):
                     self.check_request(session, maintenance_segment, audit_profile, auxiliary_invocation=auxiliary_invocation)
+                    check_instruction_frame()
                     remaining_now = deadline - activity.clock.monotonic()
                     if remaining_now <= 0:
                         raise TimeoutError("The sequence budget expired before provider dispatch.")
@@ -458,7 +483,7 @@ class ModelRequestService:
                         (
                             dispatched,
                             *(
-                                activity.claim_records(session, request_id, "dispatched")
+                                activity.claim_records(session, request_id, "dispatched", instructions=candidates)
                                 if ordinary
                                 else ()
                             ),
@@ -487,18 +512,14 @@ class ModelRequestService:
                         or any(not isinstance(call, ToolCall) or not isinstance(call.name, str) or not call.name
                             or not isinstance(call.arguments, dict) or any(type(key) is not str for key in call.arguments)
                             for call in response.tool_calls)):
-                    error = ModelProtocolError("The response violates the native text/tool envelope.")
-                    error.usage = response.usage
-                    raise error
+                    raise ModelProtocolError("The response violates the native text/tool envelope.", usage=response.usage)
                 call_ids = [call.call_id for call in response.tool_calls]
                 if any(
                     not isinstance(identity, str) or not identity.strip() for identity in call_ids
                 ) or len(set(call_ids)) != len(call_ids):
-                    error = ModelProtocolError(
-                        "Native tool-call identities must be nonblank and unique within a batch."
+                    raise ModelProtocolError(
+                        "Native tool-call identities must be nonblank and unique within a batch.", usage=response.usage,
                     )
-                    error.usage = response.usage
-                    raise error
                 output_tokens = self.estimated_output_usage(response, alias)
                 if output_tokens is None:
                     raise ModelProtocolError("The model output does not have a serializable tool envelope.")
@@ -510,9 +531,13 @@ class ModelRequestService:
                     outcome="completed",
                     allow_closing=True,
                 )
+                if ordinary:
+                    await activity.confirm_interaction_wake(session)
                 if tracks_availability:
                     session.last_request_id = request_id
                     session.availability = "ready"
+                if instruction_message is not None:
+                    activity.append(session, instruction_message)
                 if transient_presented:
                     session.transient_input_presented = True
                     manager._memory.accept_recall_delivery(
@@ -520,6 +545,11 @@ class ModelRequestService:
                     )
                 return response
             except BaseException as error:
+                confirmed_unsent = not sent or getattr(error, "request_sent", None) is False
+                observed = getattr(error, "observed_response", response)
+                response_received = observed is not None or getattr(error, "response_received", False) is True
+                instruction_response = bool(ordinary and session.presenting_instructions
+                                            and not confirmed_unsent and response_received)
                 if transient_presented:
                     if getattr(error, "request_sent", None) is False and response is None:
                         session.transient_delivery = projected_handoff
@@ -545,11 +575,9 @@ class ModelRequestService:
                 if claim_id is not None:
                     claim = manager._records.index[("model_token_claims", (claim_id,))]
                     if claim.values["settlement"] == "reserved":
-                        confirmed_unsent = not sent or getattr(error, "request_sent", None) is False
-                        observed = getattr(error, "observed_response", response)
                         usage_source = error if getattr(error, "usage", None) is not None else observed
                         output_tokens = self.estimated_output_usage(observed, alias) if not confirmed_unsent else None
-                        known = output_tokens is not None or _usage_field(
+                        known = instruction_response or output_tokens is not None or _usage_field(
                             getattr(usage_source, "usage", None),
                             "total_tokens", "total_token_count", "prompt_tokens", "input_tokens",
                             "completion_tokens", "output_tokens",
@@ -570,7 +598,7 @@ class ModelRequestService:
                             if known and not confirmed_unsent
                             else None,
                             outcome="cancelled"
-                            if isinstance(error, asyncio.CancelledError)
+                            if isinstance(error, (asyncio.CancelledError, InstructionFrameChanged, InteractionWakeDeferred))
                             else "failed",
                             allow_closing=True,
                         )
@@ -598,6 +626,31 @@ class ModelRequestService:
                     ),
                 ):
                     raise
+                if isinstance(error, InteractionWakeDeferred):
+                    raise
+                if isinstance(error, InstructionFrameChanged):
+                    candidates = error.notice_ids
+                    continue
+                if ordinary and not confirmed_unsent:
+                    await activity.confirm_interaction_wake(session)
+                if instruction_response:
+                    activity.append(session, instruction_message)
+                    async with activity.lock:
+                        await activity.checkpoint(session, extra=activity.claim_records(
+                            session, request_id, "presented", instructions_only=True,
+                        ))
+                if ordinary and session.presenting_instructions:
+                    session.presenting_instructions = frozenset()
+                    activity.defer_suppressed_interactions(session.agent_id)
+                if ordinary and confirmed_unsent:
+                    activity.require_interaction_wake(session)
+                    # Waiting on the ledger can make an otherwise valid
+                    # estimate stale before its quota is actually checked.
+                    if isinstance(error, TokenLimitExceededError):
+                        remaining_instructions = activity.eligible_frame_instructions(session, candidates)
+                        if remaining_instructions.keys() != candidates:
+                            candidates = frozenset(remaining_instructions)
+                            continue
                 failure = error
                 if isinstance(error, ModelProtocolError) and maintenance_segment is None:
                     if ordinary:
@@ -642,6 +695,10 @@ class ModelRequestService:
                     break
                 if delay:
                     await activity.clock.sleep(delay)
+                attempt += 1
+                rebuild_frame = True
+        if ordinary:
+            activity.require_interaction_wake(session)
         failure = failure or TimeoutError("The model retry sequence exhausted its time budget.")
         recoverable = (
             _is_retryable_llm_error(failure)
@@ -654,7 +711,6 @@ class ModelRequestService:
             else None
         )
         resource_attempt_id = None
-        from ai_team_team.core.exceptions import TokenLimitExceededError
         if isinstance(failure, TokenLimitExceededError) and ordinary:
             owner = activity.require_agent(session.agent_id)
             remedy = await manager._failover.request(owner, activity.team_for(session), failure, failed_binding=binding)

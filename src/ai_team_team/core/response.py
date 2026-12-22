@@ -30,6 +30,7 @@ class ToolFailureSummary(BaseModel):
 class InteractionStatus(str, Enum):
     COMPLETED = "completed"
     INCOMPLETE = "incomplete"
+    DEFERRED = "deferred"
 
 
 class AuditStatus(str, Enum):
@@ -58,7 +59,7 @@ class AuditResult(BaseModel):
 
 
 class InteractionResult(BaseModel):
-    """An observed answer or availability result from continuing personal activity."""
+    """An observed answer, availability result, or deferred personal instruction."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -66,6 +67,7 @@ class InteractionResult(BaseModel):
     team_id: Optional[str] = None
     invocation_id: Optional[str] = None
     status: InteractionStatus
+    message_id: Optional[str] = None
     answer: Optional[str] = None
     error_kind: Optional[str] = None
     reason: Optional[str] = None
@@ -75,6 +77,8 @@ class InteractionResult(BaseModel):
     def text(self) -> str:
         if self.status is InteractionStatus.COMPLETED:
             return self.answer or ""
+        if self.status is InteractionStatus.DEFERRED:
+            return f"[Interaction deferred: {self.reason or 'notification suppression deferred presentation'}]"
         return f"[Interaction unavailable: {self.reason or 'unknown resource failure'}]"
 
 

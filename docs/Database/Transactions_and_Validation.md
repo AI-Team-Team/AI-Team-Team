@@ -104,6 +104,8 @@ Receipt identity is independent of record ordering, and an invalid operation ID 
 
 Authoritative domain commits await their own receipt rather than flush all unrelated dirty state.
 
+Team DocLib metadata commits verify the stored description and public visibility inside the same transaction before the receipt can authorize live publication.
+
 Position transitions bind their accepted timestamp and cooldown inside the actual SQLite transaction after materialization and validation, using an event-loop clock handoff.
 
 Pending-delta merging retains that binding, and the canonical receipt covers its final values.

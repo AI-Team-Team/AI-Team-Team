@@ -133,14 +133,19 @@ class HandlerClientAdapter:
         elif isinstance(res, str):
             return LLMResponse(text=res)
         elif isinstance(res, dict):
+            usage = res.get("usage")
+
+            def invalid_response(reason: str) -> ModelProtocolError:
+                return ModelProtocolError(reason, response_received=True, usage=usage)
+
             text = res.get("text")
             t_calls = []
             calls = res.get("tool_calls", [])
             if not isinstance(calls, list):
-                raise ModelProtocolError("The native tool-call collection must be a list.")
+                raise invalid_response("The native tool-call collection must be a list.")
             for tc in calls:
                 if not isinstance(tc, dict) or not isinstance(tc.get("function", {}), dict):
-                    raise ModelProtocolError("A native tool call must contain an object function envelope.")
+                    raise invalid_response("A native tool call must contain an object function envelope.")
                 function = tc.get("function") or {}
                 name = tc.get("name") or function.get("name")
                 arguments = tc.get("arguments", function.get("arguments", {}))
@@ -148,9 +153,9 @@ class HandlerClientAdapter:
                     try:
                         arguments = json.loads(arguments)
                     except json.JSONDecodeError as exc:
-                        raise ModelProtocolError("Native tool arguments contain invalid JSON.") from exc
+                        raise invalid_response("Native tool arguments contain invalid JSON.") from exc
                 if not isinstance(arguments, dict):
-                    raise ModelProtocolError("Native tool arguments must be a JSON object.")
+                    raise invalid_response("Native tool arguments must be a JSON object.")
                 t_calls.append(ToolCall(
                     call_id=tc.get("id"),
                     name=name,
@@ -160,7 +165,7 @@ class HandlerClientAdapter:
             return LLMResponse(
                 text=text,
                 tool_calls=t_calls,
-                usage=res.get("usage"),
+                usage=usage,
             )
             
         raise ValueError(f"Invalid response type returned by generator handler: {type(res)}")

@@ -2,6 +2,9 @@
 
 from typing import Any, Dict, Iterable, Optional
 
+from sqlalchemy import select
+
+from ai_team_team.core.exceptions import StatePersistenceError
 from ai_team_team.database.models import (
     DocLibFileModel,
     DocLibLinkModel,
@@ -11,6 +14,15 @@ from ai_team_team.database.models import (
 
 
 class LibraryWriteMixin:
+    @staticmethod
+    def _verify_library_metadata(session: Any, metadata: Dict[str, Any]) -> None:
+        """Read committed candidates through SQL, including any trigger effects."""
+        for lib_id, (description, is_public) in metadata.items():
+            row = session.execute(select(LibraryModel.description, LibraryModel.is_public_visible)
+                                  .where(LibraryModel.lib_id == lib_id)).one_or_none()
+            if row != (description, int(is_public)):
+                raise StatePersistenceError("The stored library metadata differs from the accepted operation.")
+
     @staticmethod
     def _write_libraries(session: Any, libraries: Iterable[Dict[str, Any]]) -> None:
         for library in libraries:

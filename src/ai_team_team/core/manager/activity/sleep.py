@@ -161,6 +161,16 @@ class SleepMixin:
         if self.closing or self.sessions.get(owner) is not session or session.generation != self.generation:
             return
         self.require_agent(owner)
+        if session.active and session.interaction_wake is not None:
+            await self.confirm_interaction_wake_locked(session)
+            return
+        if session.interaction_wake is not None and not self.sleep_deadline_reached(session):
+            try:
+                await self.retry_interaction_wake_locked(session)
+            except ModelUnavailable as error:
+                self.arm_provider_retry(session, error)
+                raise
+            return
         live = self.models.live.get(owner)
         if live is not None and not live.done():
             def provider_stopped(_done):

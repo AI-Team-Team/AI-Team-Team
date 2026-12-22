@@ -48,7 +48,8 @@ class TokenBudgetLedger:
                 reserved += claim["prompt_budget"] + claim["output_budget"]
         return usage, reserved
 
-    async def reserve_request(self, request_record, prompt_tokens: int, output_tokens: int, *, related_records=()):
+    async def reserve_request(self, request_record, prompt_tokens: int, output_tokens: int, *,
+                              related_records=(), authority_check=None):
         """Commit a concrete common-service request and its quota claim before send.
 
         The trusted service chooses ordinary, audit, or maintenance provenance;
@@ -74,6 +75,8 @@ class TokenBudgetLedger:
                             for key in IMMUTABLE_FIELDS[request_record.table_name].split()):
                         raise ValueError("The token claim does not identify this concrete request.")
                     return previous.values["claim_id"]
+            if authority_check is not None:
+                authority_check()
             reservation = self.reserve(request_record.values["model_alias"], prompt_tokens, output_tokens)
             if reservation is None:
                 reservation = TokenReservation(uuid.uuid4().hex, request_record.values["model_alias"], prompt_tokens, output_tokens)

@@ -21,6 +21,15 @@ def derive_recovery(staged, checkpoint_id, publication_id):
     existing = {row.values["affected_identity"] for row in records
                 if row.table_name == "recovery_incidents" and row.values["checkpoint_id"] == checkpoint_id}
     affected, captured, events, notifications = set(), [], [], []
+    markers = {row.values["agent_id"]: row.values for row in records if row.table_name == "agent_activities"}
+    live_admissions = {row.values["admission_id"] for row in records
+                       if row.table_name == "activity_admissions" and row.values["disposition"] == "admitted"}
+    frames = {row.values["frame_id"]: row.values["invocation_id"]
+              for row in records if row.table_name == "notification_frames"}
+    dispatched_invocations = {
+        frames.get(row.values["frame_id"]) if row.values["frame_id"] is not None else row.values["auxiliary_invocation_id"]
+        for row in records if row.table_name == "model_requests" and row.values["dispatch_state"] in {"sent", "unknown_sent"}
+    }
     arrivals = {}
     for row in records:
         if row.table_name == "agent_notifications":
@@ -29,6 +38,13 @@ def derive_recovery(staged, checkpoint_id, publication_id):
     for row in records:
         if row.table_name == "activity_invocations":
             if row.values["boundary_at"] is not None:
+                continue
+            marker = markers.get(row.values["agent_id"])
+            if (marker is not None and marker["intent"] in {"idle", "sleep"} and marker["admission_id"] is None
+                    and row.values["admission_id"] in live_admissions
+                    and row.values["invocation_id"] not in dispatched_invocations):
+                # Preparation for an addressed wake leaves the last personal
+                # intent in force until there is evidence of provider handoff.
                 continue
             key = f"invocation:{row.values['invocation_id']}"
             invocation_id, execution_id = row.values["invocation_id"], None

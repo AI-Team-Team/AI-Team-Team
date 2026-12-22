@@ -413,9 +413,16 @@ class PersistenceCoordinator:
             return {**earlier, "_acceptance_times": acceptance_times}
         if earlier.get("state_version", 1) > later.get("state_version", 1):
             earlier, later = later, earlier
+        library_metadata = dict(earlier.get("_library_metadata", {}))
+        for lib_id, metadata in later.get("_library_metadata", {}).items():
+            if lib_id in library_metadata and library_metadata[lib_id] != metadata:
+                raise StatePersistenceError("Conflicting library metadata acknowledgements cannot share a write.")
+            library_metadata[lib_id] = metadata
         read_compensations = tuple(earlier.get("_read_compensations", ())) + tuple(later.get("_read_compensations", ()))
         if later.get("full"):
             merged = dict(later)
+            if library_metadata:
+                merged["_library_metadata"] = library_metadata
             merged["_acceptance_times"] = acceptance_times
             merged["records"] = merge_records(earlier.get("records", ()), later.get("records", ()), read_compensations=read_compensations)
             merged["_read_compensations"] = read_compensations
@@ -424,6 +431,8 @@ class PersistenceCoordinator:
                 merged[key] = tuple(set(earlier.get(key, ())) | set(later.get(key, ())))
             return merged
         merged = dict(earlier)
+        if library_metadata:
+            merged["_library_metadata"] = library_metadata
         merged["_acceptance_times"] = acceptance_times
         merged["full"] = bool(earlier.get("full"))
         merged["state_version"] = max(later.get("state_version", 1), earlier.get("state_version", 1))

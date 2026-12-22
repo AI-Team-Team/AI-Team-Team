@@ -59,22 +59,27 @@ class SuppressionSummaryMixin:
                 for (kind, source), count in sorted(counts.items(), key=lambda item: (item[0][0], item[0][1] or ""))]
 
     def suppression_summary_records(self, preference):
-        covered = self.covered_notice_ids()
+        owner = preference.values["agent_id"]
+        session = self.sessions.get(owner)
+        handled = self.covered_notice_ids()
+        if session is not None:
+            # An in-flight instruction retains its observation. If the attempt
+            # is confirmed unsent, the original notice can be considered again.
+            handled = handled | session.presenting_instructions
         presented = {row.values["notification_id"] for row in self.manager._records.snapshot()
             if row.table_name == "notification_claims" and row.values["status"] == "presented"}
         selected = [row for row in self.manager._records.snapshot() if row.table_name == "agent_notifications"
-            and row.values["agent_id"] == preference.values["agent_id"]
-            and row.values["notification_id"] not in covered | presented and self.preference_matches(preference, row)
+            and row.values["agent_id"] == owner
+            and row.values["notification_id"] not in handled | presented and self.preference_matches(preference, row)
             and self.eligible_summary_notice(row, excluded=(preference.values["preference_id"],))]
         if not selected:
             return (), (), ()
-        owner = preference.values["agent_id"]
         event = self.manager._memory.record_event("notification_summary", agent=self.require_agent(owner),
             payload={"preference_id": preference.values["preference_id"]}, persist=False, inherit_context=False, staged=True)
         notice_id = f"SUMMARY-{preference.values['preference_id']}"
         marker = self.manager._records.index.get(("agent_activities", (owner,)))
         arrival = marker.values["arrival_generation"] + 1 if marker else 1
-        session = self.sessions.get(owner) or Session(owner, identifier("ADMISSION"), self.generation, active=False, intent="idle")
+        session = session or Session(owner, identifier("ADMISSION"), self.generation, active=False, intent="idle")
         rows = [capture(self.manager, "agent_notifications", notification_id=notice_id, agent_id=owner,
             source_kind="system_event", system_event_id=event.event_id, classification="ordinary",
             deduplication_key=f"suppression-ended:{preference.values['preference_id']}",

@@ -83,6 +83,7 @@ class SuppressionMixin(SuppressionSummaryMixin, CountdownMixin):
                     authority_check=lambda: (self.suppression_actor(owner), self.validate_suppression_source(owner, preference)))
             finally:
                 if operation in self.manager._records.receipts:
+                    self.defer_suppressed_interactions(owner.agent_id)
                     if deadline is not None:
                         self.suppression_deadlines[preference_id] = deadline
                         self.arm_suppression(row)

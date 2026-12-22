@@ -9,6 +9,7 @@ from ..gated_reader import FileReadResult
 from ..core.exceptions import (
     AgentTeamUnavailableError,
     LibraryIdentityConflictError,
+    ResourceNotFoundError,
     ToolArgumentError,
     ToolBusinessError,
     ToolError,
@@ -48,31 +49,28 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
         """Updates description or visibility of a library owned by the caller's team. Arguments: lib_id (str), description (str, optional), is_public (bool, optional)"""
         if not att_manager:
             raise ToolBusinessError("ATTManager is not available in tools context.")
-        if lib_id not in att_manager.libraries:
-            raise ToolBusinessError(f"Document library {lib_id!r} was not found.")
-            
-        lib = att_manager.libraries[lib_id]
         caller_team = _resolve_actual_team(caller_node, att_manager)
-        if not caller_team or lib.owner_team_id != caller_team.team_id:
-            raise ToolPermissionError(
-                f"Permission denied: the active AgentTeam does not own library {lib_id!r}."
+        if caller_team is None:
+            raise ToolPermissionError("The active AgentTeam could not be resolved.")
+        try:
+            await att_manager._library_service.update_metadata(
+                caller_team, lib_id, description=description, is_public=is_public,
             )
-            
-        if description is not None:
-            lib.description = description
-        if is_public is not None:
-            lib.is_public_visible = is_public
-        att_manager._auto_save(libraries={lib_id})
+        except ResourceNotFoundError as error:
+            raise ToolBusinessError(f"Document library {lib_id!r} was not found.") from error
+        except AgentTeamUnavailableError as error:
+            raise ToolBusinessError(str(error), error_kind="team_unavailable") from error
         return f"Successfully updated metadata for library '{lib_id}'."
 
     async def list_public_libraries() -> str:
         """Lists all document libraries registered as publicly visible. Arguments: none"""
         if not att_manager:
             raise ToolBusinessError("ATTManager is not available in tools context.")
-        libs = [
-            f"- ID: {lib.lib_id} | Name: {lib.name} | Owner: {lib.owner_team_id} | Description: {lib.description}"
-            for lib in att_manager._library_service.public_libraries()
-        ]
+        with att_manager._snapshot_lock:
+            libs = [
+                f"- ID: {lib.lib_id} | Name: {lib.name} | Owner: {lib.owner_team_id} | Description: {lib.description}"
+                for lib in att_manager._library_service.public_libraries()
+            ]
         if not libs:
             return "No public document libraries found."
         return "Public Document Libraries:\n" + "\n".join(libs)

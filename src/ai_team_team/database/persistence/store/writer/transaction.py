@@ -132,6 +132,7 @@ class StoreWriteMixin(
                 # facts. Validate those effects before the real commit too.
                 candidate = self._validation.prepare(session)
             self._verify_timed_projections(session, timed_projections)
+            self._verify_library_metadata(session, snapshot.get("_library_metadata", {}))
             session.commit()
             self._validation.finish(None if timestamps else candidate)
             return self._accepted_write(receipts, timestamps)

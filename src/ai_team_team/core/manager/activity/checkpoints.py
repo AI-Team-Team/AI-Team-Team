@@ -31,7 +31,7 @@ class CheckpointMixin:
         values.update(
             intent=session.intent,
             availability=session.availability,
-            admission_id=session.admission_id if session.active else None,
+            admission_id=session.admission_id if session.active and session.interaction_wake is None else None,
             context_version=session.context_version,
         )
         values.update(changes)
@@ -138,7 +138,8 @@ class CheckpointMixin:
 
         agent = self.require_agent(session.agent_id)
         previous_context = agent.last_context
-        scope = session.scope if next_scope is None else next_scope
+        wake = session.interaction_wake
+        scope = wake.prior_scope if wake is not None else (session.scope if next_scope is None else next_scope)
         next_context = {
             **(previous_context or {}),
             "activity_scope": scope.model_dump(mode="json"),

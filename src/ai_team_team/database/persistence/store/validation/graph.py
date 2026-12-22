@@ -24,7 +24,7 @@ SOURCE_COLUMNS = {
     "agent_messages": ("agent_id", "invocation_id", "source_execution_id", "source_chat_message_id"),
     "agent_memory_segments": ("segment_id", "agent_id", "invocation_id"),
     "agent_memory_cards": ("agent_id", "invocation_id", "segment_id"),
-    "agent_inbox": ("message_id", "agent_id"),
+    "agent_inbox": ("message_id", "agent_id", "message_type"),
     "system_memory_events": ("event_id", "agent_id", "event_type", "payload"),
     "governance_cases": ("case_id", "principal_agent_id", "principal_team_id", "data"),
     "governance_ballots": ("ballot_id", "case_id", "voter_agent_id", "choice", "created_at"),
@@ -356,10 +356,19 @@ def validate_graph(graph, *, current_memberships=None, partial_memberships=False
             stream = get("chat_streams", message["stream_id"])
             require((stream["team_id"] is not None) == (row["source_kind"] == "team_message"), "notification stream kind mismatch")
             require(authorized(stream, row["agent_id"], events[message["publication_event_id"]]["sequence"]), "unauthorized chat notice")
+    requests_with_usage = {row["model_request_id"] for row in rows["model_token_claims"]
+                           if row["model_request_id"] is not None and row["settlement"] == "known_usage"}
     for row in rows["notification_claims"]:
         notice, request = get("agent_notifications", row["notification_id"]), get("model_requests", row["model_request_id"])
         require(notice["agent_id"] == request["agent_id"] and row["frame_id"] == request["frame_id"], "notification claim owner/frame mismatch")
-        require(row["status"] != "presented" or (request["dispatch_state"] == "sent" and request["outcome"] == "completed"), "presentation lacks confirmed request evidence")
+        if row["status"] == "presented":
+            rejected_answer = (
+                request["outcome"] == "failed" and row["model_request_id"] in requests_with_usage
+                and notice["mail_id"] is not None
+                and source("agent_inbox", notice["mail_id"])["message_type"] == "personal_instruction"
+            )
+            require(request["dispatch_state"] == "sent" and (request["outcome"] == "completed" or rejected_answer),
+                    "presentation lacks confirmed request evidence")
         require(request["dispatch_state"] not in {"unsent", "confirmed_unsent"} or row["status"] == "reserved", "undispatched request claims notification dispatch")
         require(request["dispatch_state"] != "unknown_sent" or row["status"] == "uncertain", "uncertain request lacks uncertain notification evidence")
     for row in rows["chat_reminder_previews"]:

@@ -36,6 +36,25 @@ class ScopeUnavailable(Exception):
     """End a complete invocation before admitting personal scope without AT authority."""
 
 
+class InteractionWakeDeferred(Exception):
+    """This pending interaction supplies no eligible reason to wake the Agent."""
+
+
+class InstructionFrameChanged(Exception):
+    """A prepared model request needs a new reservation before provider entry."""
+
+    def __init__(self, notice_ids):
+        super().__init__("Instruction presentation changed before provider entry.")
+        self.notice_ids = frozenset(notice_ids)
+
+
+@dataclass(frozen=True)
+class InteractionWake:
+    notice_ids: frozenset[str]
+    prior_scope: Any
+    prior_availability: str
+
+
 @dataclass(frozen=True)
 class PendingObservation:
     execution_id: str
@@ -59,6 +78,9 @@ class Session:
     last_checkpoint_invocation_id: str | None = None
     frame_id: str | None = None
     frame_notices: tuple = ()
+    frame_instructions: dict[str, str] = field(default_factory=dict, repr=False)
+    presenting_instructions: frozenset[str] = field(default_factory=frozenset)
+    interaction_wake: InteractionWake | None = None
     last_request_id: str | None = None
     pending_intent: Any = None
     pending_sleep_bounds: CountdownBounds | None = None

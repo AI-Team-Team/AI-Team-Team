@@ -442,6 +442,16 @@ Use the [performance measurement guide](Performance_Measurement.md) for reproduc
 
 Personal-runtime regressions include corrupt activity-context restore preflight, Native sibling cancellation, instruction cancellation on both sides of source acceptance, and delayed or duplicate notification dispatch after confirmed presentation.
 
+Exercise do-not-disturb at mail acceptance, queued admission, captured frame dispatch, and after provider entry, and check that each deferred result identifies the committed mail without claiming model presentation.
+
+Exercise suppression during a token reservation and during a prepared sleep wake, including the case where an independent activation coalesces with preparation.
+
+Check that a provider response with invalid tool-call structure still supplies presentation evidence for the original instruction.
+
+Hold a library metadata acknowledgement across a concurrent file save and observer cancellation, then verify public discovery and the restored SQLite values after the acknowledgement settles.
+
+Inject a filesystem writer failure and a SQLite trigger that changes the requested metadata projection to verify error classification and receipt rollback.
+
 Additional transaction regressions queue an explicit save before restore admission, complete same-tool Native faults concurrently, revoke identity and team publication while topology is contended, and retire a mail recipient while ingress waits for the activity lock.
 
 These tests distinguish rejected preparation from a successful receipt followed by observer cancellation, and verify that no unaccepted inbox row, cooldown deadline, identity, or private directory remains.
