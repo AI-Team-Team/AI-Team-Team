@@ -5,6 +5,7 @@ import contextvars
 import logging
 
 from ai_team_team.core.health import HealthAssessmentAdmission, HealthSubject
+from ai_team_team.database.persistence.receipts import settle_commit
 from ai_team_team.database.persistence.records import freeze, thaw
 
 from ..activity.values import capture, identifier
@@ -32,6 +33,7 @@ class SupervisionService(HealthAssessmentMixin, HealthDetectionMixin, HealthInci
         self.finalizers = set()
         self.profiles = {}
         self.audit_tasks = {}
+        self._pending_assessment_starts: dict[str, bool] = {}
         self.changes = {}
         self.results = {}
         self.semantic_detector = None
@@ -136,11 +138,13 @@ class SupervisionService(HealthAssessmentMixin, HealthDetectionMixin, HealthInci
             self.active_tasks.discard(admission_task)
 
     def start_assessment(self, audit_id, team, profile):
+        self._pending_assessment_starts[audit_id] = False
         task = asyncio.create_task(self.run_assessment(audit_id, team, profile), context=contextvars.Context(), name=f"att-audit-{audit_id}")
         self.active_tasks.add(task)
         self.audit_tasks[audit_id] = task
         def finished(done):
             self.active_tasks.discard(done)
+            self._pending_assessment_starts.pop(audit_id, None)
             if not done.cancelled() and done.exception() is not None:
                 self.logger.error("Health assessment failed (%s).", type(done.exception()).__name__)
         task.add_done_callback(finished)
@@ -164,8 +168,27 @@ class SupervisionService(HealthAssessmentMixin, HealthDetectionMixin, HealthInci
             status=AuditStatus.UNKNOWN, reason="This assessment was interrupted.", operational_status=OperationalStatus.UNKNOWN,
             operational_reason="No assessment result was confirmed.")
 
-    async def cancel(self, audit_id):
+    def _request_cancellation(self, audit_id):
         task = self.audit_tasks.get(audit_id)
-        if task is not None and not task.done():
+        if task is None or task.done():
+            return None
+        if audit_id in self._pending_assessment_starts:
+            # Let the accepted assessment enter its settlement path before it receives cancellation.
+            self._pending_assessment_starts[audit_id] = True
+        else:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        return task
+
+    def request_assessment_shutdown(self):
+        """Request cancellation and return the tasks that own accepted audit settlement."""
+        settling = set()
+        for audit_id in self.audit_tasks:
+            task = self._request_cancellation(audit_id)
+            if task is not None:
+                settling.add(task)
+        return settling
+
+    async def cancel(self, audit_id):
+        task = self._request_cancellation(audit_id)
+        if task is not None:
+            await settle_commit(task)

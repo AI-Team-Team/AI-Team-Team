@@ -110,6 +110,8 @@ Text answers and discussion summaries are not findings, and no chosen member com
 
 A missing finding, failure, cancellation, tie, or deadline produces `UNKNOWN`.
 
+Cancelling an accepted assessment before its auditors start still records `UNKNOWN` and cleans up the temporary team and its Agents.
+
 Audit activity does not recursively trigger more audits.
 
 ### Assessment Sequence

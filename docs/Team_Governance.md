@@ -188,6 +188,8 @@ The accepted position event, cooldown, migration projection, and receipt digest 
 
 `migration_cooldown_downtime` controls whether offline elapsed time counts, defaulting to `"include"`.
 
+With `"exclude"`, a clean shutdown saves the remaining migration cooldown for the next restored runtime.
+
 Denied requests, failed commits, inherited subtree movement, and forced parent loss do not charge that cooldown.
 
 `allow_unilateral_detachment=True` permits voluntary detachment independently of ordinary migration enablement.

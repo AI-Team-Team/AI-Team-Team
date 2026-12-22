@@ -54,6 +54,8 @@ class HealthAssessmentMixin:
         timer = None
         row = manager._records.index[("audit_runs", (audit_id,))]
         try:
+            if self._pending_assessment_starts.pop(audit_id, False) or manager._closing:
+                raise asyncio.CancelledError
             await manager._records.commit((capture(manager, "audit_runs", audit_id=audit_id, status="running"),))
             timer = asyncio.create_task(wait_until(manager._activity.clock, profile["monotonic_deadline"]),
                                         context=contextvars.Context())
@@ -84,14 +86,21 @@ class HealthAssessmentMixin:
             failure = error
             result = self.unknown_for_run(row, f"The health assessment failed ({type(error).__name__}).")
         finally:
-            if timer is not None:
-                timer.cancel()
-                await asyncio.gather(timer, return_exceptions=True)
-            finalizer = asyncio.create_task(self.finish_assessment(audit_id, team, result, failure),
+            async def finalize():
+                if timer is not None:
+                    timer.cancel()
+                    await asyncio.gather(timer, return_exceptions=True)
+                await self.finish_assessment(audit_id, team, result, failure)
+
+            finalizer = asyncio.create_task(finalize(),
                 context=contextvars.Context(), name=f"att-audit-finish-{audit_id}")
             self.finalizers.add(finalizer)
             try:
                 await settle_commit(finalizer)
+            except asyncio.CancelledError:
+                # Return the result that the finalizer settled even when the assessment task was cancelled.
+                if finalizer.cancelled():
+                    raise
             finally:
                 self.finalizers.discard(finalizer)
         from ai_team_team.core.exceptions import StatePersistenceError, StateRestoreError, DatabaseOwnershipError

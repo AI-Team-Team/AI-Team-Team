@@ -4,6 +4,7 @@ import asyncio
 import threading
 from unittest.mock import AsyncMock, patch
 
+from ai_team_team import Agent
 from ai_team_team.core.health import HealthSubject
 from ai_team_team.database.persistence.records import record_digest
 from test.governance_client import settle_governance_activity, submit_case_ballots
@@ -109,6 +110,29 @@ class MigrationWriterTimeTests(ActivityTestCase):
 
     async def test_cancellation_after_submission_preserves_the_sql_bound_position(self):
         await self.assert_writer_wait_does_not_spend_cooldown(boundary="validation", cancel=True)
+
+    async def test_shutdown_persists_the_downtime_excluded_cooldown_without_a_save(self):
+        _parent, child, request_id = await self.pending_detachment(mode="exclude")
+        manager = self.manager
+        with patch.object(manager._activity, "schedule_notice"):
+            await manager._migration.complete_request(request_id)
+            await settle_governance_activity(manager)
+        self.clock.advance(250)
+        self.assertEqual(manager._migration.remaining_cooldown(child.team_id), 350)
+        await manager.close()
+
+        restored = self.make_manager(Agent("Restoring", "Architect", self.client))
+        restart_clock = self.clock.restarted(offline_seconds=900)
+        self.addCleanup(restart_clock.close)
+        restored.register_runtime_clock(restart_clock)
+        await restored.load_state(manager.db_path)
+        cooldown = restored._records.index[("team_position_cooldowns", (child.team_id,))]
+        self.assertEqual(cooldown.values["remaining_seconds"], 350)
+        self.assertEqual(cooldown.values["sampled_at"], 250)
+        restart_clock.advance(349)
+        self.assertEqual(restored._migration.remaining_cooldown(child.team_id), 1)
+        restart_clock.advance(1)
+        self.assertEqual(restored._migration.remaining_cooldown(child.team_id), 0)
 
     async def test_invalid_final_clock_reading_rolls_back_the_entire_transaction(self):
         parent, child, request_id = await self.pending_detachment()

@@ -160,7 +160,9 @@ External model/executor waits and observational extensions cannot indefinitely d
 
 Known returned outcomes, accepted authoritative writes, and required finalizers finish without an arbitrary persistence flush timeout.
 
-Temporary audit evidence settles and its live participants and team are torn down before writer ownership is released.
+Interrupted audit checkpoints and accepted findings are retained before the temporary auditors and their team are removed.
+
+Queued migrations remain pending at shutdown and are checked against the restored topology and approvals when they resume.
 
 Closing therefore separates external waiting from local authoritative settlement.
 

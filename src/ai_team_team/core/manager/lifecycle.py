@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Iterable, Optional, Tuple
 
 from ..agent import Agent
-from ..exceptions import AgentInvocationDependencyError
+from ..exceptions import AgentInvocationDependencyError, RuntimeAdmissionClosedError
 from ai_team_team.database.persistence.receipts import settle_commit
 
 if TYPE_CHECKING:
@@ -184,8 +184,9 @@ class LifecycleService:
         except BaseException as exc:
             cleanup_error = exc
         current = asyncio.current_task()
-        audit_tasks = {
-            task for task in manager.supervisor.active_tasks
+        assessments = manager.supervisor.request_assessment_shutdown()
+        supervision_tasks = {
+            task for task in manager.supervisor.active_tasks - assessments
             if not task.done() and task is not current
         }
         active_tasks = {
@@ -195,21 +196,21 @@ class LifecycleService:
                 | manager._institutional_tasks
                 | manager._formations.tasks
                 | manager._formation_operation_tasks
-                | manager.supervisor.active_tasks
+                | supervision_tasks
             )
             if not task.done() and task is not current
-        }
+        } - assessments
         for task in active_tasks:
             task.cancel()
         audit_error: Optional[BaseException] = None
         if active_tasks:
             # Deliver cancellation without waiting on providers that suppress it.
             await asyncio.sleep(0)
-            if audit_tasks:
+            if supervision_tasks:
                 # Give cooperative model calls time to unwind and register their
                 # durable finalizers. This bounds only external cancellation;
                 # finalizer commits and persistence flush remain unbounded.
-                await asyncio.wait(audit_tasks, timeout=2.0)
+                await asyncio.wait(supervision_tasks, timeout=2.0)
             for task in active_tasks:
                 if task.done():
                     try:
@@ -217,15 +218,15 @@ class LifecycleService:
                     except asyncio.CancelledError:
                         pass
                     except BaseException as exc:
-                        if task in audit_tasks and audit_error is None:
+                        if task in supervision_tasks and audit_error is None:
                             audit_error = exc
 
-        # Audit finalizers contain only durable state commits and team teardown.
-        # They must complete before the persistence writer is closed.
+        # Accepted assessments own local settlement and teardown before writer closure.
         finalizer_error: Optional[BaseException] = None
-        if manager.supervisor.finalizers:
+        audit_settlement = assessments | manager.supervisor.finalizers
+        if audit_settlement:
             results = await asyncio.gather(
-                *tuple(manager.supervisor.finalizers), return_exceptions=True
+                *audit_settlement, return_exceptions=True
             )
             finalizer_error = next(
                 (result for result in results if isinstance(result, BaseException)),
@@ -236,7 +237,7 @@ class LifecycleService:
             await manager._callbacks.close()
         except BaseException as exc:
             cleanup_error = cleanup_error or exc
-        reset_error: Optional[BaseException] = None
+        settlement_error: Optional[BaseException] = None
         try:
             await manager.broker.reset_processing_for_shutdown()
             await manager._failover.interrupt_pending()
@@ -244,7 +245,11 @@ class LifecycleService:
                 if item.business_kind == "failover" and item.status == "PENDING":
                     await manager._governance.expire(item.case_id, "The manager closed the originating failover attempt.")
         except BaseException as exc:
-            reset_error = exc
+            settlement_error = exc
+        try:
+            await manager._migration.sample_cooldowns(allow_closing=True)
+        except BaseException as exc:
+            settlement_error = settlement_error or exc
         try:
             await manager._persistence.close()
         finally:
@@ -252,8 +257,8 @@ class LifecycleService:
             for agent in manager._agents_by_id.values():
                 if agent._manager is manager:
                     agent._manager = None
-        if reset_error is not None:
-            raise reset_error
+        if settlement_error is not None:
+            raise settlement_error
         if batch_error is not None:
             raise batch_error
         if publication_error is not None:
@@ -274,13 +279,15 @@ class LifecycleService:
         """Starts a model invocation atomically against restore and retirement."""
         manager = self.manager
         manager._executions.check_model_wait()
+        if manager._closing or manager._restore_in_progress:
+            raise RuntimeAdmissionClosedError("ATTManager is closing or restoring and rejects new agent invocations.")
         if manager.db_path:
             await manager._persistence.prepare_runtime(manager.db_path)
         dependency_edges: Tuple[Tuple[str, str], ...] = ()
         async with manager._runtime_gate:
             manager._resources.check_authority()
             if manager._closing or manager._restore_in_progress:
-                raise RuntimeError("ATTManager is closing or restoring and rejects new agent invocations.")
+                raise RuntimeAdmissionClosedError("ATTManager is closing or restoring and rejects new agent invocations.")
             registered = manager._agents_by_id.get(agent.agent_id) is agent
             if (not registered and not allow_runtime) or (agent.lifecycle_state != "active") or manager._topology.is_agent_pending(agent.agent_id):
                 raise RuntimeError("Agent is not an active identity in this manager.")
@@ -305,7 +312,7 @@ class LifecycleService:
             async with manager._runtime_gate:
                 manager._resources.check_authority()
                 if manager._closing or manager._restore_in_progress:
-                    raise RuntimeError("Agent invocation admission closed while waiting for its guard.")
+                    raise RuntimeAdmissionClosedError("Agent invocation admission closed while waiting for its guard.")
                 manager._starting_invocations -= 1
                 starting_counted = False
                 manager._active_invocations += 1

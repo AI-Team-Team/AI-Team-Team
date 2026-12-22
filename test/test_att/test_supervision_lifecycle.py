@@ -12,6 +12,7 @@ from ai_team_team.core.activity.contracts import AgentTeamScope
 from test.async_waits import wait_for_runtime
 from test.health_client import HealthModelClient
 from test.test_att.test_agent_activity._support import ActivityTestCase
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
 
 
 class ScopedHealthClient(HealthModelClient):
@@ -384,6 +385,66 @@ class TestSupervisoryTeamLifecycle(ActivityTestCase):
         result = await self.manager.wait_for_health_assessment(admission.audit_id)
         self.assertEqual(result.status, AuditStatus.UNKNOWN)
         self.assertEqual(self.records("audit_evidence")[0].values["findings"]["failure_kind"], "CancelledError")
+
+    async def test_cancel_before_start_settles_the_assessment_and_allows_a_new_request(self):
+        manager = self.manager
+        manager.db_path = os.path.join(self.workspace.name, "cancel-before-start.sqlite")
+        await manager.save_state()
+        ordinary = self.ordinary_identities()
+
+        admission = await self.admit()
+        audit_id = admission.audit_id
+        self.assertEqual(manager._records.index[("audit_runs", (audit_id,))].values["status"], "prepared")
+        await manager.cancel_health_assessment(audit_id)
+        await manager.cancel_health_assessment(audit_id)
+
+        self.assert_no_auditors()
+        self.assertEqual(self.ordinary_identities(), ordinary)
+        self.assertEqual((await manager.wait_for_health_assessment(audit_id)).status, AuditStatus.UNKNOWN)
+        with closing(sqlite3.connect(manager.db_path)) as database:
+            self.assertEqual(database.execute("SELECT status FROM audit_runs WHERE audit_id = ?", (audit_id,)).fetchone(), ("unknown",))
+            self.assertEqual(database.execute("SELECT result FROM audit_evidence WHERE audit_id = ?", (audit_id,)).fetchall(), [("unknown",)])
+
+        retry = await self.admit()
+        self.assertEqual(retry.status, "ADMITTED")
+        self.assertNotEqual(retry.audit_id, audit_id)
+        await manager.cancel_health_assessment(retry.audit_id)
+        self.assertFalse(self.health.calls)
+
+    async def test_shutdown_settles_an_accepted_assessment_before_its_runner_starts(self):
+        manager = self.manager
+        before_start, before_cancellation = AsyncBarrier(), AsyncBarrier()
+        run_assessment = manager.supervisor.run_assessment
+        close_memory = manager._memory.close
+
+        async def wait_before_start(*args):
+            await before_start.pause()
+            return await run_assessment(*args)
+
+        async def wait_before_cancellation():
+            await close_memory()
+            await before_cancellation.pause()
+
+        shutdown = None
+        with (patch.object(manager.supervisor, "run_assessment", wait_before_start),
+              patch.object(manager._memory, "close", wait_before_cancellation)):
+            try:
+                admission = await self.admit()
+                await before_start.wait_entered()
+                shutdown = asyncio.create_task(manager.close())
+                await before_cancellation.wait_entered()
+                before_cancellation.release()
+                # Let shutdown request cancellation while the runner is still waiting to start.
+                await asyncio.sleep(0)
+            finally:
+                before_cancellation.release()
+                before_start.release()
+                if shutdown is not None:
+                    await wait_for_runtime(manager, shutdown, label="Shutdown settles the accepted assessment")
+
+        self.assert_no_auditors()
+        self.assertEqual((await manager.wait_for_health_assessment(admission.audit_id)).status, AuditStatus.UNKNOWN)
+        self.assertFalse(self.health.calls)
 
     async def test_initial_persistence_failure_never_leaves_privileged_people(self):
         with patch.object(self.manager._records, "commit", side_effect=StatePersistenceError("Admission rejected")):

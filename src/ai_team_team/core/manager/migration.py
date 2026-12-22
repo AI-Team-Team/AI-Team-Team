@@ -77,13 +77,15 @@ class MigrationService:
         deadline = self.cooldown_deadlines.setdefault(team_id, clock.monotonic() + row.values["remaining_seconds"])
         return max(0.0, deadline - clock.monotonic())
 
-    async def sample_cooldowns(self):
-        rows = [capture(self.manager, "team_position_cooldowns", team_id=row.values["team_id"],
-                    remaining_seconds=self.remaining_cooldown(row.values["team_id"]), sampled_at=self.manager._activity.clock.wall_time())
-                for row in self.manager._records.snapshot() if row.table_name == "team_position_cooldowns"
-                and row.values["accounting_mode"] == "remaining"]
-        if rows:
-            await self.manager._records.commit(rows, allow_closing=True)
+    async def sample_cooldowns(self, *, allow_closing=False):
+        """Persist remaining durations under the lock that publishes position changes."""
+        async with self.lock:
+            rows = [capture(self.manager, "team_position_cooldowns", team_id=row.values["team_id"],
+                        remaining_seconds=self.remaining_cooldown(row.values["team_id"]), sampled_at=self.manager._activity.clock.wall_time())
+                    for row in self.manager._records.snapshot() if row.table_name == "team_position_cooldowns"
+                    and row.values["accounting_mode"] == "remaining"]
+            if rows:
+                await self.manager._records.commit(rows, allow_closing=allow_closing)
 
     def validate(self, team, target, original, *, operation, reservation=None):
         manager = self.manager
@@ -177,6 +179,8 @@ class MigrationService:
             self.manager._governance.track(f"migration:resolve:{item.request_id}", self.complete_request(item.request_id))
 
     async def prepare(self, request_id, principal):
+        if self.manager._closing or self.manager._restore_in_progress:
+            return
         item = self.requests.get(request_id)
         if item is None or item.status != "PENDING":
             return
@@ -189,6 +193,8 @@ class MigrationService:
 
     async def complete_request(self, request_id):
         manager = self.manager
+        if manager._closing or manager._restore_in_progress:
+            return
         async with (
             self.lock,
             self.stage() as candidate,
@@ -198,7 +204,7 @@ class MigrationService:
             manager._activity.lock,
         ):
             item = self.requests.get(request_id)
-            if item is None or item.status != "PENDING" or manager._restore_in_progress:
+            if item is None or item.status != "PENDING" or manager._closing or manager._restore_in_progress:
                 return
             team = manager.teams.get(item.team_id)
             target = (manager.teams.get(item.target_parent_id) if item.target_parent_id
