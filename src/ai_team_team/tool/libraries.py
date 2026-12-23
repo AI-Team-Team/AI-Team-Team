@@ -16,6 +16,7 @@ from ..core.exceptions import (
     ToolPermissionError,
 )
 from .context import _resolve_actual_team
+from .builtin import BuiltinTool
 from .contract import Tool
 from .reading import classify_read_errors
 
@@ -417,87 +418,87 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             ) from exc
 
     return {
-        "create_doc_library": Tool(
+        "create_doc_library": BuiltinTool(
             "create_doc_library",
             "Creates a new document library owned by the caller's team. Arguments: name (str), description (str), is_public (bool)",
             create_doc_library,
         ),
-        "update_library_metadata": Tool(
+        "update_library_metadata": BuiltinTool(
             "update_library_metadata",
             "Updates description or visibility of a library owned by the caller's team. Arguments: lib_id (str), description (str, optional), is_public (bool, optional)",
             update_library_metadata,
         ),
-        "list_public_libraries": Tool(
+        "list_public_libraries": BuiltinTool(
             "list_public_libraries",
             "Lists all document libraries registered as publicly visible. Arguments: none",
             list_public_libraries,
         ),
-        "grant_library_permission": Tool(
+        "grant_library_permission": BuiltinTool(
             "grant_library_permission",
             "Grants permission ('READ' or 'WRITE') to a target team for a path in a library owned by the caller's team. Arguments: lib_id (str), path (str), target_team_id (str), permission (str)",
             grant_library_permission,
         ),
-        "revoke_library_permission": Tool(
+        "revoke_library_permission": BuiltinTool(
             "revoke_library_permission",
             "Revokes all permissions for a target team under a path in a library owned by the caller's team. Arguments: lib_id (str), path (str), target_team_id (str)",
             revoke_library_permission,
         ),
-        "create_library_link": Tool(
+        "create_library_link": BuiltinTool(
             "create_library_link",
             "Creates an ACL-aware file link between registered DocLibs. The caller needs WRITE on the source path and READ on the target path. Arguments: source_lib_id (str), source_path (str), target_lib_id (str), target_path (str)",
             create_library_link,
         ),
-        "write_library_file": Tool(
+        "write_library_file": BuiltinTool(
             "write_library_file",
             "Writes content to a file in a library. Requires 'WRITE' permission. Arguments: lib_id (str), path (str), content (str)",
             write_library_file,
         ),
-        "read_library_file": Tool(
+        "read_library_file": BuiltinTool(
             "read_library_file",
             "Reads a token-bounded file range from a library with live READ permission. Line and character coordinates select source content; continue partial reads with next_line, next_character, and expected_file_version.",
             read_library_file,
         ),
-        "delete_library_file": Tool(
+        "delete_library_file": BuiltinTool(
             "delete_library_file",
             "Deletes a file or directory in a library. Requires 'WRITE' permission. Arguments: lib_id (str), path (str)",
             delete_library_file,
         ),
-        "list_library_files": Tool(
+        "list_library_files": BuiltinTool(
             "list_library_files",
             "Lists files and directories under a path in a library. Requires 'READ' permission. Arguments: lib_id (str), path (str, default '/')",
             list_library_files,
         ),
-        "list_private_files": Tool(
+        "list_private_files": BuiltinTool(
             "list_private_files",
             "Lists files in the current AI's private workspace. Arguments: path (str, default '/')",
             list_private_files,
         ),
-        "read_private_file": Tool(
+        "read_private_file": BuiltinTool(
             "read_private_file",
             "Reads a token-bounded file range from the current AI's private workspace. Continue partial reads with next_line, next_character, and expected_file_version.",
             read_private_file,
         ),
-        "write_private_file": Tool(
+        "write_private_file": BuiltinTool(
             "write_private_file",
             "Writes a file in the current AI's private workspace. Arguments: path (str), content (str)",
             write_private_file,
         ),
-        "delete_private_file": Tool(
+        "delete_private_file": BuiltinTool(
             "delete_private_file",
             "Deletes a file from the current AI's private workspace. Arguments: path (str)",
             delete_private_file,
         ),
-        "move_private_file": Tool(
+        "move_private_file": BuiltinTool(
             "move_private_file",
             "Moves a file in the current AI's private workspace. Arguments: source_path (str), target_path (str), overwrite (bool)",
             move_private_file,
         ),
-        "publish_private_file": Tool(
+        "publish_private_file": BuiltinTool(
             "publish_private_file",
             "Copies a private file to the current team's built-in DocLib. Arguments: source_path (str), target_path (str), overwrite (bool)",
             publish_private_file,
         ),
-        "move_library_file": Tool(
+        "move_library_file": BuiltinTool(
             "move_library_file",
             "Moves a normal team-library file after source and target WRITE checks. Arguments: lib_id (str), source_path (str), target_path (str), overwrite (bool)",
             move_library_file,

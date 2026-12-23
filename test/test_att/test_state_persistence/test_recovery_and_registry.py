@@ -1,7 +1,9 @@
 import asyncio
+from unittest.mock import patch
 from test.personal_activity import interact_and_idle
 
 from ai_team_team import ParentApprovalCommunicationConfig
+from ai_team_team.tool import get_default_tools
 from test.governance_client import governance_action, settle_governance_activity
 from test.test_att.test_state_persistence._support import (
     ATTConfig,
@@ -154,7 +156,12 @@ class TestStatePersistence(StatePersistenceTestCase):
         new_manager.register_tools_context({"att_manager": new_manager})
         
         # Load state from the database
-        await new_manager.load_state(self.db_path)
+        with patch("ai_team_team.tool.get_default_tools", wraps=get_default_tools) as bind_tools:
+            await new_manager.load_state(self.db_path)
+        self.assertEqual(bind_tools.call_count, 2)
+        self.assertEqual({call.args[1].team_id for call in bind_tools.call_args_list}, set(new_manager.teams))
+        for call in bind_tools.call_args_list:
+            self.assertIs(call.args[0]["att_manager"], new_manager)
         
         # 3. Assertions to verify recovery was absolutely lossless
         self.assertEqual(len(new_manager.teams), 2)

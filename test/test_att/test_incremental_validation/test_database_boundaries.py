@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 
 from ai_team_team import StateRestoreError
 from ai_team_team.database.models import AgentMemoryCardModel, AgentMemorySegmentModel
+from ai_team_team.database.persistence.constants import STATE_SCHEMA_VERSION
 from ai_team_team.database.persistence.records import DomainRecord, thaw
+from ai_team_team.database.persistence.store import service
 from ai_team_team.database.persistence.store.records import validate_database
 
 from ._support import StoreCase, model_request, OWNER
@@ -154,6 +156,112 @@ class DatabaseBoundaryTests(StoreCase):
         with self.assertRaisesRegex(StateRestoreError, "file identity changed"):
             self.write()
         self.assertIsNone(self.store._validation._accepted)
+
+    def test_warm_schema_preflight_reuses_declared_ddl_and_reads_one_catalog(self):
+        statements = []
+        connect = sqlite3.connect
+
+        def trace_preflight(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with (patch.object(sqlite3, "connect", trace_preflight),
+              patch.object(service, "CreateTable") as compile_table,
+              patch.object(service, "CreateIndex") as compile_index):
+            self.assertFalse(self.store._preflight_schema(self.path))
+
+        compile_table.assert_not_called()
+        compile_index.assert_not_called()
+        self.assertEqual(sum("sqlite_master" in sql.lower() for sql in statements), 1)
+
+    def test_warm_schema_preflight_rejects_changed_index_before_receipt(self):
+        with closing(sqlite3.connect(self.path)) as database:
+            database.execute("DROP INDEX uq_active_sleep_owner")
+            database.execute("CREATE INDEX uq_active_sleep_owner ON sleep_plans(agent_id)")
+            database.commit()
+        with self.assertRaisesRegex(StateRestoreError, "modified index 'uq_active_sleep_owner'"):
+            self.write()
+        with closing(sqlite3.connect(self.path)) as database:
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM commit_receipts").fetchone(), (1,))
+
+    def test_warm_schema_preflight_rejects_changed_constraints_with_identical_columns(self):
+        with closing(sqlite3.connect(self.path)) as database:
+            database.execute("ALTER TABLE manager_config RENAME TO old_config")
+            database.execute("CREATE TABLE manager_config (config_key VARCHAR NOT NULL, config_value VARCHAR)")
+            database.execute("INSERT INTO manager_config SELECT * FROM old_config")
+            database.execute("DROP TABLE old_config")
+            database.commit()
+        with self.assertRaisesRegex(StateRestoreError, "invalid constraints for 'manager_config'"):
+            self.write()
+
+    def assert_rejects_layout_change_during_preparation(self, statement, parameters, expected_error):
+        materialize = self.store._materialize
+
+        def change_after_preflight(snapshot):
+            materialized = materialize(snapshot)
+            with closing(sqlite3.connect(self.path)) as database:
+                database.execute(statement, parameters)
+                database.commit()
+            return materialized
+
+        with patch.object(self.store, "_materialize", change_after_preflight):
+            with self.assertRaisesRegex(StateRestoreError, expected_error):
+                self.write()
+        with closing(sqlite3.connect(self.path)) as database:
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM commit_receipts").fetchone(), (1,))
+
+    def test_writer_rechecks_application_version_after_snapshot_preparation(self):
+        self.assert_rejects_layout_change_during_preparation(
+            "UPDATE manager_config SET config_value=? WHERE config_key='schema_version'",
+            (str(int(STATE_SCHEMA_VERSION) + 1),), "Unsupported state schema version",
+        )
+
+    def test_writer_rechecks_required_indexes_after_snapshot_preparation(self):
+        self.assert_rejects_layout_change_during_preparation(
+            "DROP INDEX uq_active_sleep_owner", (), "missing or has modified index 'uq_active_sleep_owner'",
+        )
+
+    def test_reopened_connection_checks_schema_before_changing_journal_mode(self):
+        self.store.engine.dispose()
+        with closing(sqlite3.connect(self.path)) as database:
+            self.assertEqual(database.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+            database.execute("UPDATE manager_config SET config_value='invalid' WHERE config_key='schema_version'")
+            database.commit()
+
+        with self.assertRaisesRegex(StateRestoreError, "Unsupported state schema version"):
+            self.write()
+
+        with closing(sqlite3.connect(self.path)) as database:
+            self.assertEqual(database.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM commit_receipts").fetchone(), (1,))
+
+    def test_warm_write_validates_the_layout_in_one_transactional_check(self):
+        inspect_schema = self.store._inspect_schema
+        checks = []
+
+        def inspect_transaction(connection):
+            checks.append(connection.in_transaction)
+            return inspect_schema(connection)
+
+        with (patch.object(self.store, "_inspect_schema", inspect_transaction),
+              patch.object(self.store, "_preflight_schema", side_effect=AssertionError("Repeated read-only preflight"))):
+            self.write()
+
+        self.assertEqual(checks, [True])
+
+    def test_reader_checks_layout_inside_its_restore_snapshot(self):
+        session_factory = self.store.session_factory
+
+        def open_after_layout_change():
+            with closing(sqlite3.connect(self.path)) as database:
+                database.execute("DROP INDEX uq_active_sleep_owner")
+                database.commit()
+            return session_factory()
+
+        with patch.object(self.store, "session_factory", open_after_layout_change):
+            with self.assertRaisesRegex(StateRestoreError, "missing or has modified index 'uq_active_sleep_owner'"):
+                self.store.read(reconcile=False)
 
     def test_delta_sql_work_does_not_scale_with_unrelated_tables(self):
         statements = []

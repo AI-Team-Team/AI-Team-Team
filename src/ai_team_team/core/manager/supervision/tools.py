@@ -3,7 +3,8 @@
 from ai_team_team.core.activity.contracts import ToolExecutionContract
 from ai_team_team.core.health import HealthFinding
 from ai_team_team.core.exceptions import ToolBusinessError, ToolPermissionError
-from ai_team_team.tool import Tool, render_tool_prompt
+from ai_team_team.tool import render_tool_prompt
+from ai_team_team.tool.builtin import BuiltinTool
 from ai_team_team.database.persistence.records import thaw
 
 from ..activity.values import capture, identifier
@@ -72,7 +73,7 @@ class AuditToolMixin:
 
         contract = ToolExecutionContract(effects=("self_modification",), background_allowed=False,
             required_scope="agent_team", mutation_safety="managed_lease")
-        return {name: Tool(name=name, func=func, execution_contract=contract,
+        return {name: BuiltinTool(name=name, func=func, execution_contract=contract,
                     resource_resolver=lambda scope, arguments: ()) for name, func in (
             ("read_audit_evidence", read_audit_evidence), ("share_audit_finding", share_audit_finding),
             ("read_audit_conversation", read_audit_conversation), ("submit_health_finding", submit_health_finding))}

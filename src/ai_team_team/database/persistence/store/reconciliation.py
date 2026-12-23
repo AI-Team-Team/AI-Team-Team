@@ -17,6 +17,7 @@ from ai_team_team.database.persistence.lease import WriterLease
 def record_agent_deletion_intent(store, publication_id, agent_id, root):
     """Make the namespace recoverable before the journal or any rename exists."""
     with store.session_factory.begin() as session:
+        store._begin_write(session)
         if session.get(ManagerConfigModel, AGENT_DELETION_INTENT_KEY) is not None:
             raise StateRestoreError("An earlier private library deletion requires recovery.")
         session.add(ManagerConfigModel(config_key=AGENT_DELETION_INTENT_KEY, config_value=json.dumps({
@@ -26,6 +27,7 @@ def record_agent_deletion_intent(store, publication_id, agent_id, root):
 
 def clear_agent_deletion_intent(store, publication_id):
     with store.session_factory.begin() as session:
+        store._begin_write(session)
         row = session.get(ManagerConfigModel, AGENT_DELETION_INTENT_KEY)
         if row is None or _deletion_intent(row)[0] != publication_id:
             raise StateRestoreError("Private library deletion lost its checkpoint intent.")
@@ -86,6 +88,10 @@ def _deletion_receipt(session, publication_id, owner):
 def _reconcile_recorded_deletion(store, session, deletion):
     publication_id, agent_id, root = _deletion_intent(deletion)
     with WriterLease(str(root / ".att-publication")) as lease:
+        store._begin_write(session)
+        session.refresh(deletion)
+        if _deletion_intent(deletion) != (publication_id, agent_id, root):
+            raise StateRestoreError("The private library deletion intent changed during recovery.")
         journal = PublicationJournal.open(root, lease=lease)
         if journal is not None and journal.publication_id == publication_id:
             if journal.deleted_agent_id != agent_id or _foreign_journal(store, journal):
@@ -120,6 +126,7 @@ def _reconcile_journal(store, session, root, lease, *, allow_foreign_journal=Fal
         if allow_foreign_journal:
             return
         raise StateRestoreError("The managed root has a publication belonging to another state database.")
+    store._begin_write(session)
     if journal.deleted_agent_id is not None:
         _reconcile_agent_deletion(session, journal)
         return
@@ -129,11 +136,6 @@ def _reconcile_journal(store, session, root, lease, *, allow_foreign_journal=Fal
     if row is not None and row["staged_files"] != journal.entries:
         raise StateRestoreError("Publication journal contradicts its durable manifest.")
     if row is None or row["status"] != "published" or journal.status == "rollback":
-        # Pysqlite's legacy read transactions do not start a real SQLite
-        # transaction; a deferred-FK pragma set before the implicit first DML
-        # would be reset by that BEGIN. Start the inverse explicitly.
-        if not session.connection().connection.driver_connection.in_transaction:
-            session.execute(text("BEGIN IMMEDIATE"))
         session.execute(text("PRAGMA defer_foreign_keys = ON"))
         from .publication_rollback import discard_provisional_records
         discard_provisional_records(session, journal.publication_id)

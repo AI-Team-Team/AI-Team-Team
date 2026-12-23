@@ -300,6 +300,16 @@ Use absolute deadlines rather than repeatedly sleeping for one interval after th
 
 Do not emit a log or capture runtime payloads on every tick; store small timing samples and report them after the workload and cleanup finish.
 
+### Tool Schema and SQLite Preflight Costs
+
+Measure built-in tool binding and `Draft202012Validator.check_schema()` independently during team creation, personal requests, and restore.
+
+Separate first use of a built-in declaration from repeated requests and confirm that each restored ordinary AgentTeam binds its tools once to the receiving Manager.
+
+For read-only preflight and in-transaction schema checks, count `CreateTable` and `CreateIndex` compilation separately from raw SQLite catalog, version, and column queries.
+
+Include warm writes and read-only inspection of a fresh source, and check that a changed layout is rejected after the expected definitions have been cached.
+
 ## Diagnose CI Timeouts
 
 Use `test/async_waits.py` for bounded runtime observers and collect its diagnostic before cancellation changes the live state.

@@ -227,13 +227,9 @@ class ManagerDefaultClientAdapter:
             )
         ):
             kwargs["tools"] = tools
-        from .utils import _invoke_sync_provider, _output_limit_parameter
+        from .utils import _invoke_provider, _output_limit_parameter
 
         output_parameter = _output_limit_parameter(client)
         if output_parameter and max_output_tokens is not None:
             kwargs[output_parameter] = max_output_tokens
-        result = (generate(**kwargs) if inspect.iscoroutinefunction(generate)
-                  else await _invoke_sync_provider(generate, **kwargs))
-        if inspect.isawaitable(result):
-            result = await result
-        return result
+        return await _invoke_provider(generate, kwargs)

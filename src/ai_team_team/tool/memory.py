@@ -5,6 +5,7 @@ from typing import Annotated, Any, Dict, List, Optional
 from pydantic import Field
 
 from ..core.exceptions import ToolArgumentError, ToolPermissionError
+from .builtin import BuiltinTool
 from .contract import Tool
 from .effects import declare_builtin_effects
 
@@ -84,25 +85,25 @@ def build_memory_tools(att_manager: Any) -> Dict[str, Tool]:
             raise ToolPermissionError(str(exc)) from exc
 
     return declare_builtin_effects({
-        "search_memories": Tool(
+        "search_memories": BuiltinTool(
             "search_memories",
             "Searches this Agent's own episodic-memory titles, summaries, tags, and provenance.",
             search_memories,
             memory_capture="metadata_only",
         ),
-        "recall_memory": Tool(
+        "recall_memory": BuiltinTool(
             "recall_memory",
             "Temporarily recalls token-bounded historical memory owned by this Agent; continue partial results with next_line, next_character, and expected_segment_version.",
             recall_memory,
             memory_capture="metadata_only",
         ),
-        "keep_memory_in_context": Tool(
+        "keep_memory_in_context": BuiltinTool(
             "keep_memory_in_context",
             "Retains a compact summary or note for a memory recalled earlier in this Agent turn.",
             keep_memory_in_context,
             memory_capture="metadata_only",
         ),
-        "forget_memory": Tool(
+        "forget_memory": BuiltinTool(
             "forget_memory",
             "Hides one owned Memory Card without deleting the immutable system journal.",
             forget_memory,

@@ -30,12 +30,10 @@ class StoreWriteMixin(
 
     def write(self, snapshot: Dict[str, Any], *, acceptance_reader=None):
         """Writes a full snapshot or an incremental immutable delta."""
-        self._validation.check_file_identity()
-        self._preflight_schema(self.db_path)
         snapshot = self._materialize(snapshot)
         session = self.session_factory()
         try:
-            session.execute(text("BEGIN IMMEDIATE"))
+            self._begin_write(session)
             session.execute(text("PRAGMA defer_foreign_keys = ON"))
             self._validation.begin(session, full=bool(snapshot["full"]))
             if snapshot.get("_publication_rollback"):

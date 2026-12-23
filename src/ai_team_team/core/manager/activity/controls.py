@@ -9,7 +9,7 @@ from ai_team_team.core.activity.contracts import (
     SuppressionPreference,
 )
 from ai_team_team.core.exceptions import ToolArgumentError, ToolPermissionError
-from ai_team_team.tool import Tool
+from ai_team_team.tool.builtin import BuiltinTool
 
 
 class ControlMixin:
@@ -81,7 +81,7 @@ class ControlMixin:
             mutation_safety="managed_lease",
         )
         tools = {
-            name: Tool(name=name, func=func, execution_contract=contract,
+            name: BuiltinTool(name=name, func=func, execution_contract=contract,
                        resource_resolver=lambda scope, arguments: ())
             for name, func in (
                 ("set_activity_intent", set_activity_intent),

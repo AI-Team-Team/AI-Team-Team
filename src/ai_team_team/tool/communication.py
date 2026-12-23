@@ -6,12 +6,16 @@ from typing import Annotated, Any, Dict
 from pydantic import Field
 
 from ..core.exceptions import ToolPermissionError
+from .builtin import BuiltinTool
 from .context import _resolve_communication_context
 from .contract import Tool
 
 
+_PeerMessageContent = Annotated[str, Field(min_length=1)]
+
+
 def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
-    async def send_peer_message(team_id: str, message: Annotated[str, Field(min_length=1)]) -> str:
+    async def send_peer_message(team_id: str, message: _PeerMessageContent) -> str:
         """Sends a message through the ATT-configured communication regime."""
         try:
             actual_team, actual_agent = _resolve_communication_context(
@@ -126,29 +130,29 @@ def build_communication_tools(att_manager: Any, caller_node: Any) -> Dict[str, T
         return item.model_dump(mode="json")
 
     return {
-        "list_peer_messages": Tool("list_peer_messages", "List AT-addressed peer message references.", list_peer_messages),
-        "read_peer_message": Tool("read_peer_message", "Read one AT-addressed peer message; opening mail is not reading its body.", read_peer_message),
-        "send_peer_message": Tool(
+        "list_peer_messages": BuiltinTool("list_peer_messages", "List AT-addressed peer message references.", list_peer_messages),
+        "read_peer_message": BuiltinTool("read_peer_message", "Read one AT-addressed peer message; opening mail is not reading its body.", read_peer_message),
+        "send_peer_message": BuiltinTool(
             "send_peer_message",
             "Sends a message to a peer team's inbox using their Team ID. Arguments: team_id (str), message (str)",
             send_peer_message,
         ),
-        "request_peer_communication": Tool(
+        "request_peer_communication": BuiltinTool(
             "request_peer_communication",
             "Requests a persistent peer communication channel. Arguments: team_id (str), rationale (str)",
             request_peer_communication,
         ),
-        "revoke_peer_agreement": Tool(
+        "revoke_peer_agreement": BuiltinTool(
             "revoke_peer_agreement",
             "Revokes an endpoint communication agreement. Arguments: agreement_id (str), reason (str)",
             revoke_peer_agreement,
         ),
-        "list_peer_requests": Tool(
+        "list_peer_requests": BuiltinTool(
             "list_peer_requests",
             "Lists communication requests visible to the current AgentTeam. Arguments: status (str)",
             list_peer_requests,
         ),
-        "list_peer_agreements": Tool(
+        "list_peer_agreements": BuiltinTool(
             "list_peer_agreements",
             "Lists communication agreements visible to the current AgentTeam. Arguments: active_only (bool)",
             list_peer_agreements,

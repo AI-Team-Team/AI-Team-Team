@@ -11,6 +11,7 @@ from ..core.exceptions import (
     ToolPermissionError,
 )
 from .context import _resolve_actual_agent, _resolve_actual_team
+from .builtin import BuiltinTool
 from .contract import Tool
 from .models import DispatchSubagentArguments
 
@@ -183,7 +184,7 @@ def build_delegation_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
         return f"Successfully updated team purpose to '{purpose}' and progress to '{progress}'."
 
     return {
-        "dispatch_subagent": Tool(
+        "dispatch_subagent": BuiltinTool(
             "dispatch_subagent",
             "Spawns a child AT with validated member and initial document configuration.",
             dispatch_subagent,
@@ -209,17 +210,17 @@ def build_delegation_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
                 }
             ],
         ),
-        "delegate_escalation": Tool(
+        "delegate_escalation": BuiltinTool(
             "delegate_escalation",
             "Escalates objective upward in the ATT lineage tree with objective (str) and rationale (str).",
             delegate_escalation,
         ),
-        "update_team_purpose": Tool(
+        "update_team_purpose": BuiltinTool(
             "update_team_purpose",
             "Updates the purpose string of the caller's team. Arguments: new_purpose (str)",
             update_team_purpose,
         ),
-        "update_team_status": Tool(
+        "update_team_status": BuiltinTool(
             "update_team_status",
             "Updates the purpose and progress string of the caller's team. Arguments: purpose (str), progress (str)",
             update_team_status,

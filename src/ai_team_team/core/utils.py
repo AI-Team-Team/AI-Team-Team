@@ -4,6 +4,7 @@ import json
 import logging
 import math
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import TYPE_CHECKING, Union, List, Dict, Optional, Any
 from .exceptions import (
     LLMGenerationError,
@@ -47,9 +48,21 @@ async def _invoke_sync_provider(function, **kwargs):
 
 async def _invoke_provider(function, kwargs, *, prepare_dispatch=None):
     def invoke():
+        request = dict(kwargs)
+        if request.get("tools") is not None:
+            from ai_team_team.tool import Tool
+
+            declarations = []
+            for tool in request["tools"]:
+                if isinstance(tool, Tool):
+                    tool = tool._copy_for_provider()
+                elif isinstance(tool, Mapping):
+                    tool = deepcopy(dict(tool))
+                declarations.append(tool)
+            request["tools"] = declarations
         if prepare_dispatch is not None:
-            kwargs["prompt"] = prepare_dispatch(kwargs["prompt"])
-        return function(**kwargs)
+            request["prompt"] = prepare_dispatch(request["prompt"])
+        return function(**request)
 
     result = invoke() if inspect.iscoroutinefunction(function) else await _invoke_sync_provider(invoke)
     return await result if inspect.isawaitable(result) else result
@@ -164,16 +177,16 @@ def _accepts_keyword(callable_obj: Any, name: str) -> bool:
 
 def _serialize_tool_definition(tool: Any) -> str:
     """Returns the stable provider-neutral definition sent for one Tool."""
-    if hasattr(tool, "json_schema"):
+    try:
+        schema = tool.json_schema
+    except AttributeError:
+        value = dict(tool) if isinstance(tool, Mapping) else tool
+    else:
         value = {
             "name": getattr(tool, "name", ""),
             "description": getattr(tool, "description", ""),
-            "parameters": getattr(tool, "json_schema"),
+            "parameters": schema,
         }
-    elif isinstance(tool, Mapping):
-        value = dict(tool)
-    else:
-        value = tool
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
@@ -241,12 +254,7 @@ async def generate_with_retry(
         kwargs["tools"] = transmitted_tools
     for attempt in range(retries + 1):
         try:
-            if inspect.iscoroutinefunction(generate_callable):
-                response = await generate_callable(**kwargs)
-            else:
-                response = await _invoke_sync_provider(generate_callable, **kwargs)
-                if inspect.isawaitable(response):
-                    response = await response
+            response = await _invoke_provider(generate_callable, kwargs)
             if isinstance(response, str):
                 response = LLMResponse(text=response)
             if not isinstance(response, LLMResponse):

@@ -6,6 +6,7 @@ from ..core.exceptions import ToolBusinessError, ToolPermissionError
 from ..core.governance import MigrationOperationResult, MigrationRequest
 from ..core.communication import ApprovalPrincipal
 from .context import _resolve_actual_team
+from .builtin import BuiltinTool
 from .contract import Tool
 
 
@@ -40,12 +41,12 @@ def build_migration_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]
         return item
 
     return {
-        "request_migration": Tool(
+        "request_migration": BuiltinTool(
             "request_migration",
             "Request a position change. target_parent is an explicit {kind: agent or agent_team, principal_id: stable ID}, or null for voluntary detachment. Target acceptance, Host settings, cycle checks, and cooldowns remain mandatory.",
             request_migration,
         ),
-        "inspect_migration_request": Tool(
+        "inspect_migration_request": BuiltinTool(
             "inspect_migration_request",
             inspect_migration_request.__doc__,
             inspect_migration_request,

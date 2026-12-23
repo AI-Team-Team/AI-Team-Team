@@ -6,6 +6,7 @@ import json
 import logging
 import typing
 from collections.abc import Mapping
+from copy import copy, deepcopy
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from jsonschema import Draft202012Validator
@@ -71,20 +72,9 @@ class Tool:
         self.description = description
         self.func = func
         self.schema_source = schema
-        try:
-            self.json_schema = _resolve_schema(func, description, schema)
-        except PydanticUserError as exc:
-            if exc.code == "typed-dict-version":
-                raise ValueError(
-                    f"Tool {name!r} uses typing.TypedDict, which Pydantic does not support "
-                    "before Python 3.12. Import TypedDict, Required, and NotRequired "
-                    "from typing_extensions."
-                ) from exc
-            raise
-        try:
-            Draft202012Validator.check_schema(self.json_schema)
-        except SchemaError as exc:
-            raise ValueError(f"Invalid JSON Schema for tool {name!r}: {exc}") from exc
+        self._signature = inspect.signature(func)
+        argument_schema = self._prepare_schema()
+        self.json_schema = argument_schema
         if prompt_schema_mode not in {
             None,
             "compact",
@@ -110,7 +100,6 @@ class Tool:
             ToolExecutionContract(effects=("undeclared",), background_allowed=False, required_scope="either")
             if execution_contract is None else ToolExecutionContract.model_validate(execution_contract)
         )
-        self._signature = inspect.signature(func)
         self._variadic_keywords = next((p.name for p in self._signature.parameters.values()
                                         if p.kind is inspect.Parameter.VAR_KEYWORD), None)
         if type(executor) is not str or not executor.strip():
@@ -127,7 +116,35 @@ class Tool:
             self._type_hints = typing.get_type_hints(func, include_extras=True)
         except (NameError, TypeError):
             self._type_hints = {}
-        self._json_validator = Draft202012Validator(self.json_schema)
+        self._json_validator = Draft202012Validator(argument_schema)
+
+    def _copy_for_provider(self) -> "Tool":
+        """Give one request its own declaration while retaining the callable binding."""
+        declaration = copy(self)
+        schema, source, examples = deepcopy((self.json_schema, self.schema_source, self.examples))
+        declaration.json_schema = schema
+        declaration.schema_source = source
+        declaration.examples = examples
+        declaration._type_hints = self._type_hints.copy()
+        declaration._json_validator = Draft202012Validator(schema)
+        return declaration
+
+    def _prepare_schema(self) -> Dict[str, Any]:
+        try:
+            schema = _resolve_schema(self.func, self.description, self.schema_source)
+        except PydanticUserError as exc:
+            if exc.code == "typed-dict-version":
+                raise ValueError(
+                    f"Tool {self.name!r} uses typing.TypedDict, which Pydantic does not support "
+                    "before Python 3.12. Import TypedDict, Required, and NotRequired "
+                    "from typing_extensions."
+                ) from exc
+            raise
+        try:
+            Draft202012Validator.check_schema(schema)
+        except SchemaError as exc:
+            raise ValueError(f"Invalid JSON Schema for tool {self.name!r}: {exc}") from exc
+        return schema
 
     def validate_arguments(
         self, args: List[Any], kwargs: Dict[str, Any]

@@ -4,7 +4,7 @@ from pydantic import PositiveInt
 
 from ai_team_team.database.persistence.records import thaw
 
-from .contract import Tool
+from .builtin import BuiltinTool
 from .context import _resolve_actual_agent
 
 
@@ -31,7 +31,7 @@ def build_health_tools(manager):
         )
 
     return {
-        function.__name__: Tool(function.__name__, description, function)
+        function.__name__: BuiltinTool(function.__name__, description, function)
         for function, description in (
             (list_health_incidents, "List permitted technical incident references; reading is not acknowledgement."),
             (inspect_health_incident, "Inspect permitted technical evidence, without intervention authority."),

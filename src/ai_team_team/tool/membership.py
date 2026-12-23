@@ -6,6 +6,7 @@ from ..core.adapters import ManagerDefaultClientAdapter
 from ..core.exceptions import ToolArgumentError, ToolBusinessError, ToolPermissionError
 from ..core.membership import MembershipVoteVisibility
 from .context import _resolve_actual_agent, _resolve_actual_team
+from .builtin import BuiltinTool
 from .contract import Tool
 from .models import MembershipProposalArguments
 
@@ -153,17 +154,17 @@ def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
         )
 
     tools = {
-        "add_team_member": Tool(
+        "add_team_member": BuiltinTool(
             "add_team_member",
             "Administratively adds a new member to a child team. Arguments: team_id (str), role_name (str), model_name (str), role_description (str), system_instructions (str)",
             add_team_member,
         ),
-        "remove_team_member": Tool(
+        "remove_team_member": BuiltinTool(
             "remove_team_member",
             "Administratively removes a member from a child team. Arguments: team_id (str), agent_name (str)",
             remove_team_member,
         ),
-        "initiate_membership_vote": Tool(
+        "initiate_membership_vote": BuiltinTool(
             "initiate_membership_vote",
             "Proposes a membership change and sends ordinary system mail to eligible voters. "
             "Choose independent visibility settings for voting in progress and after closure.",
@@ -182,20 +183,20 @@ def build_membership_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool
                 }
             ],
         ),
-        "cast_vote": Tool(
+        "cast_vote": BuiltinTool(
             "cast_vote",
             "Casts Agree, Disagree, or Abstain on an active proposal. A public ballot can show your identity, choice, "
             "and rationale when query access is open. A private ballot is individually visible only to you.",
             cast_vote,
         ),
-        "retract_membership_vote": Tool(
+        "retract_membership_vote": BuiltinTool(
             "retract_membership_vote",
             "Withdraws an active individual proposal you initiated or a proposal initiated by your current AgentTeam.",
             retract_membership_vote,
         ),
-        "list_membership_votes": Tool(list_membership_votes),
-        "inspect_membership_vote": Tool(inspect_membership_vote),
-        "set_membership_vote_visibility": Tool(set_membership_vote_visibility),
+        "list_membership_votes": BuiltinTool(list_membership_votes),
+        "inspect_membership_vote": BuiltinTool(inspect_membership_vote),
+        "set_membership_vote_visibility": BuiltinTool(set_membership_vote_visibility),
     }
     return tools
 

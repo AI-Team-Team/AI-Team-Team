@@ -4,7 +4,7 @@ from typing import Any, Optional
 
 from ..core.activity.contracts import ToolExecutionContract
 from ..core.exceptions import ToolPermissionError
-from .contract import Tool
+from .builtin import BuiltinTool
 from .reading import classify_read_errors
 
 
@@ -45,7 +45,7 @@ def build_execution_tools(manager):
 
     functions = (start_background_task, list_background_tasks, search_background_tasks, inspect_background_task,
                  read_background_task_result, cancel_background_task, acknowledge_background_task)
-    tools = {function.__name__: Tool(function, description={
+    tools = {function.__name__: BuiltinTool(function, description={
         "start_background_task": "Admits one available, explicitly background-allowed tool under your current scope; returns its durable task reference without waiting for completion.",
         "list_background_tasks": "Lists your tasks across memberships; metadata inspection is not attention acknowledgement.",
         "search_background_tasks": "Searches only your task metadata, without searching protected output bodies.",

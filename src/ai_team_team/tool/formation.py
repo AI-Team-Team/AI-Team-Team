@@ -6,6 +6,7 @@ from pydantic import Field
 
 from ..core.exceptions import TeamCreationLimitError, ToolArgumentError, ToolBusinessError, ToolPermissionError
 from ..core.formation import TeamFormationRevisionPatch, TeamFormationDraftCandidate
+from .builtin import BuiltinTool
 from .contract import Tool
 
 
@@ -230,59 +231,59 @@ def build_formation_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]
             raise ToolBusinessError(str(exc)) from exc
 
     return {
-        "propose_team_formation": Tool("propose_team_formation",
+        "propose_team_formation": BuiltinTool("propose_team_formation",
             "Publish your design without a mandatory draft. Choose no parent, yourself as an Agent parent, or your current AT explicitly. Existing people must consent.",
             propose_team_formation, prompt_schema_mode="full"),
-        "list_agent_inbox": Tool(
+        "list_agent_inbox": BuiltinTool(
             "list_agent_inbox",
             "Lists persistent notifications belonging to the current Agent identity.",
             list_agent_inbox,
         ),
-        "mark_agent_inbox_read": Tool(
+        "mark_agent_inbox_read": BuiltinTool(
             "mark_agent_inbox_read",
             "Marks selected personal inbox messages, or every message when omitted, as read.",
             mark_agent_inbox_read,
         ),
-        "inspect_team_formation": Tool(
+        "inspect_team_formation": BuiltinTool(
             "inspect_team_formation",
             "Shows accepted, declined, explicitly ignored, and no-response counts plus creation eligibility.",
             inspect_team_formation,
         ),
-        "prepare_team_formation_draft": Tool("prepare_team_formation_draft",
+        "prepare_team_formation_draft": BuiltinTool("prepare_team_formation_draft",
             "Validate a candidate supplied by your own activity; no other Agent is invoked and consent is unchanged.",
             prepare_team_formation_draft, prompt_schema_mode="full"),
-        "inspect_team_formation_draft": Tool(
+        "inspect_team_formation_draft": BuiltinTool(
             "inspect_team_formation_draft",
             "Inspects the current Agent's own detached formation draft and its validated candidate when ready.",
             inspect_team_formation_draft,
         ),
-        "publish_team_formation_draft": Tool(
+        "publish_team_formation_draft": BuiltinTool(
             "publish_team_formation_draft",
             "Publishes a ready structured draft as revision 1 or as the next exact proposal revision. Publication never accepts an invitation for another Agent.",
             publish_team_formation_draft,
         ),
-        "respond_team_invitation": Tool(
+        "respond_team_invitation": BuiltinTool(
             "respond_team_invitation",
             "Choose accepted, declined, explicitly_ignored, or None. None deliberately withholds the Agent's public attitude and is externally indistinguishable from an unprocessed invitation; both appear as NO_RESPONSE.",
             respond_team_invitation,
         ),
-        "create_team_from_formation": Tool(
+        "create_team_from_formation": BuiltinTool(
             "create_team_from_formation",
             "Creates an eligible team from accepted invitees; only the initiating Agent may call it.",
             create_team_from_formation,
         ),
-        "revise_team_formation": Tool(
+        "revise_team_formation": BuiltinTool(
             "revise_team_formation",
             "Revises an open proposal from an explicitly reviewed base revision; every retained invitee must consent again.",
             revise_team_formation,
             prompt_schema_mode="full",
         ),
-        "abandon_team_formation": Tool(
+        "abandon_team_formation": BuiltinTool(
             "abandon_team_formation",
             "Abandons an uncreated formation and notifies every invitee.",
             abandon_team_formation,
         ),
-        "decide_team_formation_late_join": Tool(
+        "decide_team_formation_late_join": BuiltinTool(
             "decide_team_formation_late_join",
             "Approves or denies a pending late join when the stored policy requires initiator confirmation.",
             decide_team_formation_late_join,

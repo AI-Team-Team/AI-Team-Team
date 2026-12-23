@@ -117,7 +117,6 @@ class RestoreTransactionMixin:
             )
             staged.llm_clients = dict(manager.llm_clients)
             staged.generator_handler = manager.generator_handler
-            staged.global_tools = dict(manager.global_tools)
             await staged._apply_state_snapshot_unvalidated(staged_state)
             await staged._persistence.close()
             staged_closed = True

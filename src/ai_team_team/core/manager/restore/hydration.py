@@ -142,15 +142,8 @@ class RestoreHydrationMixin:
                 team.creator = team_map.get(row["creator_id"])
         manager.teams = team_map
 
-        from ai_team_team.tool import get_default_tools
-
         for team in manager.teams.values():
             team.doc_library = manager.libraries.get(f"DL-{team.team_id}")
-            if team.team_kind == "ordinary":
-                team.tools = get_default_tools(manager.tools_context, team)
-                team.tools.update(manager.global_tools)
-            else:
-                team.tools = {}
 
         manager.broker.restore(
             state.get("communication_requests", []),

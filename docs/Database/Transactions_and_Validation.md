@@ -34,6 +34,12 @@ A second active writer for the same database raises `DatabaseOwnershipError`.
 
 Read-only schema preflight checks the supported version, physical columns, declared constraints, restrictive references, and required indexes before a writable connection or `create_all()`.
 
+Preflight reuses ATT's compiled table and index definitions and reads the current SQLite catalog in one query within the same read transaction as the version and column checks.
+
+An active writer checks the layout and ATT schema version on its own connection after `BEGIN IMMEDIATE` and before any change to the checkpoint.
+
+Restore reads validate the layout within the transaction that reads the persisted records.
+
 Unsupported, incomplete, or corrupt layouts are rejected rather than repaired in place.
 
 A crash-left WAL requiring index reconstruction is inspected through detached files so unsupported state is not modified.

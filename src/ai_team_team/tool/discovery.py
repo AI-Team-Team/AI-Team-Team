@@ -11,7 +11,13 @@ from ..core.discovery import (
     EntityType,
 )
 from ..core.exceptions import ToolArgumentError, ToolBusinessError, ToolPermissionError
+from .builtin import BuiltinTool
 from .contract import Tool
+
+
+_EntityIndex = Annotated[int, Field(ge=1)]
+_SearchKeywords = Annotated[List[str], Field(min_length=1)]
+_EntityIdentifier = Annotated[str, Field(min_length=1)]
 
 
 def build_discovery_tools(manager: Any) -> Dict[str, Tool]:
@@ -31,8 +37,8 @@ def build_discovery_tools(manager: Any) -> Dict[str, Tool]:
     # a worker thread. No suspension splits the selected directory snapshot.
     async def list_entities(
         entity_type: EntitySelection = "all",
-        start_index: Annotated[int, Field(ge=1)] = 1,
-        end_index: Optional[Annotated[int, Field(ge=1)]] = None,
+        start_index: _EntityIndex = 1,
+        end_index: Optional[_EntityIndex] = None,
     ) -> EntityDiscoveryResult:
         """Lists public Agents or AgentTeams alphabetically; inclusive entity positions default to 30 results."""
         require_actor()
@@ -42,10 +48,10 @@ def build_discovery_tools(manager: Any) -> Dict[str, Tool]:
             raise ToolArgumentError(str(exc)) from exc
 
     async def search_entities(
-        keywords: Annotated[List[str], Field(min_length=1)],
+        keywords: _SearchKeywords,
         entity_type: EntitySelection = "all",
-        start_index: Annotated[int, Field(ge=1)] = 1,
-        end_index: Optional[Annotated[int, Field(ge=1)]] = None,
+        start_index: _EntityIndex = 1,
+        end_index: Optional[_EntityIndex] = None,
     ) -> EntityDiscoveryResult:
         """Searches public directory fields by nonblank keywords using case-insensitive OR substrings; paginates matching entities."""
         require_actor()
@@ -55,7 +61,7 @@ def build_discovery_tools(manager: Any) -> Dict[str, Tool]:
             raise ToolArgumentError(str(exc)) from exc
 
     async def inspect_entity(
-        entity_type: EntityType, entity_id: Annotated[str, Field(min_length=1)]
+        entity_type: EntityType, entity_id: _EntityIdentifier
     ) -> EntityDirectoryRecord:
         """Inspects the latest public Agent or AgentTeam record by stable ID; discovery grants no additional permissions."""
         require_actor()
@@ -67,6 +73,6 @@ def build_discovery_tools(manager: Any) -> Dict[str, Tool]:
             raise ToolBusinessError(exc.args[0]) from exc
 
     return {
-        function.__name__: Tool(function, memory_capture="content", retry_safe=True)
+        function.__name__: BuiltinTool(function, memory_capture="content", retry_safe=True)
         for function in (list_entities, search_entities, inspect_entity)
     }

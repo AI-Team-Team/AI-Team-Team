@@ -70,6 +70,12 @@ The personal runner and adapters use one provider-neutral contract: `tools: Opti
 
 Provider adapters convert each `Tool.json_schema` to their SDK's wire format.
 
+ATT reuses the generated and checked JSON Schema for each static built-in declaration while binding each tool to its current runtime context.
+
+Each native provider attempt receives its own tool declarations with independent JSON Schemas and examples.
+
+Argument validation and execution continue to use the runtime's bound tools.
+
 The resolver can dynamically build schemas from:
 
 1. **Handwritten Schema**: A standard python dictionary containing raw JSON Schema properties.
