@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack
 from ai_team_team.core.exceptions import StateRestoreError
 from ai_team_team.database.persistence.receipts import settle_commit
 
+from ..activity.timestamps import invocation_boundary_record, open_invocation_request_times
 from ..activity.values import capture, identifier
 
 
@@ -108,6 +109,7 @@ async def _transition(manager, owner):
                             if row.table_name == "membership_intervals" and row.values["agent_id"] == owner
                             and row.values["team_id"] == team.team_id and row.values["leave_event_id"] is None)
                     records.extend(manager._messaging.freeze_departures(records, manager._records.index))
+                    invocation_times = open_invocation_request_times(manager._records.index, owner=owner)
                     for row in manager._records.snapshot():
                         if row.values.get("agent_id") != owner:
                             continue
@@ -117,8 +119,8 @@ async def _transition(manager, owner):
                             records.append(capture(manager, row.table_name, agent_id=owner,
                                 admission_id=None, availability="closing"))
                         elif row.table_name == "activity_invocations" and row.values["boundary_at"] is None:
-                            records.append(capture(manager, row.table_name, invocation_id=row.values["invocation_id"],
-                                boundary_at=max(manager._activity.clock.wall_time(), row.values["started_at"]), interrupted=1))
+                            records.append(invocation_boundary_record(manager, row,
+                                invocation_times.get(row.values["invocation_id"]), interrupted=True))
                         elif row.table_name == "sleep_plans" and row.values["status"] == "active":
                             records.append(capture(manager, row.table_name, sleep_id=row.values["sleep_id"], status="cancelled"))
                         elif row.table_name == "notification_suppression" and row.values["status"] == "active":

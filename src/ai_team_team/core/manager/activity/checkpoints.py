@@ -3,6 +3,7 @@
 from ai_team_team.core.activity.contracts import ActivityCheckpoint
 from ai_team_team.database.persistence.receipts import settle_commit
 
+from .timestamps import invocation_boundary_record, model_request_time
 from .values import capture
 
 
@@ -95,27 +96,15 @@ class CheckpointMixin:
             return await self.audit_checkpoint(session, end_invocation=end_invocation, interrupted=interrupted, extra=extra)
         records = list(extra)
         if end_invocation and session.invocation_id:
-            invocation = self.manager._records.index.get(
-                ("activity_invocations", (session.invocation_id,))
-            )
+            index = self.manager._records.index
+            invocation = index.get(("activity_invocations", (session.invocation_id,)))
             if invocation is not None and invocation.values["boundary_at"] is None:
-                records.append(
-                    capture(
-                        self.manager,
-                        "activity_invocations",
-                        **{
-                            **{
-                                key: value
-                                for key, value in invocation.values.items()
-                                if key != "state_version"
-                            },
-                            "boundary_at": max(
-                                self.clock.wall_time(), invocation.values["started_at"]
-                            ),
-                            "interrupted": int(interrupted),
-                        },
-                    )
-                )
+                request_times = (model_request_time(
+                    index[("model_requests", (request_id,))],
+                    index[("model_token_claims", (claim_id,))].values["settled_at"],
+                ) for request_id, claim_id in session.invocation_requests.items())
+                request_at = max(request_times, default=None)
+                records.append(invocation_boundary_record(self.manager, invocation, request_at, interrupted=interrupted))
         presented = {
             row.values["notification_id"]
             for row in records
@@ -184,3 +173,4 @@ class CheckpointMixin:
         if end_invocation:
             session.last_checkpoint_invocation_id = session.invocation_id
             session.invocation_id = None
+            session.invocation_requests = {}

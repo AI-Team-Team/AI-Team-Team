@@ -82,6 +82,7 @@ class Session:
     presenting_instructions: frozenset[str] = field(default_factory=frozenset)
     interaction_wake: InteractionWake | None = None
     last_request_id: str | None = None
+    invocation_requests: dict[str, str] = field(default_factory=dict)
     pending_intent: Any = None
     pending_sleep_bounds: CountdownBounds | None = None
     pending_scope: Any = None

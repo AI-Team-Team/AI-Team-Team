@@ -112,6 +112,8 @@ class InvocationProviderBindingTests(ActivityTestCase):
         self.assertIsNone(self.manager._activity.sessions[actor.agent_id].provider_binding)
 
     async def test_auxiliary_retry_keeps_its_input_and_does_not_claim_mail_or_break_native_pairing(self):
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
         self.manager._activity.models.jitter = lambda low, high: low
         self.manager.config.activity.llm.max_retries = 1
         frames = []
@@ -119,8 +121,10 @@ class InvocationProviderBindingTests(ActivityTestCase):
         async def consult() -> str:
             session = self.manager._activity.current.get()
             frames.append((session.frame_id, session.context_version, session.last_request_id))
+            self.clock.advance(5)
             answer = await generate_with_retry(self.client, "Independent helper input", manager=self.manager,
                 system_instruction="Independent helper instruction", require_json=True)
+            self.clock.move_wall_back(25)
             frames.append((session.frame_id, session.context_version, session.last_request_id))
             return answer
 
@@ -145,6 +149,9 @@ class InvocationProviderBindingTests(ActivityTestCase):
         requests = self.records("model_requests")
         auxiliary = [row for row in requests if row.values["auxiliary_invocation_id"] is not None]
         self.assertEqual([row.values["attempt_index"] for row in auxiliary], [1, 2])
+        self.assertEqual([row.values["dispatched_at"] for row in auxiliary], [1005.0, 1005.0])
+        invocation, = self.records("activity_invocations")
+        self.assertEqual(invocation.values["boundary_at"], 1005.0)
         self.assertEqual(len({row.values["auxiliary_execution_id"] for row in auxiliary}), 1)
         for row in auxiliary:
             self.assertIsNone(row.values["frame_id"])

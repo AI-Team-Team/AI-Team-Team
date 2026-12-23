@@ -10,11 +10,6 @@ from test.test_att.test_runtime_contracts._fixtures import LogicalClock
 from test.test_att.test_state_integrity._support import make_manager
 
 
-class AdjustableClock(LogicalClock):
-    def move_wall_back(self, seconds):
-        self._wall -= seconds
-
-
 class CausalTimestampTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.manager, self.path, client = make_manager(self)
@@ -23,7 +18,7 @@ class CausalTimestampTests(unittest.IsolatedAsyncioTestCase):
         self.peer = self.manager.register_agent(Agent("Peer", "Researcher", client))
 
     async def test_edit_after_wall_clock_rollback_keeps_revision_order(self):
-        clock = AdjustableClock(wall_time=1000)
+        clock = LogicalClock(wall_time=1000)
         self.manager.register_runtime_clock(clock)
         self.addCleanup(clock.close)
         sent = await self.manager.send_direct_message(self.peer.agent_id, "Original note", actor=self.root)
@@ -42,7 +37,7 @@ class CausalTimestampTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(withdrawal["committed_at"] - revisions[1]["committed_at"], 1)
 
     async def test_rollback_cannot_extend_an_expired_live_withdrawal_window(self):
-        clock = AdjustableClock(wall_time=1000)
+        clock = LogicalClock(wall_time=1000)
         self.addCleanup(clock.close)
         self.manager.register_runtime_clock(clock)
         self.manager.config.conversations.withdrawal_window_seconds = 5
@@ -54,7 +49,7 @@ class CausalTimestampTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.withdraw_chat_message(sent.message_id, actor=self.manager.root_ai)
 
     async def test_restarted_runtime_uses_the_saved_edit_event_time(self):
-        clock = AdjustableClock(wall_time=1000)
+        clock = LogicalClock(wall_time=1000)
         self.addCleanup(clock.close)
         self.manager.register_runtime_clock(clock)
         self.manager.config.conversations.withdrawal_window_seconds = 5

@@ -41,27 +41,29 @@ class HealthMixin:
         if not job.started.is_set():
             raise ToolArgumentError("A queued execution cannot report runtime progress.")
         sample = self.clock.monotonic()
-        latest = max((item for item in self.manager._records.snapshot()
-            if item.table_name == "execution_observations" and item.values["execution_id"] == execution_id),
-            key=lambda item: item.values["observation_index"] or 0, default=None)
+        latest = job.latest_health_observation
         if (health != "healthy" and latest is not None and latest.values["health"] == health
                 and latest.values["evidence_kind"] == evidence_kind and thaw(latest.values["evidence"]) == evidence):
             return
         observation_id = identifier("HEALTH")
-        records = [capture(self.manager, "execution_observations", observation_id=observation_id,
+        observation_index = latest.values["observation_index"] + 1 if latest is not None else 1
+        observed_at = self.execution_wall_time(row, job)
+        observation = capture(self.manager, "execution_observations", observation_id=observation_id,
             execution_id=execution_id, health=health, evidence_kind=evidence_kind, evidence=evidence,
-            observed_at=self.clock.wall_time(), uncertain=int(health in {"stalled", "unknown"}),
-            observation_index=self.next_observation_index(execution_id))]
+            observed_at=observed_at, uncertain=int(health in {"stalled", "unknown"}), observation_index=observation_index)
+        records = [observation]
         notices, ids = (), ()
         if health in {"degraded", "stalled", "error", "unknown"}:
             records.append(capture(self.manager, "executions", execution_id=execution_id, attention="required"))
-            notices, ids = self.notice_records(job, observation_id)
+            notices, ids = self.notice_records(job, observation_id, created_at=observed_at)
         try:
             await self.commit_outcome((*records, *notices), notifications=ids)
         finally:
-            if health == "healthy" and self.manager._records.index.get(records[0].identity) == records[0]:
-                job.health_samples[evidence_kind] = sample
-                job.health_updated.set()
+            if self.manager._records.index.get(observation.identity) == observation:
+                job.latest_health_observation = observation
+                if health == "healthy":
+                    job.health_samples[evidence_kind] = sample
+                    job.health_updated.set()
 
     def start_health_monitor(self, job):
         if job.health_task is not None:

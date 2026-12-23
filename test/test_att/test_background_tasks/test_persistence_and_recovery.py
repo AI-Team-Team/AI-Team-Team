@@ -4,12 +4,12 @@ import asyncio
 import json
 import sqlite3
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from contextlib import closing
 
-from ai_team_team import Agent, StateRestoreError
+from ai_team_team import Agent, RetryableToolError, StateRestoreError
 from test.test_att.test_agent_activity._support import idle
-from test.test_att.test_runtime_contracts._fixtures import ModelStep
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
 
 from ._support import BackgroundTestCase, contract
 
@@ -30,6 +30,106 @@ class PersistenceTests(BackgroundTestCase):
         await self.finish(handle)
         return handle
 
+    async def test_attempts_and_completed_outcome_keep_causal_order_after_restore(self):
+        await self.durable()
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+        self.manager.config.tool_execution_retry_policy = "typed_transient"
+        self.manager.config.max_tool_execution_retries = 2
+        self.manager.config.tool_execution_retry_backoff_factor = 0
+        queued = AsyncBarrier()
+        run = self.manager._executions.run
+        attempts = 0
+
+        async def operation():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                self.clock.advance(150)
+                execution_id = self.manager._executions.current.get().execution_id
+                await self.manager.report_execution_health(execution_id, "healthy", "progress", {"units_completed": 1})
+                self.clock.move_wall_back(50)
+                await self.manager.report_execution_health(execution_id, "degraded", "progress", {"units_completed": 1})
+                raise RetryableToolError("Retry after recording progress and a wall-clock correction.")
+            if attempts == 2:
+                self.clock.move_wall_back(200)
+                raise RetryableToolError("Retry after a wall-clock correction.")
+            return "Completed."
+
+        async def run_after_admission(job):
+            await queued.pause()
+            return await run(job)
+
+        self.manager.register_tool("operation", func=operation,
+                                   execution_contract=contract(health_signals=("progress",)))
+        with patch.object(self.manager._executions, "run", run_after_admission):
+            handle = await self.start("operation")
+            try:
+                await queued.wait_entered()
+                self.clock.move_wall_back(50)
+            finally:
+                queued.release()
+            await self.finish(handle)
+
+        self.steps(idle())
+        await self.manager.load_state(self.manager.db_path)
+        await self.settle()
+        execution = self.manager._records.index[("executions", (handle.execution_id,))].values
+        attempts = sorted((row.values for row in self.records("execution_attempts")
+                           if row.values["execution_id"] == handle.execution_id), key=lambda row: row["attempt_index"])
+        observations = sorted((row.values for row in self.records("execution_observations")
+                               if row.values["execution_id"] == handle.execution_id), key=lambda row: row["observation_index"])
+        notices = [row.values for row in self.records("agent_notifications")
+                   if row.values["execution_id"] == handle.execution_id]
+        self.assertEqual((execution["created_at"], execution["started_at"], execution["finished_at"]), (1000, 1000, 1100))
+        self.assertEqual([row["started_at"] for row in attempts], [1000, 1100, 1100])
+        self.assertEqual([row["observed_at"] for row in observations], [1100, 1100, 1100])
+        self.assertEqual([row["created_at"] for row in notices], [1100, 1100])
+
+    async def test_restored_queued_stop_keeps_acknowledgement_after_its_request(self):
+        await self.durable()
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+        calls = []
+
+        async def operation():
+            calls.append(True)
+            raise AssertionError("A restored queued execution must not run.")
+
+        self.manager.register_tool("operation", func=operation, execution_contract=contract())
+        with patch.object(self.manager._executions, "enqueue"):
+            handle = await self.start("operation")
+        path = str(Path(self.workspace.name) / "queued.sqlite")
+        await self.manager.save_state(path)
+        await self.manager.close()
+
+        self.manager = self.make_manager(Agent("StagingRoot", "Architect", self.client))
+        self.manager.register_runtime_clock(self.clock)
+        self.steps(idle())
+        await self.manager.load_state(path)
+        await self.settle()
+        self.assertNotIn(handle.execution_id, self.manager._executions.jobs)
+        commit = self.manager._executions.commit_outcome
+
+        async def move_after_stop_request(records, **options):
+            receipt = await commit(records, **options)
+            if any(row.table_name == "execution_controls" and row.values["acknowledgement"] == "requested"
+                   for row in records):
+                self.clock.move_wall_back(100)
+            return receipt
+
+        self.clock.advance(50)
+        with patch.object(self.manager._executions, "commit_outcome", move_after_stop_request):
+            result = await self.manager.cancel_background_task(handle.execution_id, actor=self.manager.root_ai)
+
+        self.assertEqual(result.status, "CANCELLED")
+        control, = self.records("execution_controls")
+        execution = self.manager._records.index[("executions", (handle.execution_id,))].values
+        self.assertEqual((control.values["requested_at"], control.values["acknowledged_at"], execution["finished_at"]),
+                         (1050, 1050, 1050))
+        self.assertIsNone(execution["started_at"])
+        self.assertEqual(calls, [])
+
     async def test_result_attention_config_and_provenance_round_trip(self):
         await self.durable()
         handle = await self.completed()
@@ -49,22 +149,30 @@ class PersistenceTests(BackgroundTestCase):
 
     async def test_unfinished_host_task_wakes_same_owner_without_replay_or_reconnect(self):
         await self.durable()
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
         started, release = asyncio.Event(), asyncio.Event()
         calls = []
 
         async def operation() -> str:
             calls.append(True)
+            self.clock.advance(80)
+            execution_id = self.manager._executions.current.get().execution_id
+            await self.manager.report_execution_health(execution_id, "healthy", "progress", {"units_completed": 1})
             started.set()
             await release.wait()
             return "old execution"
 
-        self.manager.register_tool("operation", func=operation, execution_contract=contract())
+        self.manager.register_tool("operation", func=operation, execution_contract=contract(health_signals=("progress",)))
         handle = await self.start("operation")
         await asyncio.wait_for(started.wait(), 5)
-        path = self.manager.db_path
+        path = str(Path(self.workspace.name) / "running.sqlite")
+        await self.manager.save_state(path)
+        self.clock.move_wall_back(120)
         owner = self.root.agent_id
         await self.manager.close()
         restored = self.make_manager(Agent("StagingRoot", "Architect", self.client))
+        restored.register_runtime_clock(self.clock)
         restored.register_token_counter("fixture", lambda text: len(text))
         self.client.steps.append(ModelStep(idle()))
         self.manager = restored
@@ -88,6 +196,7 @@ class PersistenceTests(BackgroundTestCase):
         self.assertEqual(control.state_version, execution.version)
         stop = next(row for row in self.records("execution_controls") if row.values["execution_id"] == handle.execution_id)
         self.assertEqual(stop.values["acknowledgement"], "uncertain")
+        self.assertEqual(stop.values["requested_at"], 1080)
 
     async def test_private_background_result_restores_without_rereading_original_file(self):
         await self.durable()

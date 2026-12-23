@@ -1,6 +1,7 @@
 """Death settles personal observers even if their admitted worker never starts."""
 
 import asyncio
+from unittest.mock import patch
 
 from ai_team_team import Agent
 from test.test_att.test_agent_activity._support import ActivityTestCase, idle
@@ -19,6 +20,34 @@ class LifecycleObserverTests(ActivityTestCase):
         self.client.steps.append(ModelStep(idle(), self.barrier))
         await self.manager.activate_agent(self.root.agent_id)
         await asyncio.wait_for(self.barrier.wait_entered(), 10)
+
+    async def test_death_closes_an_invocation_at_or_after_its_committed_dispatch(self):
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+        self.client.steps.append(ModelStep(idle(), self.barrier))
+        reserve = self.manager.token_budget.reserve_request
+
+        async def move_before_dispatch(*args, **kwargs):
+            claim_id = await reserve(*args, **kwargs)
+            self.clock.advance(5)
+            return claim_id
+
+        with patch.object(self.manager.token_budget, "reserve_request", move_before_dispatch):
+            admission = await self.manager.activate_agent(self.person.agent_id)
+            try:
+                await self.barrier.wait_entered()
+                self.clock.move_wall_back(75)
+                await self.manager.mark_agent_dead(self.person.agent_id, confirm=True)
+            finally:
+                self.barrier.release()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.wait(admission)
+
+        request, = self.records("model_requests")
+        invocation, = self.records("activity_invocations")
+        self.assertEqual(request.values["dispatched_at"], 1005.0)
+        self.assertEqual(invocation.values["boundary_at"], 1005.0)
+        self.assertTrue(invocation.values["interrupted"])
 
     async def test_queued_death_fails_all_checkpoint_and_interaction_waiters(self):
         await self.occupy_worker()

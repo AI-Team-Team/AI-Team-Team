@@ -1,6 +1,5 @@
 import threading
 import asyncio
-import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
@@ -97,6 +96,13 @@ class TokenBudgetLedger:
                         self._release_locked(reservation)
             return reservation.reservation_id
 
+    def settlement_time(self, request) -> float:
+        """Use the request's accepted timestamps for live and recovered claims."""
+        from .manager.timing import causal_wall_time
+
+        return causal_wall_time(self._manager._activity.clock,
+                                request.values["created_at"], request.values["dispatched_at"])
+
     async def settle_claim(self, claim_id: str, *, settlement: str, actual_usage: Optional[int] = None,
                            outcome: Optional[str] = None, allow_closing: bool = False):
         """Settle once; unknown-sent is conservative evidence, not a refund."""
@@ -124,8 +130,9 @@ class TokenBudgetLedger:
                         raise RuntimeError("A settled request cannot report a different outcome.")
                     return
                 raise RuntimeError("A settled claim cannot be settled differently.")
+            settled_at = self.settlement_time(request)
             values = thaw(previous.values)
-            values.update(settlement=settlement, actual_usage=actual_usage, settled_at=time.time(), state_version=previous.version + 1)
+            values.update(settlement=settlement, actual_usage=actual_usage, settled_at=settled_at, state_version=previous.version + 1)
             claim = DomainRecord.capture("model_token_claims", values)
             request_values = thaw(request.values)
             request_values.update(dispatch_state="sent" if settlement == "known_usage" else settlement,
@@ -141,7 +148,7 @@ class TokenBudgetLedger:
                             and notice.values["model_request_id"] == request.values["model_request_id"]
                             and notice.values["status"] != status):
                         notice_values = thaw(notice.values)
-                        notice_values.update(status=status, observed_at=manager._activity.clock.wall_time(),
+                        notice_values.update(status=status, observed_at=max(settled_at, notice.values["observed_at"]),
                                              state_version=notice.version + 1)
                         captured.append(DomainRecord.capture("notification_claims", notice_values))
             try:

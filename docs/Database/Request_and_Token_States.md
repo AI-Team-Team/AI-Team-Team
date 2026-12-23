@@ -36,6 +36,8 @@ An auxiliary request keeps its own input across retries and anchors ownership in
 
 The ordinary model request retains its presentation claim and tool batch while the auxiliary request runs.
 
+When an invocation closes, its timestamp is at or after the recorded creation, dispatch, and settlement times of its ordinary and auxiliary requests.
+
 ## Legal Dispatch and Outcome Combinations
 
 `dispatch_state` describes transport evidence, while `outcome` describes the last accepted outcome of that request.
@@ -71,6 +73,10 @@ All reservations use nonnegative `prompt_budget` and `output_budget` values, eve
 | `unknown_sent` | Required | Null | Referenced request has `dispatch_state="unknown_sent"`; preserve potentially spent capacity conservatively. |
 
 The SQL checks enforce nullability combinations and nonnegative usage, while the graph validator checks the matching request, profile, and alias.
+
+New settlements use the registered runtime wall clock and stay at or after the request's creation time and any recorded dispatch time.
+
+Restore applies the same lower bound when settling a reserved claim from an interrupted request.
 
 Accepted usage may be provider-reported or estimated under ATT's accounting policy; `known_usage` does not certify provider billing accuracy.
 
@@ -118,6 +124,8 @@ Neither reservation nor presentation marks mail or chat read, submits a ballot, 
 A retry of an ordinary activity request prepares a fresh notification frame, while an auxiliary retry keeps its original input and waits for the same Agent's provider slot.
 
 Request, token, and notification evidence settle together when sending is confirmed absent or presentation is uncertain.
+
+A presentation timestamp is at or after the associated request's dispatch and settlement times and the preceding observation for the same claim.
 
 Already presented unanswered information does not repeatedly activate an owner who deliberately chose idle.
 

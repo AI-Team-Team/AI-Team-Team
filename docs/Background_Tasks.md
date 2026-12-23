@@ -87,6 +87,12 @@ Queueing and validation time are excluded because they do not establish that the
 
 Retry and backoff after start belong to the original execution's elapsed lifetime, so repeated attempts cannot restart the detachment countdown.
 
+Persisted attempt and outcome timestamps respect the order of their execution evidence even if the runtime wall clock moves backward.
+
+Retries and control requests respect the latest accepted execution progress.
+
+Stop and suspend acknowledgements are recorded at or after their control requests, and notifications use the time of the event that generated them.
+
 A handle acknowledges admitted ownership and background visibility while preserving the operation's real queued, running, or terminal state.
 
 ## Independent Task Dimensions

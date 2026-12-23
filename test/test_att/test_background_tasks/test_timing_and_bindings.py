@@ -39,6 +39,10 @@ class TimingTests(ActivityTestCase):
 
 class BindingTests(BackgroundTestCase):
     async def test_registered_provider_binding_confirms_its_real_operation(self):
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+        clock = self.clock
+
         class Provider:
             def __init__(self):
                 self.calls = []
@@ -46,7 +50,10 @@ class BindingTests(BackgroundTestCase):
             async def execute(self, call):
                 self.calls.append(call.execution_id)
                 self.assert_scope = call.scope.kind
+                clock.advance(20)
                 await call.report_health("healthy", "provider", {"provider_status": "running"})
+                clock.move_wall_back(50)
+                await call.report_health("healthy", "provider", {"provider_status": "completed"})
                 return {"result": "confirmed provider operation"}
 
             async def cancel(self, execution_id):
@@ -64,6 +71,10 @@ class BindingTests(BackgroundTestCase):
         await self.finish(handle)
         self.assertEqual(binding.calls, [handle.execution_id])
         self.assertEqual(self.manager.inspect_background_task(handle.execution_id, actor=self.root).execution_state, "completed")
+        observations = sorted(self.records("execution_observations"), key=lambda row: row.values["observation_index"])
+        self.assertEqual([row.values["observed_at"] for row in observations], [1020, 1020, 1020])
+        notice, = self.records("agent_notifications")
+        self.assertEqual(notice.values["created_at"], 1020)
 
     def test_nonexistent_binding_and_false_cancellation_capability_are_rejected(self):
         async def operation() -> str:
@@ -76,23 +87,38 @@ class BindingTests(BackgroundTestCase):
             self.manager.register_tool("thread", func=lambda: "never", execution_contract=contract(cancellation="cooperative"))
 
     async def test_provider_stop_acknowledgement_does_not_need_a_fake_thread_cancel(self):
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
         started = asyncio.Event()
+        clock = self.clock
 
         class Provider:
             async def execute(self, call):
+                clock.advance(80)
+                await call.report_health("healthy", "progress", {"units_completed": 1})
                 started.set()
                 await asyncio.Event().wait()
 
             async def cancel(self, execution_id):
+                clock.move_wall_back(120)
                 return True
 
         self.manager.register_executor("provider", Provider())
         self.manager.register_tool("operation", func=lambda: "unused", executor="provider",
-            execution_contract=contract(cancellation="provider"))
+            execution_contract=contract(cancellation="provider", health_signals=("progress",)))
         handle = await self.start("operation")
         await asyncio.wait_for(started.wait(), 5)
+        self.clock.move_wall_back(40)
         result = await self.manager.cancel_background_task(handle.execution_id, actor=self.root)
         self.assertEqual(result.status, "CANCELLED")
+        stop, = self.records("execution_controls")
+        execution = self.manager._records.index[("executions", (handle.execution_id,))]
+        self.assertEqual(stop.values["requested_at"], 1080)
+        self.assertEqual(stop.values["acknowledged_at"], 1080)
+        self.assertEqual(execution.values["finished_at"], 1080)
+        notices = [row.values for row in self.records("agent_notifications") if row.values["execution_id"] == handle.execution_id]
+        self.assertTrue(any(notice["deduplication_key"].endswith(":cancelled") for notice in notices))
+        self.assertEqual({notice["created_at"] for notice in notices}, {1080})
 
     async def test_binding_cancel_hook_does_not_override_the_captured_declaration(self):
         started = asyncio.Event()

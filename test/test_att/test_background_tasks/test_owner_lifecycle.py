@@ -48,8 +48,18 @@ class ExecutionLifecycleTests(ActivityTestCase):
         return handle
 
     async def test_supported_suspension_is_acknowledged_without_a_fabricated_terminal_state(self):
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
         binding = PausableExecutor()
+        pause = binding.suspend
+
+        async def suspend(execution_id):
+            self.clock.move_wall_back(100)
+            return await pause(execution_id)
+
+        binding.suspend = suspend
         handle = await self.start_external(binding)
+        self.clock.advance(60)
         result = await self.manager.mark_agent_dead(self.person.agent_id, confirm=True)
         self.assertEqual(result["tasks"][0]["status"], "SUSPENDED")
         self.assertEqual(binding.pauses, [handle.execution_id])
@@ -59,6 +69,8 @@ class ExecutionLifecycleTests(ActivityTestCase):
         self.assertIsNone(row.values["finished_at"])
         controls = self.records("execution_controls")
         self.assertEqual([(row.values["operation"], row.values["acknowledgement"]) for row in controls], [("suspend", "acknowledged")])
+        self.assertEqual(controls[0].values["requested_at"], 1060)
+        self.assertEqual(controls[0].values["acknowledged_at"], 1060)
         entry, = self.manager.list_agent_execution_history(self.person.agent_id)
         self.assertEqual(entry.stop_status, "not_requested")
 

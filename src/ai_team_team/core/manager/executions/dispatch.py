@@ -161,13 +161,18 @@ class DispatchMixin:
                             raise ToolBusinessError("Resource bindings changed after admission; no new target was dispatched.", error_kind="resource_binding_changed")
                         async with self.manager._activity.lock:
                             row = self.manager._records.index[("executions", (job.execution_id,))]
-                            started = row.values["started_at"]
-                            records = (capture(self.manager, "executions", execution_id=job.execution_id,
-                                status="running", started_at=started if started is not None else max(self.clock.wall_time(), row.values["created_at"])),
-                                capture(self.manager, "execution_attempts", attempt_id=identifier("ATTEMPT"),
-                                    execution_id=job.execution_id, attempt_index=index, retry_contract=job.retry,
-                                    started_at=self.clock.wall_time(), dispatched=1))
-                            await self.manager._records.commit(records)
+                            attempt_at = self.execution_wall_time(row, job)
+                            started_at = row.values["started_at"] if row.values["started_at"] is not None else attempt_at
+                            execution = capture(self.manager, "executions", execution_id=job.execution_id,
+                                                status="running", started_at=started_at)
+                            attempt = capture(self.manager, "execution_attempts", attempt_id=identifier("ATTEMPT"),
+                                execution_id=job.execution_id, attempt_index=index, retry_contract=job.retry,
+                                started_at=attempt_at, dispatched=1)
+                            try:
+                                await self.manager._records.commit((execution, attempt))
+                            finally:
+                                if self.manager._records.index.get(attempt.identity) == attempt:
+                                    job.latest_attempt_at = attempt_at
                         self.validate_bindings(job)
                         job.attempts = index
                         if job.started_monotonic is None:

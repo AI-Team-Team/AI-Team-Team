@@ -23,6 +23,7 @@ from ai_team_team.core.utils import (
 )
 from ai_team_team.database.persistence.records import freeze, thaw
 
+from ..timing import causal_wall_time
 from .values import InstructionFrameChanged, InteractionWakeDeferred, ModelUnavailable, capture, identifier
 
 
@@ -260,6 +261,9 @@ class ModelRequestService:
         alias, client = binding
         ordinary = not auxiliary and maintenance_segment is None and audit_profile is None
         tracks_availability = ordinary or audit_profile is not None
+        invocation_requests = session.invocation_requests if ordinary or auxiliary else None
+        invocation = manager._records.index.get(("activity_invocations", (session.invocation_id,)))
+        invocation_started_at = invocation.values["started_at"] if invocation is not None else None
         auxiliary_invocation = session.invocation_id if auxiliary else None
         auxiliary_version = session.context_version
         auxiliary_execution = None
@@ -367,7 +371,7 @@ class ModelRequestService:
                     input_version=auxiliary_version if auxiliary else session.context_version,
                     dispatch_state="unsent",
                     outcome="pending",
-                    created_at=activity.clock.wall_time(),
+                    created_at=causal_wall_time(activity.clock, invocation_started_at),
                     request_budget=timeout,
                     sequence_budget=remaining,
                 )
@@ -435,10 +439,12 @@ class ModelRequestService:
                     request,
                     input_tokens,
                     output_budget,
-                    related_records=activity.claim_records(session, request_id, "reserved", instructions=candidates)
+                    related_records=activity.claim_records(session, request, "reserved", instructions=candidates)
                     if ordinary else (),
                     authority_check=check_instruction_frame if ordinary else None,
                 )
+                if invocation_requests is not None:
+                    invocation_requests[request_id] = claim_id
                 if tracks_availability:
                     session.last_request_id = request_id
                 parameter = _output_limit_parameter(client)
@@ -483,7 +489,7 @@ class ModelRequestService:
                         (
                             dispatched,
                             *(
-                                activity.claim_records(session, request_id, "dispatched", instructions=candidates)
+                                activity.claim_records(session, dispatched, "dispatched", instructions=candidates)
                                 if ordinary
                                 else ()
                             ),
@@ -573,6 +579,8 @@ class ModelRequestService:
                         None,
                     )
                 if claim_id is not None:
+                    if invocation_requests is not None:
+                        invocation_requests[request_id] = claim_id
                     claim = manager._records.index[("model_token_claims", (claim_id,))]
                     if claim.values["settlement"] == "reserved":
                         usage_source = error if getattr(error, "usage", None) is not None else observed
@@ -637,7 +645,7 @@ class ModelRequestService:
                     activity.append(session, instruction_message)
                     async with activity.lock:
                         await activity.checkpoint(session, extra=activity.claim_records(
-                            session, request_id, "presented", instructions_only=True,
+                            session, manager._records.index[request.identity], "presented", instructions_only=True,
                         ))
                 if ordinary and session.presenting_instructions:
                     session.presenting_instructions = frozenset()

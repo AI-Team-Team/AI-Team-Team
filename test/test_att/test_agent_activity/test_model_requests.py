@@ -1,8 +1,12 @@
 """Persistent claims, bounded retries, and unacknowledged local provider waits."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
+from unittest.mock import patch
 
 from ai_team_team import LLMResponse, TransientLLMError
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
 
 from ._support import ActivityTestCase, idle
 
@@ -14,15 +18,71 @@ async def observed(predicate):
 
 
 class ModelRequestTests(ActivityTestCase):
+    async def test_presentation_and_invocation_end_follow_the_accepted_model_settlement(self):
+        await self.manager.close()
+        self.manager = self.make_manager(self.root, durable=True)
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
+        provider = AsyncBarrier()
+        self.client.steps.append(ModelStep(idle(), provider))
+        settle = self.manager.token_budget.settle_claim
+
+        async def roll_back_after_settlement(*args, **kwargs):
+            await settle(*args, **kwargs)
+            self.clock.move_wall_back(75)
+
+        await self.manager.deliver_agent_mail(self.root.agent_id, message_type="note", payload={})
+        with patch.object(self.manager.token_budget, "settle_claim", roll_back_after_settlement):
+            admission = await self.manager.activate_agent(self.root.agent_id)
+            try:
+                await provider.wait_entered()
+                self.clock.advance(5)
+            finally:
+                provider.release()
+            await self.wait(admission)
+            await self.settle()
+
+        with closing(sqlite3.connect(self.manager.db_path)) as database:
+            self.assertEqual(database.execute("SELECT dispatched_at FROM model_requests").fetchone(), (1000.0,))
+            self.assertEqual(database.execute("SELECT settled_at FROM model_token_claims").fetchone(), (1005.0,))
+            self.assertEqual(database.execute("SELECT status, observed_at FROM notification_claims").fetchone(),
+                             ("presented", 1005.0))
+            self.assertEqual(database.execute("SELECT boundary_at FROM activity_invocations").fetchone(), (1005.0,))
+
+    async def test_successful_claim_settlement_uses_the_registered_clock(self):
+        self.clock.advance(3_000_000_000)
+        self.manager.register_runtime_clock(self.clock)
+        response = idle()
+        response.usage = {"total_tokens": 17}
+        self.steps(response)
+
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+
+        claim, = self.records("model_token_claims")
+        request, = self.records("model_requests")
+        self.assertEqual(claim.values["settled_at"], self.clock.wall_time())
+        self.assertGreaterEqual(claim.values["settled_at"], request.values["dispatched_at"])
+        self.assertEqual(claim.values["actual_usage"], 17)
+
     async def test_confirmed_unsent_settles_mail_selection_without_marking_presentation(self):
         from ai_team_team.core.manager.activity.values import ModelUnavailable
 
         self.manager.config.activity.llm.max_retries = 0
+        self.clock.advance(1000)
+        self.manager.register_runtime_clock(self.clock)
         error = TransientLLMError("provider confirmed no send")
         error.request_sent = False
-        self.steps(error)
+        dispatch = AsyncBarrier()
+        self.client.steps.append(ModelStep(error, dispatch))
         receipt = await self.manager.deliver_agent_mail(self.root.agent_id, message_type="note", payload={})
         admission = await self.manager.activate_agent(self.root.agent_id)
+        try:
+            await dispatch.wait_entered()
+            dispatched_at = self.records("model_requests")[0].values["dispatched_at"]
+            self.clock.move_wall_back(75)
+        finally:
+            dispatch.release()
         with self.assertRaises(ModelUnavailable):
             await self.wait(admission)
         request = self.records("model_requests")[0]
@@ -30,6 +90,7 @@ class ModelRequestTests(ActivityTestCase):
         self.assertIsNone(request.values["dispatched_at"])
         claim = self.records("model_token_claims")[0]
         self.assertEqual(claim.values["settlement"], "confirmed_unsent")
+        self.assertEqual(claim.values["settled_at"], dispatched_at)
         notice = next(row for row in self.records("notification_claims") if row.values["notification_id"] in receipt.notification_ids)
         self.assertEqual(notice.values["status"], "reserved")
         self.assertIsNone(self.root.agent_inbox[0]["read_at"])

@@ -7,6 +7,8 @@ from ai_team_team.core.activity.contracts import AgentTeamScope, SourceDeliveryR
 from ai_team_team.core.membership import MEMBERSHIP_VOTE_MAIL, MEMBERSHIP_VOTE_MAIL_INSTRUCTIONS
 
 from ..formations.notifications import FORMATION_OUTCOME_MAIL, TEAM_INITIAL_INSTRUCTION, initial_instruction_mail_id
+from ..timing import causal_wall_time
+from .timestamps import model_request_time
 from .values import Session, capture, identifier
 
 
@@ -572,21 +574,37 @@ class NotificationMixin:
             and self.notice_pending(index[("agent_notifications", (notice_id,))])
         }
 
-    def claim_records(self, session, request_id, status, *, instructions=None, instructions_only=False):
-        if session.audit_profile is not None:
+    def presented_claim_records(self, session):
+        if session.audit_profile is not None or not session.frame_notices:
             return ()
+        request = self.manager._records.index[("model_requests", (session.last_request_id,))]
+        return self.claim_records(session, request, "presented")
+
+    def claim_records(self, session, request, status, *, instructions=None, instructions_only=False):
+        if not session.frame_notices:
+            return ()
+        index = self.manager._records.index
+        request_id = request.values["model_request_id"]
+        claim = index.get(("model_token_claims", (session.invocation_requests.get(request_id),)))
+        settled_at = claim.values["settled_at"] if claim is not None else None
+        observed_at = causal_wall_time(self.clock, model_request_time(request, settled_at))
         selected = session.presenting_instructions if instructions is None else instructions
-        return tuple(
-            capture(
+        records = []
+        for row in session.frame_notices:
+            notice_id = row.values["notification_id"]
+            if notice_id not in selected and (instructions_only or notice_id in session.frame_instructions):
+                continue
+            previous = index.get(("notification_claims", (notice_id, request_id)))
+            timestamp = max(observed_at, row.values["created_at"])
+            if previous is not None:
+                timestamp = max(timestamp, previous.values["observed_at"])
+            records.append(capture(
                 self.manager,
                 "notification_claims",
-                notification_id=row.values["notification_id"],
+                notification_id=notice_id,
                 model_request_id=request_id,
                 frame_id=session.frame_id,
                 status=status,
-                observed_at=self.clock.wall_time(),
-            )
-            for row in session.frame_notices
-            if row.values["notification_id"] in selected
-            or (not instructions_only and row.values["notification_id"] not in session.frame_instructions)
-        )
+                observed_at=timestamp,
+            ))
+        return tuple(records)

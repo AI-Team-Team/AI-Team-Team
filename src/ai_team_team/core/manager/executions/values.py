@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ai_team_team.core.activity.contracts import OperationScope
+from ai_team_team.database.persistence.records import DomainRecord
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,8 @@ class Job:
     retry: dict
     started: asyncio.Event = field(default_factory=asyncio.Event)
     started_monotonic: float | None = None
+    latest_attempt_at: float | None = None
+    latest_health_observation: DomainRecord | None = None
     authority: Any = None
     task: Any = None
     result: Any = None

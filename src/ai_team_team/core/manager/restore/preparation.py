@@ -28,20 +28,22 @@ async def prepare_domain_recovery(manager, staged, state, annotations, events, *
             reset.append(capture(staged, row.table_name, execution_id=row.values["execution_id"],
                 outcome_unconfirmed=1, attention="required"))
         if row.table_name in {"audit_model_requests", "memory_index_requests"} and row.values["outcome"] == "pending":
-            identifier = "request_id"
+            request_id = row.values["request_id"]
             unsent = row.values["dispatch_state"] == "unsent"
-            reset.append(capture(staged, row.table_name, **{identifier: row.values[identifier]},
+            reset.append(capture(staged, row.table_name, request_id=request_id,
                 dispatch_state="confirmed_unsent" if unsent else "unknown_sent",
                 outcome="cancelled" if unsent else "uncertain"))
-            requests["audit_request_id" if row.table_name == "audit_model_requests" else "index_request_id", row.values[identifier]] = unsent
+            claim_field = "audit_request_id" if row.table_name == "audit_model_requests" else "index_request_id"
+            requests[claim_field, request_id] = row
     for row in staged._records.snapshot():
         if row.table_name == "model_token_claims" and row.values["settlement"] == "reserved":
-            match = next((unsent for (field, identifier), unsent in requests.items()
-                          if row.values[field] == identifier), None)
-            if match is not None:
+            request = next((request for (field, request_id), request in requests.items()
+                            if row.values[field] == request_id), None)
+            if request is not None:
+                unsent = request.values["dispatch_state"] == "unsent"
                 reset.append(capture(staged, "model_token_claims", claim_id=row.values["claim_id"],
-                    settlement="confirmed_unsent" if match else "unknown_sent",
-                    settled_at=staged._activity.clock.wall_time()))
+                    settlement="confirmed_unsent" if unsent else "unknown_sent",
+                    settled_at=staged.token_budget.settlement_time(request)))
     if reset:
         await staged._records.commit(reset)
     return await asyncio.to_thread(capture_recovery_delta, staged, state)

@@ -1,6 +1,7 @@
 """Detached interruption settlement and post-publication personal admission."""
 
 from .persisted_context import restored_activity_scope
+from .timestamps import invocation_boundary_record, open_invocation_request_times
 from .values import Session, capture
 
 
@@ -95,12 +96,14 @@ class ActivityRecoveryMixin:
         }
         reset = []
         requests = {
-            row.values["model_request_id"]: row
+            row.values["model_request_id"]: (row, self.manager.token_budget.settlement_time(row))
             for row in records
             if row.table_name == "model_requests"
             and row.values["agent_id"] in tracked
             and row.values["outcome"] == "pending"
         }
+        invocation_times = open_invocation_request_times(self.manager._records.index,
+            pending_settlements={request_id: settled_at for request_id, (_, settled_at) in requests.items()})
         for row in records:
             if row.table_name == "executions" and row.values["status"] in {"queued", "running"}:
                 reset.append(capture(self.manager, "executions", execution_id=row.values["execution_id"],
@@ -123,15 +126,8 @@ class ActivityRecoveryMixin:
                 and row.values["agent_id"] in tracked
                 and row.values["boundary_at"] is None
             ):
-                reset.append(
-                    capture(
-                        self.manager,
-                        row.table_name,
-                        invocation_id=row.values["invocation_id"],
-                        boundary_at=max(self.clock.wall_time(), row.values["started_at"]),
-                        interrupted=1,
-                    )
-                )
+                reset.append(invocation_boundary_record(self.manager, row,
+                    invocation_times.get(row.values["invocation_id"]), interrupted=True))
             if row.table_name == "model_requests" and row.values["model_request_id"] in requests:
                 unsent = row.values["dispatch_state"] == "unsent"
                 reset.append(
@@ -148,16 +144,15 @@ class ActivityRecoveryMixin:
                 and row.values["model_request_id"] in requests
                 and row.values["settlement"] == "reserved"
             ):
-                unsent = (
-                    requests[row.values["model_request_id"]].values["dispatch_state"] == "unsent"
-                )
+                request, settled_at = requests[row.values["model_request_id"]]
+                unsent = request.values["dispatch_state"] == "unsent"
                 reset.append(
                     capture(
                         self.manager,
                         row.table_name,
                         claim_id=row.values["claim_id"],
                         settlement="confirmed_unsent" if unsent else "unknown_sent",
-                        settled_at=self.clock.wall_time(),
+                        settled_at=settled_at,
                     )
                 )
             if (
@@ -165,8 +160,8 @@ class ActivityRecoveryMixin:
                 and row.values["model_request_id"] in requests
                 and row.values["status"] != "presented"
             ):
-                unsent = requests[row.values["model_request_id"]].values["dispatch_state"] == "unsent"
-                if unsent:
+                request, settled_at = requests[row.values["model_request_id"]]
+                if request.values["dispatch_state"] == "unsent":
                     continue
                 reset.append(
                     capture(
@@ -175,7 +170,7 @@ class ActivityRecoveryMixin:
                         notification_id=row.values["notification_id"],
                         model_request_id=row.values["model_request_id"],
                         status="uncertain",
-                        observed_at=self.clock.wall_time(),
+                        observed_at=max(settled_at, row.values["observed_at"]),
                     )
                 )
         if reset:

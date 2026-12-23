@@ -61,6 +61,9 @@ class LogicalClock:
             if not future.done():
                 future.set_result(None)
 
+    def move_wall_back(self, seconds: float) -> None:
+        self._wall = _duration(self._wall - _duration(seconds))
+
     def restarted(self, *, offline_seconds: float) -> "LogicalClock":
         return LogicalClock(wall_time=self._wall + _duration(offline_seconds))
 

@@ -6,6 +6,7 @@ from contextlib import closing
 
 from ai_team_team import Agent, StateRestoreError
 from ai_team_team.database.persistence.records import DomainRecord, freeze, thaw
+from test.test_att.test_runtime_contracts._fixtures import LogicalClock
 
 from ._request_support import install_request_sources, request_profiles
 from ._support import make_manager
@@ -18,6 +19,33 @@ VALID_PAIRS.update({("unsent", "pending"), ("confirmed_unsent", "failed"), ("con
 
 
 class ModelRequestStateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_restore_settles_reserved_claims_at_or_after_their_request_evidence(self):
+        manager, path, _ = make_manager(self)
+        await install_request_sources(manager)
+        expected = {}
+        for request in request_profiles(manager.root_ai.agent_id):
+            unsent = request.table_name == "audit_model_requests"
+            values = {**thaw(request.values), "created_at": 80.0,
+                      "dispatch_state": "unsent" if unsent else "sent",
+                      "dispatched_at": None if unsent else 120.0}
+            request = DomainRecord.capture(request.table_name, values)
+            claim_id = await manager.token_budget.reserve_request(request, 10, 20)
+            expected[claim_id] = ("confirmed_unsent", 80.0) if unsent else ("unknown_sent", 120.0)
+        await manager.close()
+
+        restored, _, _ = make_manager(self, volatile=True)
+        clock = LogicalClock(wall_time=40)
+        self.addCleanup(clock.close)
+        restored.register_runtime_clock(clock)
+        await restored.load_state(path)
+
+        with closing(sqlite3.connect(path)) as database:
+            actual = {claim_id: (settlement, settled_at) for claim_id, settlement, settled_at in database.execute(
+                "SELECT claim_id, settlement, settled_at FROM model_token_claims"
+            )}
+            self.assertEqual(database.execute("SELECT boundary_at FROM activity_invocations").fetchone(), (120.0,))
+        self.assertEqual(actual, expected)
+
     async def test_auxiliary_request_with_another_invocations_owner_is_rejected_on_restore(self):
         manager, path, client = make_manager(self)
         owner = manager.root_ai

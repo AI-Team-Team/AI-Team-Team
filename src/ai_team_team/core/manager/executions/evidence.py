@@ -5,10 +5,26 @@ import asyncio
 from ai_team_team.core.strategies.shared import _is_private_call
 from ai_team_team.database.persistence.records import thaw
 from ..activity.values import capture, identifier, scope_fields
+from ..timing import causal_wall_time
 from .dispatch import digest
 
 
 class EvidenceMixin:
+    def execution_wall_time(self, execution, job, *predecessors):
+        values = execution.values
+        evidence_at = ()
+        if job is not None:
+            health = job.latest_health_observation
+            evidence_at = (job.latest_attempt_at, health.values["observed_at"] if health is not None else None)
+        elif values["started_at"] is not None:
+            # Restored executions retain their evidence without a live job.
+            fields = {"execution_attempts": "started_at", "execution_observations": "observed_at"}
+            moments = (row.values[fields[row.table_name]] for row in self.manager._records.snapshot()
+                       if row.table_name in fields and row.values["execution_id"] == values["execution_id"])
+            evidence_at = (max((moment for moment in moments if moment is not None), default=None),)
+        return causal_wall_time(self.clock, values["created_at"], values["started_at"], values["finished_at"],
+                                *evidence_at, *predecessors)
+
     async def admission_records(self, context, tool, args, kwargs, *, execution_id, call_id,
                                 visibility="foreground", description="", labels=(), sources=(), redact_input=False):
         bound = tool._signature.bind(*thaw(args), **thaw(kwargs))
@@ -22,12 +38,14 @@ class EvidenceMixin:
             arguments = {"args": thaw(args), "kwargs": thaw(kwargs)}
         inputs = {"arguments": arguments, "transient": transient}
         input_digest = await asyncio.to_thread(digest, inputs)
+        invocation = self.manager._records.index.get(("activity_invocations", (context.invocation_id,)))
+        created_at = causal_wall_time(self.clock, invocation.values["started_at"] if invocation is not None else None)
         return (
             capture(self.manager, "executions", execution_id=execution_id, agent_id=context.agent_id,
                 invocation_id=context.invocation_id, **scope_fields(context.scope), tool_name=tool.name,
                 effects=tool.execution_contract.effects, runtime_generation=context.generation,
                 visibility=visibility, status="queued", attention="none", outcome_unconfirmed=0,
-                created_at=self.clock.wall_time(), call_id=call_id,
+                created_at=created_at, call_id=call_id,
                 contract_snapshot={**tool.execution_contract.model_dump(mode="json"), "executor": tool.executor,
                                    "result_storage": tool.result_storage},
                 metadata={"description": "" if redact_input else description, "labels": [] if redact_input else list(labels),

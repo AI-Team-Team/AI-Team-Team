@@ -43,7 +43,7 @@ class ExecutionLifecycleMixin:
             control_id = identifier("SUSPEND")
             await self.commit_outcome((capture(manager, "execution_controls", control_id=control_id,
                 execution_id=job.execution_id, requester_agent_id=owner.agent_id, operation="suspend",
-                acknowledgement="requested", requested_at=self.clock.wall_time(), outcome_race={}),))
+                acknowledgement="requested", requested_at=self.execution_wall_time(row, job), outcome_race={}),))
             if job.authority is not None:
                 manager._resources.revoke(job.authority)
         binding = self.bindings[job.tool.executor]
@@ -79,10 +79,14 @@ class ExecutionLifecycleMixin:
         async with manager._activity.lock:
             row = self.owned(job.execution_id, owner)
             terminal = row.values["status"] in {"completed", "failed", "cancelled"}
-            await self.commit_outcome((capture(manager, "execution_controls", control_id=control_id,
-                acknowledgement="acknowledged" if acknowledged else "uncertain",
-                acknowledged_at=self.clock.wall_time() if acknowledged else None,
-                outcome_race={"terminal": terminal, "suspended": acknowledged}),))
+            evidence = {"terminal": terminal, "suspended": acknowledged}
+            if acknowledged:
+                control = manager._records.index[("execution_controls", (control_id,))]
+                outcome = self.control_acknowledgement_record(row, control, job, evidence=evidence)
+            else:
+                outcome = capture(manager, "execution_controls", control_id=control_id,
+                                  acknowledgement="uncertain", outcome_race=evidence)
+            await self.commit_outcome((outcome,))
             if acknowledged and not terminal:
                 job.suspended = True
                 if job.health_task is not None:

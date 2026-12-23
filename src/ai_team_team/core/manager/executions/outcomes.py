@@ -43,11 +43,7 @@ class OutcomeMixin:
         job.result = result
         return result
 
-    def next_observation_index(self, execution_id):
-        return 1 + max((row.values["observation_index"] or 0 for row in self.manager._records.snapshot()
-            if row.table_name == "execution_observations" and row.values["execution_id"] == execution_id), default=0)
-
-    def notice_records(self, job, event_key):
+    def notice_records(self, job, event_key, *, created_at):
         owner = job.context.agent_id
         marker = self.manager._records.index.get(("agent_activities", (owner,)))
         arrival = marker.values["arrival_generation"] + 1 if marker else 1
@@ -60,7 +56,7 @@ class OutcomeMixin:
         notice = capture(self.manager, "agent_notifications", notification_id=notice_id,
             agent_id=owner, source_kind="execution", execution_id=job.execution_id, classification="ordinary",
             deduplication_key=f"execution:{job.execution_id}:{event_key}", arrival_generation=arrival,
-            created_at=self.clock.wall_time())
+            created_at=created_at)
         agent = self.manager._agents_by_id.get(owner)
         if agent is not None and agent.lifecycle_state != "active" and marker is not None:
             return (notice, capture(self.manager, "agent_activities", agent_id=owner, arrival_generation=arrival)), (notice_id,)
@@ -122,17 +118,19 @@ class OutcomeMixin:
         health = "error" if result.status in {ToolResultStatus.INTERNAL_ERROR, ToolResultStatus.TRANSIENT_ERROR} else "healthy"
         if previous.values["started_at"] is None:
             health = "unknown"
+        observation = job.latest_health_observation
+        observation_index = observation.values["observation_index"] + 1 if observation is not None else 1
+        finished_at = self.execution_wall_time(previous, job)
         records = [
             capture(self.manager, "executions", execution_id=job.execution_id,
                 status="failed" if result.failed else "completed", outcome_unconfirmed=0,
                 attention="required" if background or result.failed else "none",
-                finished_at=max(self.clock.wall_time(), previous.values["started_at"] or previous.values["created_at"])),
+                finished_at=finished_at),
             self.result_payload(job.execution_id, job.context.agent_id, prepared),
             capture(self.manager, "execution_observations", observation_id=identifier("EXECUTION-OBSERVATION"),
                 execution_id=job.execution_id, health=health, evidence_kind="terminal_result",
                 evidence={"status": result.status.value, "attempts": result.attempts},
-                observed_at=self.clock.wall_time(), uncertain=0,
-                observation_index=self.next_observation_index(job.execution_id)),
+                observed_at=finished_at, uncertain=0, observation_index=observation_index),
         ]
         cooldown = None
         cooldown_deadline = None
@@ -145,7 +143,7 @@ class OutcomeMixin:
                 sampled_at=self.clock.wall_time())
             records.append(cooldown)
             cooldown_deadline = self.clock.monotonic() + seconds
-        notices, ids = self.notice_records(job, "terminal") if background else ((), ())
+        notices, ids = self.notice_records(job, "terminal", created_at=finished_at) if background else ((), ())
         try:
             def authorize_result():
                 if not safe_denial:

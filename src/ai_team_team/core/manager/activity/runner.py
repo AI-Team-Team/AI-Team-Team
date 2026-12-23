@@ -35,6 +35,7 @@ class RunnerMixin(ForegroundToolMixin):
                 try:
                     self.check_generation(session)
                     invocation_id = session.invocation_id = identifier("INVOCATION")
+                    session.invocation_requests = {}
                     session.transient_input_presented = False
                     tokens = [
                         (self.current, self.current.set(session)),
@@ -251,9 +252,7 @@ class RunnerMixin(ForegroundToolMixin):
             )
         self.append(session, message, capture_content=not calls)
         async with self.lock:
-            await self.checkpoint(
-                session, extra=self.claim_records(session, session.last_request_id, "presented")
-            )
+            await self.checkpoint(session, extra=self.presented_claim_records(session))
         if not calls:
             session.answer = response.text or ""
             self.response_observed(session, answer_ready=True)
@@ -326,9 +325,7 @@ class RunnerMixin(ForegroundToolMixin):
             capture_content=not has_action,
         )
         async with self.lock:
-            await self.checkpoint(
-                session, extra=self.claim_records(session, session.last_request_id, "presented")
-            )
+            await self.checkpoint(session, extra=self.presented_claim_records(session))
         if not has_action:
             await self.manager.supervisor.observe_model(session, valid=True)
             session.answer = _extract_final_answer(text) or text
