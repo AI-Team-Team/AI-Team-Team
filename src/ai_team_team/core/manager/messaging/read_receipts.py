@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from ai_team_team.database.persistence.receipts import settle_commit
 from ai_team_team.database.persistence.records import thaw
 from ..activity.values import capture
+from ..timing import causal_wall_time
 from .base import identity
 
 
@@ -20,6 +21,14 @@ class ReadAcknowledgement:
 
 
 class ReadReceiptMixin:
+    def read_wall_time(self, view, revision):
+        withdrawal_id = view.values["withdrawal_id"]
+        withdrawn_at = None
+        if withdrawal_id is not None:
+            withdrawal = self.manager._records.index[("chat_withdrawals", (withdrawal_id,))]
+            withdrawn_at = withdrawal.values["committed_at"]
+        return causal_wall_time(self.clock, view.values["read_at"], revision.values["committed_at"], withdrawn_at)
+
     @asynccontextmanager
     async def read_delivery(self):
         """Restore cannot replace the owner of an unfinished local read receipt."""
@@ -44,15 +53,18 @@ class ReadReceiptMixin:
             returned = max(item.returned_version for item in items)
             clear_override = any(item.returned_version == revision.values["revision_number"]
                 and item.observed_view_version == view.version for item in items)
+            read_at = max(item.read_at for item in items)
+            if view.values["read_at"] is not None:
+                read_at = max(read_at, view.values["read_at"])
             records.append(capture(self.manager, "chat_personal_views", view_id=view_id,
-                read_at=max(view.values["read_at"] or 0, *(item.read_at for item in items)),
+                read_at=read_at,
                 read_revision_number=max(view.values["read_revision_number"] or 0, returned),
                 unread_override=0 if clear_override else view.values["unread_override"]))
         return tuple(records)
 
-    async def acknowledge_read(self, actor, view, returned_version):
-        acknowledgement = ReadAcknowledgement(view.values["view_id"], returned_version,
-            view.version, self.clock.wall_time())
+    async def acknowledge_read(self, actor, view, revision):
+        acknowledgement = ReadAcknowledgement(view.values["view_id"], revision.values["revision_number"],
+            view.version, self.read_wall_time(view, revision))
         session = self.manager._activity.current.get()
         execution_id = self.manager._active_tool_invocation_id.get()
         if session is not None and self.manager._active_tool_agent.get() is actor and execution_id:

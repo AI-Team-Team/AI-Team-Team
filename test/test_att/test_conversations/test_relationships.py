@@ -4,12 +4,33 @@ import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_team_team import ToolBusinessError
-from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
+from ai_team_team import Agent, ToolBusinessError
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, LogicalClock
 from ._support import ChatTestCase
 
 
 class RelationshipTests(ChatTestCase):
+    async def test_rolled_back_wall_clock_preserves_friendship_response_order(self):
+        clock = LogicalClock(wall_time=1000)
+        self.addCleanup(clock.close)
+        self.manager.register_runtime_clock(clock)
+        expected = {}
+        for decision in ("accept", "reject", "ignore", "cancel"):
+            peer = self.manager.register_agent(Agent(f"Peer-{decision}", "Researcher", self.client))
+            clock.advance(30)
+            request = await self.manager.request_friendship(peer.agent_id, actor=self.root)
+            expected[request.request_id] = clock.wall_time()
+            clock.move_wall_back(10)
+            await self.manager.respond_friendship(request.request_id, decision,
+                actor=self.root if decision == "cancel" else peer)
+
+        await self.manager.load_state(self.path)
+        restored = self.manager.list_friendship_requests(actor=self.manager.root_ai)
+        self.assertEqual({request.request_id for request in restored}, set(expected))
+        for request in restored:
+            with self.subTest(status=request.status):
+                self.assertEqual((request.created_at, request.responded_at), (expected[request.request_id],) * 2)
+
     async def test_friendship_mail_and_request_publish_at_the_same_receipt(self):
         barrier = AsyncBarrier()
         commit = self.manager._records.commit

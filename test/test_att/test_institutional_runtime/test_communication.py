@@ -19,6 +19,57 @@ class InstitutionalCommunicationTests(ActivityTestCase):
             communication=ParentApprovalCommunicationConfig(),
         ))
 
+    async def test_ballots_and_committed_channel_history_follow_the_runtime_clock(self):
+        manager = self.manager
+        self.clock.advance(1000)
+        manager.register_runtime_clock(self.clock)
+        parent = manager.create_agent_team(self.root)
+        sender, recipient = (manager.create_agent_team(parent, parent=parent) for _ in range(2))
+
+        async def vote(case_id, actor):
+            token = manager._active_tool_agent.set(actor)
+            try:
+                await manager.submit_governance_choice(case_id, {"approved": True}, actor=actor)
+            finally:
+                manager._active_tool_agent.reset(token)
+
+        with patch.object(manager._activity, "schedule_notice"):
+            operation = await manager.broker.request_peer_communication(
+                sender, recipient, sender.members[0].agent_id, "Approve a continuing peer channel."
+            )
+            self.clock.move_wall_back(50)
+            await settle_governance_activity(manager)
+            case, = manager._governance.cases.values()
+            first, second, third = parent.members
+            await vote(case.case_id, first)
+            self.clock.advance(75)
+            await vote(case.case_id, second)
+            self.clock.move_wall_back(125)
+            await vote(case.case_id, third)
+            await settle_governance_activity(manager)
+
+            agreement, = manager.broker.agreements.values()
+            self.clock.advance(150)
+            sent = await manager.broker.send_peer_message(sender, recipient, sender.members[0].agent_id, "Committed delivery.")
+            self.clock.move_wall_back(200)
+            revoked = await manager.broker.revoke_agreement(agreement.agreement_id, recipient.team_id, "Finished.")
+            self.assertEqual(revoked.status, "REVOKED")
+
+            path = str(Path(self.workspace.name) / "channel-timestamps.sqlite")
+            await manager.save_state(path)
+            await manager.load_state(path)
+
+        request = manager.broker.communication_requests[operation.request_id]
+        case = manager._governance.cases[case.case_id]
+        approval, = manager.broker.approvals_for_request(request.request_id)
+        agreement = manager.broker.agreements[agreement.agreement_id]
+        message = manager.broker.peer_messages[sent.message_id]
+        self.assertEqual((request.created_at, approval.created_at, case.created_at), (1000, 1000, 1000))
+        self.assertEqual([ballot.created_at for ballot in case.ballots], [1000, 1025, 1025])
+        self.assertEqual((case.resolved_at, approval.resolved_at, request.resolved_at, agreement.created_at),
+                         (1025, 1025, 1025, 1025))
+        self.assertEqual((message.created_at, agreement.revoked_at), (1050, 1050))
+
     async def test_queue_delivers_personal_ballots_without_a_discussion(self):
         parent = self.manager.create_agent_team(self.root)
         sender = self.manager.create_agent_team(self.root, parent=parent)
@@ -83,12 +134,15 @@ class InstitutionalCommunicationTests(ActivityTestCase):
 
     async def test_relevant_detachment_stales_even_before_any_ballot(self):
         self.root.llm_client.respond = False
+        self.clock.advance(3_000_000_000)
+        self.manager.register_runtime_clock(self.clock)
         sender = self.manager.create_agent_team(self.root, parent=self.root)
         recipient = self.manager.create_agent_team(self.root)
         result = await self.manager.broker.request_peer_communication(
             sender, recipient, sender.members[0].agent_id, "Pending before departure."
         )
         await settle_governance_activity(self.manager)
+        self.clock.move_wall_back(50)
         migration = await self.manager.negotiate_and_execute_migration(sender, None, "Choose independence.")
         self.assertEqual(migration.status, "EXECUTED")
         await settle_governance_activity(self.manager)
@@ -98,6 +152,11 @@ class InstitutionalCommunicationTests(ActivityTestCase):
         self.assertEqual(successor.status.value, "APPROVED")
         self.assertFalse(successor.approval_principals)
         self.assertFalse(self.manager.broker.agreements)
+        cancelled, = self.manager.broker.approvals_for_request(prior.request_id)
+        case, = self.manager._governance.cases.values()
+        self.assertEqual(case.status, "EXPIRED")
+        self.assertEqual((prior.resolved_at, cancelled.resolved_at, successor.created_at, successor.resolved_at,
+                          case.resolved_at), (3_000_000_000,) * 5)
 
     async def test_case_and_channel_restore_keep_exact_ballot_provenance(self):
         sender = self.manager.create_agent_team(self.root, parent=self.root)

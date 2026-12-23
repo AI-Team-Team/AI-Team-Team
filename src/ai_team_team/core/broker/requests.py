@@ -33,6 +33,9 @@ class BrokerRequestMixin:
     ) -> CommunicationRequest:
         principals = self.approval_path(sender, recipient, policy)
         evidence = self.approval_route_evidence(sender, recipient, policy)
+        previous = self.communication_requests[supersedes_request_id] if supersedes_request_id is not None else None
+        created_at = (self._wall_time(previous.created_at, previous.resolved_at)
+                      if previous is not None else self._wall_time())
         request = CommunicationRequest(
             sender_team_id=sender.team_id,
             recipient_team_id=recipient.team_id,
@@ -44,7 +47,7 @@ class BrokerRequestMixin:
             route_fingerprint=route_fingerprint(principals, evidence),
             route_evidence=evidence,
             supersedes_request_id=supersedes_request_id,
-            created_at=self.manager._activity.clock.wall_time(),
+            created_at=created_at,
         )
         self.communication_requests[request.request_id] = request
         for sequence, principal in enumerate(principals):
@@ -52,7 +55,7 @@ class BrokerRequestMixin:
                 request_id=request.request_id,
                 principal=principal,
                 sequence=sequence,
-                created_at=self.manager._activity.clock.wall_time(),
+                created_at=created_at,
             )
             self.communication_approvals[approval.key] = approval
         return request

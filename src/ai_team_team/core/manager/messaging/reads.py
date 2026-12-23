@@ -13,6 +13,7 @@ class ReadMixin:
         index = self.manager._records.index
         view = self.view(actor, message_id, index=index)
         current = index[("chat_revisions", (view.values["revision_id"],))]
+        revision = current
         if version is not None and (type(version) is not int or version < 1):
             raise ToolArgumentError("A message version must be a positive integer.")
         if view.values["withdrawal_id"]:
@@ -21,7 +22,6 @@ class ReadMixin:
             source = index[("chat_messages", (message_id,))]
             body = f"**{source.values['author_agent_id']} withdrew a message**"
         else:
-            revision = current
             if version is not None:
                 if version > current.values["revision_number"]:
                     raise PermissionError("That revision is outside the authorized personal view.")
@@ -32,7 +32,7 @@ class ReadMixin:
             body = revision.values["markdown"]
         token = hashlib.sha256(repr((message_id, current.values["revision_id"], view.values["withdrawal_id"],
             view.values["departure_cutoff"], version)).encode()).hexdigest()
-        return view, current, body, token
+        return view, revision, body, token
 
     async def read_message(self, message_id, *, actor=None, version=None, start_line=1, end_line=None,
                            start_character=1, character_count=None, expected_file_version=None):
@@ -45,7 +45,7 @@ class ReadMixin:
                            start_character=1, character_count=None, expected_file_version=None):
         with self.manager._resources.mutation():
             actor = self.actor(actor)
-            view, current, body, token = self.read_projection(actor, message_id, version)
+            view, revision, body, token = self.read_projection(actor, message_id, version)
 
         def source_reader(_path, *, start_line, end_line, start_character, character_count, maximum_characters, expected_file_version):
             if expected_file_version is not None and expected_file_version != token:
@@ -78,7 +78,7 @@ class ReadMixin:
         async with self.message_lock(message_id), self.manager._activity.lock:
             self.manager._activity.check_open()
             actor = self.actor(actor)
-            live_view, _, _, current_token = self.read_projection(actor, message_id, version)
+            live_view, live_revision, _, current_token = self.read_projection(actor, message_id, version)
             if token != current_token:
                 raise FileVersionChangedError()
             source = self.manager._records.index[("chat_messages", (message_id,))]
@@ -89,10 +89,10 @@ class ReadMixin:
                 except PermissionError:
                     reply = None
             delivered = ChatReadResult(**result.model_dump(), message_id=message_id,
-                version=version or current.values["revision_number"], withdrawn=bool(view.values["withdrawal_id"]),
+                version=revision.values["revision_number"], withdrawn=bool(view.values["withdrawal_id"]),
                 frozen=view.values["view_kind"] == "frozen", reply_message_id=reply)
             if delivered.content:
-                await self.acknowledge_read(actor, live_view, delivered.version)
+                await self.acknowledge_read(actor, live_view, live_revision)
             return delivered
 
     async def personal_control(self, command, message_id, *, actor=None, operation_key=None):
@@ -105,15 +105,18 @@ class ReadMixin:
             if replay is not None:
                 return replay
             view = self.view(actor, message_id, include_deleted=command in {"restore_message", "delete_message"})
-            revision = self.manager._records.index[("chat_revisions", (view.values["revision_id"],))]
-            changes = {
-                "mark_message_read": {"read_at": self.clock.wall_time(), "read_revision_number": revision.values["revision_number"], "unread_override": 0},
-                "mark_message_unread": {"unread_override": 1},
-                "delete_message": {"deleted": 1},
-                "restore_message": {"deleted": 0},
-            }.get(command)
-            if changes is None:
-                raise ToolArgumentError("Unknown personal message control.")
+            if command == "mark_message_read":
+                revision = self.manager._records.index[("chat_revisions", (view.values["revision_id"],))]
+                changes = {"read_at": self.read_wall_time(view, revision),
+                           "read_revision_number": revision.values["revision_number"], "unread_override": 0}
+            else:
+                changes = {
+                    "mark_message_unread": {"unread_override": 1},
+                    "delete_message": {"deleted": 1},
+                    "restore_message": {"deleted": 0},
+                }.get(command)
+                if changes is None:
+                    raise ToolArgumentError("Unknown personal message control.")
             record = capture(self.manager, "chat_personal_views", view_id=view.values["view_id"], **changes)
             return await self.finish(actor, command, operation, (record,),
                 {"status": command.upper(), "message_id": message_id})

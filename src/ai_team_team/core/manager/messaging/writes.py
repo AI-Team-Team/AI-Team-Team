@@ -185,8 +185,13 @@ class WriteMixin:
                     revision_id=revision.values["revision_id"])))
                 next_views = []
                 for view in views:
-                    read_state = ({"read_at": revision.values["committed_at"], "read_revision_number": version}
-                                  if view.values["agent_id"] == actor.agent_id else {"unread_override": 1})
+                    if view.values["agent_id"] == actor.agent_id:
+                        read_at = revision.values["committed_at"]
+                        if view.values["read_at"] is not None:
+                            read_at = max(read_at, view.values["read_at"])
+                        read_state = {"read_at": read_at, "read_revision_number": version}
+                    else:
+                        read_state = {"unread_override": 1}
                     next_views.append(capture(self.manager, "chat_personal_views", view_id=view.values["view_id"],
                         revision_id=revision.values["revision_id"], **read_state))
                 arrivals, notices = self.arrivals(actor, next_views, revision, stream)

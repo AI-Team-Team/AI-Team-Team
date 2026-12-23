@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import time
 
 from ...exceptions import RuntimeAdmissionClosedError, ToolArgumentError, ToolBusinessError
 from ...governance import GovernanceBallot, GovernanceSubmissionResult
@@ -25,7 +24,7 @@ class GovernanceSubmissionMixin:
             and self.manager._failover.has_parent_authority(attempt, item.principal))
 
     @staticmethod
-    def tally(item, *, resolved_at=None):
+    def tally(item):
         if len(item.ballots) != len(item.voter_agent_ids):
             return
         if item.choice_kind == "boolean":
@@ -53,7 +52,6 @@ class GovernanceSubmissionMixin:
                 if winners
                 else "No model alias received a strict majority."
             )
-        item.resolved_at = resolved_at if resolved_at is not None else time.time()
 
     async def submit(self, actor, case_id, choice):
         if self.manager._active_tool_agent.get() is not actor:
@@ -105,22 +103,23 @@ class GovernanceSubmissionMixin:
                 return GovernanceSubmissionResult(
                     status="CLOSED", case_id=case_id, case_status=item.status, reason=item.reason
                 )
+            timestamp = self.case_wall_time(item, *self.business_timestamps(item.business_kind, item.business_id))
             if not self.electorate_valid(item):
                 item.status = "SUPERSEDED"
                 item.reason = "AgentTeam membership changed before a complete decision."
-                item.resolved_at = self.manager._activity.clock.wall_time()
             elif not self.business_pending(item):
                 item.status = "EXPIRED" if item.business_kind == "failover" else "CANCELLED"
                 item.reason = "The originating operation no longer accepts choices."
-                item.resolved_at = self.manager._activity.clock.wall_time()
             else:
                 item.ballots = item.ballots + [
                     GovernanceBallot(
                         case_id=case_id, voter_agent_id=actor.agent_id, choice=payload,
-                        created_at=self.manager._activity.clock.wall_time(),
+                        created_at=timestamp,
                     )
                 ]
-                self.tally(item, resolved_at=self.manager._activity.clock.wall_time())
+                self.tally(item)
+            if item.status != "PENDING":
+                item.resolved_at = timestamp
             dirty = self.manager._new_dirty_state()
             dirty["governance_cases"].add(case_id)
             actor.sync_message_history()

@@ -1,11 +1,15 @@
 """Durable AT-addressed delivery with personal reference notifications."""
 
-import time
-
 from ..communication import CommunicationOperationResult, PeerMessage
 
 
 class BrokerDeliveryMixin:
+    def _agreement_transition_time(self, agreements, *predecessors):
+        agreement_ids = {item.agreement_id for item in agreements}
+        last_delivery = (max((message.created_at for message in self.peer_messages.values()
+                              if message.agreement_id in agreement_ids), default=None) if agreement_ids else None)
+        return self._wall_time(last_delivery, *(item.created_at for item in agreements), *predecessors)
+
     async def send_peer_message(self, sender, recipient, initiated_by_agent_id, content, *, invocation_id=None):
         manager = self.manager
         async with self._transaction_lock, manager._topology.transition_lock, manager._activity.lock:
@@ -30,7 +34,8 @@ class BrokerDeliveryMixin:
                         reason="Call request_peer_communication() before sending on this route.", team_id=recipient.team_id)
             message = PeerMessage(sender_team_id=sender.team_id, recipient_team_id=recipient.team_id,
                 initiated_by_agent_id=initiated_by_agent_id, agreement_id=agreement.agreement_id if agreement else None,
-                content=content, invocation_id=invocation_id)
+                content=content, invocation_id=invocation_id,
+                created_at=self._wall_time(agreement.created_at if agreement is not None else None))
             operation_id = f"PEER-{message.message_id}"
             staged_mails, notices = [], ()
             with self.stage() as candidate:
@@ -82,7 +87,7 @@ class BrokerDeliveryMixin:
                     agreement_id=agreement_id)
             with self.stage() as candidate:
                 agreement = prior.model_copy(deep=True)
-                agreement.active, agreement.revoked_at = False, time.time()
+                agreement.active, agreement.revoked_at = False, self._agreement_transition_time((prior,))
                 agreement.revoked_by_team_id, agreement.revoke_reason = actor_team_id, reason
                 self.agreements[agreement_id] = agreement
                 dirty = manager._new_dirty_state()

@@ -1,7 +1,5 @@
 """Receipt-published approvals backed only by explicit personal ballots."""
 
-import time
-
 from ..communication import (
     AgreementDirection, CommunicationAgreement, CommunicationApprovalStatus,
     CommunicationRequestStatus, route_fingerprint,
@@ -37,23 +35,26 @@ class BrokerApprovalMixin:
         )
         if existing is not None:
             return existing, set()
+        replaced = ()
+        if request.direction is AgreementDirection.BIDIRECTIONAL:
+            pair = {request.sender_team_id, request.recipient_team_id}
+            replaced = tuple(prior for prior in self.agreements.values()
+                             if prior.active and {prior.source_team_id, prior.target_team_id} == pair)
         agreement = CommunicationAgreement(
             source_team_id=request.sender_team_id, target_team_id=request.recipient_team_id,
             direction=request.direction, created_from_request_id=request.request_id,
             policy_snapshot=dict(request.policy_snapshot),
+            created_at=self._agreement_transition_time(replaced, request.resolved_at),
         )
         changed = {agreement.agreement_id}
-        if agreement.direction is AgreementDirection.BIDIRECTIONAL:
-            pair = {agreement.source_team_id, agreement.target_team_id}
-            for key, prior in tuple(self.agreements.items()):
-                if prior.active and {prior.source_team_id, prior.target_team_id} == pair:
-                    replacement = prior.model_copy(deep=True)
-                    replacement.active = False
-                    replacement.revoked_at = time.time()
-                    replacement.revoke_reason = "Superseded by a bidirectional agreement."
-                    replacement.superseded_by_agreement_id = agreement.agreement_id
-                    self.agreements[key] = replacement
-                    changed.add(key)
+        for prior in replaced:
+            replacement = prior.model_copy(deep=True)
+            replacement.active = False
+            replacement.revoked_at = agreement.created_at
+            replacement.revoke_reason = "Superseded by a bidirectional agreement."
+            replacement.superseded_by_agreement_id = agreement.agreement_id
+            self.agreements[prior.agreement_id] = replacement
+            changed.add(prior.agreement_id)
         self.agreements[agreement.agreement_id] = agreement
         return agreement, changed
 
@@ -67,12 +68,17 @@ class BrokerApprovalMixin:
         return route_fingerprint(self.approval_path(sender, recipient, policy),
             self.approval_route_evidence(sender, recipient, policy)) != request.route_fingerprint
 
+    def _request_resolution_time(self, request, approvals):
+        approval_times = (timestamp for item in approvals for timestamp in (item.created_at, item.resolved_at))
+        return self._wall_time(request.created_at, *approval_times)
+
     def stale_candidate(self, request, dirty):
         """Never reuse a changed route's ballots, even if it later changes back."""
         request.status = CommunicationRequestStatus.STALE
         request.decision_reason = "The relevant organizational route changed."
-        request.resolved_at = time.time()
-        for prior in self.approvals_for_request(request.request_id):
+        approvals = self.approvals_for_request(request.request_id)
+        request.resolved_at = self._request_resolution_time(request, approvals)
+        for prior in approvals:
             if prior.status in {CommunicationApprovalStatus.PENDING, CommunicationApprovalStatus.PROCESSING}:
                 approval = prior.model_copy(deep=True)
                 approval.status = CommunicationApprovalStatus.CANCELLED
@@ -93,7 +99,7 @@ class BrokerApprovalMixin:
         if not successor.approval_principals:
             successor.status = CommunicationRequestStatus.APPROVED
             successor.decision_reason = "Both endpoints are now explicitly independent; no authority or channel is required."
-            successor.resolved_at = time.time()
+            successor.resolved_at = successor.created_at
         dirty["communication_requests"].add(successor.request_id)
         dirty["communication_approvals"].add(successor.request_id)
         return successor
@@ -132,12 +138,14 @@ class BrokerApprovalMixin:
                 self.manager._governance.track(f"expire:{case.case_id}",
                     self.manager._governance.expire(case.case_id, "The originating request is resolved or stale."))
 
-    def _project_approval_outcome(self, approval, outcome):
+    def _project_approval_outcome(self, request, approval, case, outcome):
+        resolved_at = self.manager._governance.case_wall_time(
+            case, request.created_at, approval.created_at, approval.resolved_at)
         decided = approval.model_copy(update={
             "case_id": outcome.case_id,
             "status": CommunicationApprovalStatus.APPROVED if outcome.status == "approved" else CommunicationApprovalStatus.DENIED,
             "reason": outcome.reason,
-            "resolved_at": time.time(),
+            "resolved_at": resolved_at,
         })
         self.communication_approvals[decided.key] = decided
         self.ballots[approval.request_id] = [
@@ -170,15 +178,17 @@ class BrokerApprovalMixin:
                 if self.route_changed(request):
                     successor = self.stale_candidate(request, dirty)
                 else:
-                    self._project_approval_outcome(approval, outcome)
+                    self._project_approval_outcome(request, approval, case, outcome)
                     if outcome.status == "denied":
+                        approvals = self.approvals_for_request(request_id)
                         request.status = CommunicationRequestStatus.DENIED
-                        request.decision_reason, request.resolved_at = outcome.reason, time.time()
-                        for other in self.approvals_for_request(request_id):
+                        request.decision_reason = outcome.reason
+                        request.resolved_at = self._request_resolution_time(request, approvals)
+                        for other in approvals:
                             if other.status in {CommunicationApprovalStatus.PENDING, CommunicationApprovalStatus.PROCESSING}:
                                 item = other.model_copy(deep=True)
                                 item.status, item.reason, item.resolved_at = (
-                                    CommunicationApprovalStatus.CANCELLED, "Another principal explicitly denied.", time.time())
+                                    CommunicationApprovalStatus.CANCELLED, "Another principal explicitly denied.", request.resolved_at)
                                 self.communication_approvals[item.key] = item
                     else:
                         for item in self.approvals_for_request(request_id):
@@ -195,10 +205,12 @@ class BrokerApprovalMixin:
                                 needs_renewal = True
                             elif item.case_id != voted.case_id:
                                 # The latest ballots may already be accepted while their own finalizer waits.
-                                self._project_approval_outcome(item, TeamDecisionProvider.outcome(voted))
-                        if all(item.status is CommunicationApprovalStatus.APPROVED for item in self.approvals_for_request(request_id)):
+                                self._project_approval_outcome(request, item, voted, TeamDecisionProvider.outcome(voted))
+                        approvals = self.approvals_for_request(request_id)
+                        if all(item.status is CommunicationApprovalStatus.APPROVED for item in approvals):
                             request.status = CommunicationRequestStatus.APPROVED
-                            request.decision_reason, request.resolved_at = "All required principals explicitly approved.", time.time()
+                            request.decision_reason = "All required principals explicitly approved."
+                            request.resolved_at = self._request_resolution_time(request, approvals)
                             agreement, changed = self._create_agreement_locked(request)
                             dirty["communication_agreements"].update(changed)
                 try:

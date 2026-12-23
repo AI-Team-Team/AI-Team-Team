@@ -106,6 +106,8 @@ A committed ballot is immutable and idempotent within its exact case, and surviv
 
 An explicit retry after a tie or electorate change can create a fresh case while retaining preceding cases, mail, and choices.
 
+Governance timestamps use the registered runtime clock and preserve the order of each case, its accepted ballots, and its resolution across wall-clock corrections.
+
 ### Personal Email Is Not a Ballot
 
 `open_agent_mail(message_id)` inspects owned mail without changing its read receipt or submitting a choice.
@@ -141,6 +143,8 @@ A relevant path change makes the Request `STALE` and creates a successor under t
 After every required Approval is accepted, the Request's final `APPROVED` transition and creation of the resulting Agreement commit atomically.
 
 Earlier accepted ballots and individual principal decisions remain durable while other approvals are pending.
+
+Request successors, approval outcomes, channel creation, deliveries, and revocations use the registered runtime clock with the relevant accepted records as their time bounds.
 
 Existing Agreements survive policy and topology changes until an endpoint explicitly revokes them.
 

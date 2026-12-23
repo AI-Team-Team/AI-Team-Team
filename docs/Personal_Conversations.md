@@ -99,6 +99,8 @@ These boundaries let read state describe information returned through the suppor
 
 They also keep one person's reads independent from another recipient's view and from mail read receipts or governance decisions.
 
+An accepted read or explicit mark uses the time of the observed revision and the person's previous accepted read as lower bounds for its timestamp.
+
 ## Unread Counts and Bounded Previews
 
 Each eligible live conversation reports its unread-message total separately from the previews shown in the model frame.
@@ -254,6 +256,8 @@ The recipient can accept, reject, or ignore a request; only its sender can cance
 An ordinary invitation email and its friendship request become visible together after acceptance of the same operation.
 
 The invitee's read receipt and their explicit response remain separate.
+
+A friendship response is recorded at or after its request was created, even when the runtime wall clock moves backward.
 
 Rejecting a friendship request sets the recipient's direct-delivery refusal, preventing further sends and edits from that sender until the recipient explicitly lifts it.
 

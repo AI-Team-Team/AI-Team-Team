@@ -4,6 +4,7 @@ import asyncio
 
 from ...governance import GovernanceCase
 from ...exceptions import RuntimeAdmissionClosedError
+from ..timing import causal_wall_time
 
 
 class _CaseAdmissionChanged(Exception):
@@ -11,6 +12,19 @@ class _CaseAdmissionChanged(Exception):
 
 
 class GovernanceCaseMixin:
+    def business_timestamps(self, kind, business_id):
+        if kind == "failover":
+            attempt = self.manager._records.index.get(("resource_decisions", (business_id,)))
+            return (attempt.values["created_at"], attempt.values["resolved_at"]) if attempt is not None else (None, None)
+        requests = (self.manager.broker.communication_requests if kind == "communication"
+                    else self.manager._migration.requests)
+        request = requests.get(business_id)
+        return (request.created_at, request.resolved_at) if request is not None else (None, None)
+
+    def case_wall_time(self, item, *predecessors):
+        return causal_wall_time(self.manager._activity.clock, item.created_at, item.resolved_at,
+                                *(ballot.created_at for ballot in item.ballots), *predecessors)
+
     def electorate(self, principal):
         if principal.kind == "agent":
             agent = self.manager._agents_by_id.get(principal.principal_id)
@@ -71,6 +85,9 @@ class GovernanceCaseMixin:
             if previous is not None:
                 previous = previous.model_copy(deep=True)
                 self.cases[previous.case_id] = previous
+            origin_at, _ = self.business_timestamps(business_kind, business_id)
+            created_at = (self.case_wall_time(previous, origin_at) if previous is not None
+                          else causal_wall_time(self.manager._activity.clock, origin_at))
             item = GovernanceCase(
                 business_kind=business_kind,
                 business_id=business_id,
@@ -83,14 +100,14 @@ class GovernanceCaseMixin:
                 candidates=list(candidates),
                 metadata=dict(metadata or {}),
                 expires_at=expires_at,
-                created_at=self.manager._activity.clock.wall_time(),
+                created_at=created_at,
             )
             if not self.business_pending(item):
                 return None
             if previous is not None and previous.status == "PENDING":
                 previous.status = "SUPERSEDED"
                 previous.reason = "The eligible membership changed before a complete decision."
-                previous.resolved_at = self.manager._activity.clock.wall_time()
+                previous.resolved_at = created_at
             message_ids = []
             self.cases[item.case_id] = item
             for voter in voters:

@@ -11,7 +11,7 @@ from ai_team_team import (
     ParentApprovalCommunicationConfig,
 )
 from test.governance_client import PersonalGovernanceClient, settle_governance_activity
-from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, LogicalClock
 
 
 class GovernanceCaseTests(unittest.IsolatedAsyncioTestCase):
@@ -75,8 +75,13 @@ class GovernanceCaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(len(actor.agent_inbox) == 1 for actor in team.members))
 
     async def test_membership_changes_supersede_instead_of_reusing_votes(self):
+        clock = LogicalClock(wall_time=1000)
+        self.addCleanup(clock.close)
+        self.manager.register_runtime_clock(clock)
         team, request, item = await self.setup_case()
+        clock.advance(20)
         await self.choose(team.members[0], item, True)
+        clock.move_wall_back(70)
         removed = team.members[-1]
         replacement = Agent("Replacement", "Same person", self.client)
         self.manager.register_agent(replacement)
@@ -85,13 +90,15 @@ class GovernanceCaseTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         result = await self.choose(team.members[1], item, True)
         self.assertEqual(result.status, "CLOSED")
-        self.assertEqual(self.manager._governance.cases[item.case_id].status, "SUPERSEDED")
+        previous = self.manager._governance.cases[item.case_id]
+        self.assertEqual(previous.status, "SUPERSEDED")
         await self.settle()
         current = self.manager._governance.latest(
             "communication", request.request_id, item.principal
         )
         self.assertEqual(current.electorate_revision, 2)
-        self.assertEqual(len(self.manager._governance.cases[item.case_id].ballots), 1)
+        self.assertEqual(len(previous.ballots), 1)
+        self.assertEqual((previous.ballots[0].created_at, previous.resolved_at, current.created_at), (1020, 1020, 1020))
         self.assertNotIn(removed.agent_id, current.voter_agent_ids)
         self.assertFalse(current.ballots)
 

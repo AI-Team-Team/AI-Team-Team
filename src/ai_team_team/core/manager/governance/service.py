@@ -3,7 +3,6 @@
 import asyncio
 import contextvars
 import threading
-import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -61,7 +60,7 @@ class GovernanceService(GovernanceCaseMixin, GovernanceSubmissionMixin, Governan
                 if item.business_kind == "failover" and item.status == "PENDING":
                     item.status = "EXPIRED"
                     item.reason = "The original model invocation ended when its process stopped."
-                    item.resolved_at = time.time()
+                    item.resolved_at = self.case_wall_time(item, *self.business_timestamps(item.business_kind, item.business_id))
 
     def latest(self, business_kind: str, business_id: str, principal: Any):
         with self.state_lock:
@@ -111,7 +110,7 @@ class GovernanceService(GovernanceCaseMixin, GovernanceSubmissionMixin, Governan
             self.cases[case_id] = item
             item.status = "EXPIRED"
             item.reason = reason
-            item.resolved_at = self.manager._activity.clock.wall_time()
+            item.resolved_at = self.case_wall_time(item, *self.business_timestamps(item.business_kind, item.business_id))
             dirty = self.manager._new_dirty_state()
             dirty["governance_cases"].add(case_id)
             try:

@@ -4,7 +4,7 @@ import asyncio
 from unittest.mock import patch
 
 from ai_team_team import Agent, FileReadRangeError, FileVersionChangedError, ToolArgumentError
-from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
+from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, LogicalClock
 from ._support import ChatTestCase
 
 
@@ -12,6 +12,39 @@ class HistoryAndReadTests(ChatTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.manager.register_token_counter("fixture", len)
+
+    async def test_read_receipts_use_the_returned_version_and_preserve_prior_reads_after_rollback(self):
+        clock = LogicalClock(wall_time=1000)
+        self.addCleanup(clock.close)
+        self.manager.register_runtime_clock(clock)
+        message = await self.manager.send_direct_message(self.other.agent_id, "First version", actor=self.root)
+        clock.advance(20)
+        await self.manager.edit_chat_message(message.message_id, "Second version", actor=self.root)
+        clock.move_wall_back(70)
+
+        def receipt(actor):
+            return next(row.values for row in self.records("chat_personal_views")
+                        if row.values["agent_id"] == actor.agent_id and row.values["message_id"] == message.message_id)
+
+        historical = await self.manager.read_chat_message(message.message_id, version=1, actor=self.other)
+        self.assertEqual(historical.content, "First version")
+        first = receipt(self.other)
+        await self.manager.control_chat_message("mark_message_read", message.message_id, actor=self.other)
+        marked = receipt(self.other)
+        clock.advance(100)
+        await self.manager.read_chat_message(message.message_id, actor=self.other)
+        await self.manager.read_chat_message(message.message_id, actor=self.root)
+        clock.move_wall_back(25)
+        await self.manager.control_chat_message("mark_message_unread", message.message_id, actor=self.other)
+        await self.manager.control_chat_message("mark_message_read", message.message_id, actor=self.other)
+        await self.manager.edit_chat_message(message.message_id, "Third version", actor=self.root)
+
+        await self.manager.load_state(self.path)
+        self.assertEqual((first["read_at"], first["read_revision_number"], first["unread_override"]), (1000, 1, 1))
+        self.assertEqual((marked["read_at"], marked["read_revision_number"], marked["unread_override"]), (1020, 2, 0))
+        author, recipient = receipt(self.root), receipt(self.other)
+        self.assertEqual((author["read_at"], author["read_revision_number"]), (1050, 3))
+        self.assertEqual((recipient["read_at"], recipient["read_revision_number"], recipient["unread_override"]), (1050, 2, 1))
 
     async def test_leave_edit_withdraw_rejoin_never_unlocks_an_absence_gap(self):
         team = self.team()

@@ -1,8 +1,11 @@
+from unittest.mock import patch
+
 from test.governance_client import settle_governance_activity, submit_case_ballots, approve_pending_business
 from ai_team_team import ParentApprovalCommunicationConfig
 from ai_team_team.core.decision import DecisionOutcome
 
 from test.test_att.test_communication._support import CommunicationTestCase
+from test.test_att.test_runtime_contracts._fixtures import LogicalClock
 
 
 class TestAutonomousCommunication(CommunicationTestCase):
@@ -109,6 +112,9 @@ class TestAutonomousCommunication(CommunicationTestCase):
     async def test_denial_cannot_be_overwritten_by_late_approval(self):
         self.client.respond = False
         manager = self.manager(ParentApprovalCommunicationConfig())
+        clock = LogicalClock(wall_time=3_000_000_000)
+        self.addCleanup(clock.close)
+        manager.register_runtime_clock(clock)
         parent_a = manager.create_agent_team(self.root, parent=self.root, member_count=3)
         parent_b = manager.create_agent_team(self.root, parent=self.root, member_count=3)
         sender = manager.create_agent_team(parent_a, parent=parent_a, member_count=3)
@@ -119,6 +125,7 @@ class TestAutonomousCommunication(CommunicationTestCase):
         request = manager.broker.communication_requests[result.request_id]
         first, second = manager.broker.approvals_for_request(request.request_id)
         await settle_governance_activity(manager)
+        clock.advance(60)
         case = manager._governance.latest("communication", request.request_id, first.principal)
         await submit_case_ballots(manager, case, approved=False)
         request = await self.wait_for_status(request, "DENIED")
@@ -130,12 +137,18 @@ class TestAutonomousCommunication(CommunicationTestCase):
 
         self.assertEqual(request.status.value, "DENIED")
         self.assertEqual(manager.broker.communication_approvals[second.key].status.value, "CANCELLED")
+        self.assertEqual(request.resolved_at, 3_000_000_060)
+        self.assertEqual([item.resolved_at for item in manager.broker.approvals_for_request(request.request_id)],
+                         [3_000_000_060, 3_000_000_060])
         self.assertEqual(len(manager.broker.agreements), 0)
         await manager.close()
     async def test_bidirectional_request_supersedes_one_way_channel(self):
         manager = self.manager(
             ParentApprovalCommunicationConfig(direction="one_way")
         )
+        clock = LogicalClock(wall_time=1000)
+        self.addCleanup(clock.close)
+        manager.register_runtime_clock(clock)
         sender = manager.create_agent_team(self.root, parent=self.root, member_count=3)
         recipient = manager.create_agent_team(self.root, parent=self.root, member_count=3)
         first_result = await manager.broker.request_peer_communication(
@@ -146,6 +159,10 @@ class TestAutonomousCommunication(CommunicationTestCase):
         ]
         await self.wait_for_status(first_request, "APPROVED")
         old_agreement = next(iter(manager.broker.agreements.values()))
+        clock.advance(25)
+        with patch.object(manager._activity, "schedule_notice"):
+            sent = await manager.broker.send_peer_message(sender, recipient, sender.members[0].agent_id, "One-way delivery.")
+        clock.move_wall_back(60)
 
         manager.config.communication = ParentApprovalCommunicationConfig(
             direction="bidirectional"
@@ -172,4 +189,6 @@ class TestAutonomousCommunication(CommunicationTestCase):
             old_agreement.superseded_by_agreement_id,
             active[0].agreement_id,
         )
+        self.assertEqual((manager.broker.peer_messages[sent.message_id].created_at, old_agreement.revoked_at,
+                          active[0].created_at), (1025, 1025, 1025))
         await manager.close()

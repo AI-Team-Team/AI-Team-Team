@@ -4,6 +4,7 @@ from ai_team_team.core.chat import ChatRelationship, FriendshipRequestView
 from ai_team_team.core.exceptions import ToolBusinessError
 from ai_team_team.database.persistence.records import thaw
 from ..activity.values import capture
+from ..timing import causal_wall_time
 from .base import identity, inspected
 
 
@@ -157,7 +158,7 @@ class RelationshipMixin:
                     elif command == "reject_friendship":
                         values[f"refused_{side}"] = 1
                     records.append(capture(self.manager, "friendship_requests", request_id=request.values["request_id"],
-                        status=state, responded_at=self.clock.wall_time()))
+                        status=state, responded_at=causal_wall_time(self.clock, request.values["created_at"])))
                     result.update(status=state.upper(), request_id=request.values["request_id"])
             elif command == "block_agent":
                 values.update(friendship=0, **{f"blocked_{side}": 1})

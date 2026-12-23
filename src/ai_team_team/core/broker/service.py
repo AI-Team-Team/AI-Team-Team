@@ -49,6 +49,11 @@ class NegotiationBroker(
         self._approval_tasks: Dict[str, asyncio.Task[Any]] = {}
         self._decision_provider: Optional[TeamDecisionProvider] = None
 
+    def _wall_time(self, *predecessors: float | None) -> float:
+        from ..manager.timing import causal_wall_time
+
+        return causal_wall_time(self.manager._activity.clock, *predecessors)
+
     @asynccontextmanager
     async def _locked_state(self):
         """Serializes mutations against both peers and state snapshots."""
