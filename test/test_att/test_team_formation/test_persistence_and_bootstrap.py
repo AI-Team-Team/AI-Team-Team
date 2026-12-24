@@ -55,6 +55,41 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
             await self.manager.close()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
+    async def test_retrying_creation_preserves_abandoned_formation_history(self):
+        manager = self.manager
+        invitee = manager.register_agent(Agent("Invitee", "Reader", self.client))
+        reason = "The initiating Agent changed its plan."
+        with patch.object(manager._activity, "schedule_notice"):
+            request = await manager.create_agent_team_async(
+                self.root,
+                existing_members=[invitee],
+                member_configs={role: {"model": "echo"} for role in ("One", "Two")},
+            )
+            await manager.abandon_team_formation(
+                request.request_id, actor=self.root, proposal_revision=request.proposal_revision, reason=reason,
+            )
+        abandoned = manager.get_team_formation(request.request_id)
+        self.assertEqual(abandoned.decision_reason, reason)
+        self.assertIsNotNone(abandoned.resolved_at)
+
+        with self.assertRaisesRegex(ValueError, "An abandoned formation cannot be created"):
+            await manager.create_team_from_formation(
+                request.request_id, actor=self.root, proposal_revision=request.proposal_revision,
+            )
+        with self.subTest(source="live"):
+            self.assertEqual(manager.get_team_formation(request.request_id), abandoned)
+
+        await manager.close()
+        async with ATTManager(
+            Agent("Temporary", "Temporary", self.client),
+            ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
+        ) as restored:
+            restored.register_llm_client("echo", self.client)
+            await restored.load_state(self.db_path)
+            with self.subTest(source="restored"):
+                self.assertEqual(restored.get_team_formation(request.request_id), abandoned)
+
     async def test_historical_formation_aliases_restore_without_the_old_client(self):
         obsolete = EchoClient()
         self.manager.register_llm_client("obsolete", obsolete)

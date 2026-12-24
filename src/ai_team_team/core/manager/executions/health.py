@@ -1,6 +1,7 @@
 """Health reports depend on declared evidence, never silence alone."""
 
 import asyncio
+import contextvars
 
 from ai_team_team.core.exceptions import ToolArgumentError
 from ..activity.values import capture, identifier
@@ -55,7 +56,7 @@ class HealthMixin:
         notices, ids = (), ()
         if health in {"degraded", "stalled", "error", "unknown"}:
             records.append(capture(self.manager, "executions", execution_id=execution_id, attention="required"))
-            notices, ids = self.notice_records(job, observation_id, created_at=observed_at)
+            notices, ids = self.notice_records(row, observation_id, created_at=observed_at)
         try:
             await self.commit_outcome((*records, *notices), notifications=ids)
         finally:
@@ -71,9 +72,10 @@ class HealthMixin:
         contract = job.tool.execution_contract
         if contract.heartbeat_timeout_seconds is None and contract.progress_timeout_seconds is None:
             return
-        job.health_task = asyncio.create_task(self.monitor_health(job), name=f"att-health-{job.execution_id}")
+        job.health_task = asyncio.create_task(self.monitor_health(job),
+            context=contextvars.Context(), name=f"att-health-{job.execution_id}")
         self.tasks.add(job.health_task)
-        job.health_task.add_done_callback(self.worker_finished)
+        job.health_task.add_done_callback(self.worker_finished, context=contextvars.Context())
 
     async def monitor_health(self, job):
         reported_deadlines = {}

@@ -1,19 +1,29 @@
 """Exact DocLib paths and the portable namespace used to exclude collisions."""
 
 import os
+import re
 import unicodedata
 from collections.abc import Iterable
 from pathlib import PurePosixPath, PureWindowsPath
+
+
+_ASCII_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class PathSpellingError(PermissionError):
     """A DocLib path conflicts with the spelling of an existing entry."""
 
 
+def contains_ascii_control_characters(path: str) -> bool:
+    return _ASCII_CONTROL_CHARACTER.search(path) is not None
+
+
 def normalize_path(path: str, allow_root: bool) -> str:
     """Normalize separators while preserving the spelling used for authorization."""
-    if not isinstance(path, str) or "\x00" in path:
+    if not isinstance(path, str):
         raise PermissionError("Access denied: Invalid library path.")
+    if contains_ascii_control_characters(path):
+        raise PermissionError("Access denied: Control characters are not allowed in library paths.")
     candidate = path.replace("\\", "/")
     if not candidate.strip():
         raise PermissionError("Access denied: Empty library paths are not allowed.")

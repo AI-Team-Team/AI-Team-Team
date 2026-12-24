@@ -1,7 +1,10 @@
 """Timeout evidence uses the same ordering boundary as accepted live samples."""
 
 import asyncio
+from contextvars import copy_context
 from unittest.mock import patch
+
+from test.test_att.test_agent_activity._support import call, idle
 
 from ._support import BackgroundTestCase, contract
 
@@ -33,6 +36,58 @@ class HealthDeadlineTests(BackgroundTestCase):
         async with asyncio.timeout(5):
             while len([row for row in self.records("execution_observations") if row.values["health"] == "stalled"]) < count:
                 await asyncio.sleep(0)
+
+    async def test_foreground_stall_uses_an_isolated_monitor_and_only_notifies_after_detachment(self):
+        manager = self.manager
+        manager.register_runtime_clock(self.clock)
+        manager.config.executions.automatic_detachment_seconds = 20.0
+        started, release = asyncio.Event(), asyncio.Event()
+        contexts = []
+        monitor_health = manager._executions.monitor_health
+
+        async def operation() -> str:
+            started.set()
+            await release.wait()
+            return "done"
+
+        async def observe_monitor(job):
+            contexts.append(tuple(variable.name for variable in copy_context()))
+            await monitor_health(job)
+
+        manager.register_tool("operation", func=operation, execution_contract=contract(
+            health_signals=("heartbeat",), heartbeat_timeout_seconds=5.0,
+        ))
+        self.steps(call("operation"), idle())
+        with patch.object(manager._executions, "monitor_health", observe_monitor):
+            admission = await manager.activate_agent(self.root.agent_id)
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                await self.wait_timer(5)
+                self.clock.advance(5)
+                await self.wait_stalls(1)
+                observation = self.records("execution_observations")[0]
+                execution_id = observation.values["execution_id"]
+                view = manager.inspect_background_task(execution_id, actor=self.root)
+                self.assertEqual((view.visibility, view.health_state, view.attention_state),
+                                 ("foreground", "stalled", "required"))
+                with self.subTest(boundary="monitor context"):
+                    self.assertEqual(contexts, [()])
+                with self.subTest(boundary="foreground stall"):
+                    self.assertFalse(self.records("agent_notifications"))
+                    manager._activity.schedule_notice.assert_not_called()
+
+                await self.wait_timer(20)
+                self.clock.advance(15)
+                await self.wait(admission)
+                view = manager.inspect_background_task(execution_id, actor=self.root)
+                self.assertEqual(view.visibility, "detached")
+                await manager.report_execution_health(execution_id, "degraded", "heartbeat", {"sequence": 1})
+                notices = self.records("agent_notifications")
+                self.assertEqual([notice.values["execution_id"] for notice in notices], [execution_id])
+                manager._activity.schedule_notice.assert_called_once_with(notices[0].values["notification_id"])
+            finally:
+                release.set()
+        await self.finish(view)
 
     async def test_heartbeat_accepted_before_the_monitor_lock_prevents_a_stale_stall(self):
         handle, release = await self.operation(heartbeat_timeout_seconds=10.0)

@@ -18,6 +18,7 @@ from .library_paths import (
     add_namespace_entry,
     checked_entry,
     collision_key,
+    contains_ascii_control_characters,
     file_namespace,
     namespace_entry,
     normalize_path,
@@ -360,7 +361,7 @@ class DocumentLibrary:
             prefix = clean + "/" if clean else ""
             with os.scandir(safe_dir) as entries:
                 for child in entries:
-                    if child.is_symlink():
+                    if contains_ascii_control_characters(child.name) or child.is_symlink():
                         continue
                     add_namespace_entry(children, prefix + child.name, directory=child.is_dir(follow_symlinks=False))
         return sorted(f"[{'DIR' if directory else 'FILE'}] /{name}"

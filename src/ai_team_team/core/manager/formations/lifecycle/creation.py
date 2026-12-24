@@ -41,6 +41,8 @@ class FormationCreationMixin:
                 return await self._finalize_locked(request, automatic=False)
             except ValueError as exc:
                 request = self.requests[request_id]
+                if request.status in {TeamFormationStatus.CREATED, TeamFormationStatus.ABANDONED}:
+                    raise
                 old_decision_reason = request.decision_reason
                 old_updated_at = request.updated_at
                 request.decision_reason = str(exc)

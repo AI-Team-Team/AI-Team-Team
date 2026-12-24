@@ -233,7 +233,7 @@ class ControlMixin:
             status="cancelled", outcome_unconfirmed=0, attention="required", finished_at=finished_at)]
         if confirmation is not None:
             records.append(confirmation)
-        notices, ids = self.notice_records(job, "cancelled", created_at=finished_at)
+        notices, ids = self.notice_records(previous, "cancelled", created_at=finished_at)
         await self.commit_outcome((*records, *notices), notifications=ids)
         job.result = ToolResult(job.call_id, job.tool.name, "The execution was confirmed cancelled.",
                                status=ToolResultStatus.BUSINESS_ERROR, error_kind="execution_cancelled")
@@ -253,7 +253,7 @@ class ControlMixin:
                 records.append(capture(self.manager, "execution_controls", control_id=job.control_id,
                                        acknowledgement="uncertain", outcome_race={"stopped": False}))
         observed_at = self.execution_wall_time(execution, job, requested_at)
-        notices, ids = self.notice_records(job, "uncertain", created_at=observed_at)
+        notices, ids = self.notice_records(execution, "uncertain", created_at=observed_at)
         await self.commit_outcome((*records, *notices), notifications=ids)
 
     async def interrupted(self, job):

@@ -70,7 +70,11 @@ Each accepted observation has a positive per-execution `observation_index`.
 
 That sequence determines the latest health projection even when wall-clock timestamps are equal or adjusted.
 
-Nonhealthy observations require owner attention and create an addressed execution notice through the ordinary notification mechanism.
+Nonhealthy observations require owner attention in the execution record.
+
+ATT sends an ordinary execution notice for a nonhealthy observation, confirmed cancellation, or unconfirmed outcome when the execution has already entered the background.
+
+For a foreground execution, ATT records the same evidence and returns the outcome through the waiting invocation when it is available.
 
 Only consecutive identical nonhealthy reports with the same signal and evidence coalesce.
 
@@ -85,6 +89,8 @@ They do not implicitly acknowledge previously required attention.
 ## Heartbeat and Progress Deadlines
 
 Each configured timer starts from actual executor start and uses the runtime monotonic clock.
+
+The monitor runs in a fresh context and uses the execution's recorded identity to publish evidence.
 
 An accepted healthy report refreshes only that signal's sample.
 

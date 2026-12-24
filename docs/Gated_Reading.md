@@ -126,6 +126,10 @@ An accessed path must match the stored spelling of every component, including ca
 
 Path normalization preserves whitespace within a valid filename and rejects components made entirely of whitespace.
 
+DocLib paths exclude ASCII control characters (`U+0000` through `U+001F` and `U+007F`) on every platform.
+
+Directory listings omit native entries with those characters, and restore rejects checkpoints containing those paths.
+
 Files, directories, and managed links share one namespace, so names that differ only in case cannot coexist in the same directory on any supported platform.
 
 An ordinary file can be renamed to change its spelling when the operation has `WRITE` access to both paths.

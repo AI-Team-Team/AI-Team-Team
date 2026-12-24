@@ -43,19 +43,23 @@ class OutcomeMixin:
         job.result = result
         return result
 
-    def notice_records(self, job, event_key, *, created_at):
-        owner = job.context.agent_id
+    def notice_records(self, execution, event_key, *, created_at):
+        """Build ordinary notices for executions with background visibility."""
+        if execution.values["visibility"] == "foreground":
+            return (), ()
+        execution_id = execution.values["execution_id"]
+        owner = execution.values["agent_id"]
         marker = self.manager._records.index.get(("agent_activities", (owner,)))
         arrival = marker.values["arrival_generation"] + 1 if marker else 1
-        notice_id = f"EXECUTION-NOTICE-{job.execution_id}-{event_key}"
+        notice_id = f"EXECUTION-NOTICE-{execution_id}-{event_key}"
         if ("agent_notifications", (notice_id,)) in self.manager._records.index:
             return (), ()
         from ..activity.values import Session
         session = self.manager._activity.sessions.get(owner) or Session(
             owner, identifier("ADMISSION"), self.manager._resources.generation, active=False, intent="idle")
         notice = capture(self.manager, "agent_notifications", notification_id=notice_id,
-            agent_id=owner, source_kind="execution", execution_id=job.execution_id, classification="ordinary",
-            deduplication_key=f"execution:{job.execution_id}:{event_key}", arrival_generation=arrival,
+            agent_id=owner, source_kind="execution", execution_id=execution_id, classification="ordinary",
+            deduplication_key=f"execution:{execution_id}:{event_key}", arrival_generation=arrival,
             created_at=created_at)
         agent = self.manager._agents_by_id.get(owner)
         if agent is not None and agent.lifecycle_state != "active" and marker is not None:
@@ -143,7 +147,7 @@ class OutcomeMixin:
                 sampled_at=self.clock.wall_time())
             records.append(cooldown)
             cooldown_deadline = self.clock.monotonic() + seconds
-        notices, ids = self.notice_records(job, "terminal", created_at=finished_at) if background else ((), ())
+        notices, ids = self.notice_records(previous, "terminal", created_at=finished_at)
         try:
             def authorize_result():
                 if not safe_denial:

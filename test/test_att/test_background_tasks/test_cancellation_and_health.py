@@ -4,6 +4,7 @@ import asyncio
 import threading
 
 from ai_team_team import ToolArgumentError
+from test.test_att.test_agent_activity._support import call, idle
 
 from ._support import BackgroundTestCase, contract
 
@@ -49,6 +50,31 @@ class CancellationTests(BackgroundTestCase):
         self.assertEqual(view.execution_state, "cancelled")
         controls = self.records("execution_controls")
         self.assertEqual(controls[0].values["acknowledgement"], "acknowledged")
+        self.assertEqual(len(self.records("agent_notifications")), 1)
+
+    async def test_foreground_cancel_keeps_the_acknowledgement_without_sending_a_notice(self):
+        manager = self.manager
+        manager.register_runtime_clock(self.clock)
+        started = asyncio.Event()
+
+        async def operation() -> str:
+            started.set()
+            await asyncio.Event().wait()
+            return "never"
+
+        manager.register_tool("operation", func=operation, execution_contract=contract(cancellation="cooperative"))
+        self.steps(call("operation"), idle())
+        admission = await manager.activate_agent(self.root.agent_id)
+        await asyncio.wait_for(started.wait(), 5)
+        view = manager.list_background_tasks(actor=self.root, include_foreground=True).items[0]
+        self.assertEqual(view.visibility, "foreground")
+        result = await manager.cancel_background_task(view.execution_id, actor=self.root)
+        self.assertEqual(result.status, "CANCELLED")
+        await self.wait(admission)
+        self.assertEqual(manager.inspect_background_task(view.execution_id, actor=self.root).execution_state, "cancelled")
+        self.assertEqual(self.records("execution_controls")[0].values["acknowledgement"], "acknowledged")
+        self.assertFalse(self.records("agent_notifications"))
+        manager._activity.schedule_notice.assert_not_called()
 
     async def test_uncooperative_async_completion_remains_a_confirmed_completion(self):
         started, requested, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -68,6 +94,7 @@ class CancellationTests(BackgroundTestCase):
         result = await self.manager.cancel_background_task(handle.execution_id, actor=self.root)
         self.assertEqual(result.status, "UNCONFIRMED")
         self.assertTrue(self.manager.inspect_background_task(handle.execution_id, actor=self.root).outcome_unconfirmed)
+        self.assertEqual(len(self.records("agent_notifications")), 1)
         await asyncio.wait_for(requested.wait(), 5)
         release.set()
         await self.finish(handle)

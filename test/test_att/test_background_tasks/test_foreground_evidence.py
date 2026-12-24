@@ -61,6 +61,8 @@ class ForegroundEvidenceTests(BackgroundTestCase):
         self.assertFalse(self.records("execution_attempts"))
         with self.assertRaises(StatePersistenceError):
             await self.manager.close()
+        self.assertFalse(self.records("agent_notifications"))
+        self.manager._activity.schedule_notice.assert_not_called()
 
     async def test_missing_private_delete_is_classified(self):
         handle = await self.start("delete_private_file", {"path": "absent.txt"})

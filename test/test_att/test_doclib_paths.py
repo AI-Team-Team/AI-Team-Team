@@ -5,9 +5,9 @@ import os
 import sqlite3
 import threading
 import unittest
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from ai_team_team import DocumentLibrary, StateRestoreError
 from ai_team_team.core.activity.contracts import AgentTeamScope
@@ -22,6 +22,49 @@ class DocLibPathTests(unittest.IsolatedAsyncioTestCase):
 
     def make_team(self, **kwargs):
         return self.manager.create_agent_team(creator=self.manager.root_ai, **kwargs)
+
+    async def test_control_characters_are_rejected_before_file_publication(self):
+        library = self.make_team(initial_docs={"café draft.md": "content\twith\ncontrol characters"}).doc_library
+        for codepoint in (*range(0x20), 0x7F):
+            with self.subTest(codepoint=codepoint):
+                with self.assertRaisesRegex(PermissionError, "Control characters"):
+                    self.manager.normalize_library_path(f"/Reports{chr(codepoint)}/Draft.md")
+
+        with self.assertRaisesRegex(PermissionError, "Control characters"):
+            library.write_file("Draft.md\n[LINK] /forged.md", "unaccepted")
+        self.assertEqual(library.list_contents(), ["[FILE] /café draft.md"])
+        await self.manager.flush_state()
+        state = await self.manager._persistence.read(self.database)
+        row = next(item for item in state["libraries"] if item["lib_id"] == library.lib_id)
+        self.assertEqual(row["files"], {"café draft.md": "content\twith\ncontrol characters"})
+
+    async def test_native_entries_with_control_characters_are_omitted_from_listings(self):
+        library = self.make_team().doc_library
+        entries = []
+        for name in ("legitimate.md", "draft.md\n[FILE] forged.md"):
+            entry = Mock()
+            entry.name = name
+            entry.is_symlink.return_value = False
+            entry.is_dir.return_value = False
+            entries.append(entry)
+        # Supply native names through the scanner on every supported filesystem.
+        with patch("ai_team_team.doc_library.os.scandir") as scan:
+            scan.return_value.__enter__.return_value = entries
+            self.assertEqual(library.list_contents(), ["[FILE] /legitimate.md"])
+
+    async def test_restore_rejects_a_file_path_with_control_characters_before_publication(self):
+        team = self.make_team(initial_docs={"Notes/Draft.md": "accepted"})
+        library = team.doc_library
+        await self.manager.save_state()
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("INSERT INTO doc_lib_files (lib_id, path, content) VALUES (?, ?, ?)",
+                               (library.lib_id, "Notes/legacy\x7f.md", "invalid checkpoint entry"))
+
+        with self.assertRaisesRegex(StateRestoreError, "invalid file path"):
+            await self.manager.load_state(self.database)
+        self.assertIs(self.manager.libraries[library.lib_id], library)
+        self.assertEqual(library.list_contents("Notes"), ["[FILE] /Notes/Draft.md"])
+        self.assertEqual(library.read_text("Notes/Draft.md"), "accepted")
 
     async def test_original_spelling_is_required_in_both_filesystem_backends(self):
         for portable in (False, True):
