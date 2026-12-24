@@ -136,6 +136,12 @@ Persisted `processing` index jobs return to `pending` after restore, and `await 
 
 Shutdown and restore suspension fence both new indexing and the worker's next queue wait, including when a returned label wins a cancellation race.
 
+Shutdown interrupts the local index request waits and settles their token claims before releasing the writer.
+
+Confirmed unsent requests release their reservation, available usage is charged, and an unresolved send keeps its conservative charge while the interrupted segment returns to `pending`.
+
+State restore requires live indexing requests to finish their local settlement before the runtime can be replaced.
+
 Undispatched queue bookkeeping is released while pending segments remain retained, and a concurrent flush observer reports closure or suspension rather than waiting indefinitely or claiming indexing finished.
 
 Disabling the optional mode allows existing queue bookkeeping to drain without publishing cards, and re-enabling it resumes the retained pending segments.

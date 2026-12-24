@@ -670,6 +670,8 @@ class PersonalActivityService(
                     self.fatal_errors.append(error)
 
     def assert_restore_ready(self):
+        if self.models.indexing_requests:
+            raise StateRestoreError("Cannot restore while a memory indexing request or its local settlement is active.")
         if (
             self.countdown_handoffs
             or self.lock.locked()

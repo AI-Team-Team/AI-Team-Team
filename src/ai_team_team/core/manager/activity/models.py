@@ -6,6 +6,7 @@ import json
 import math
 import random
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from threading import Event
 
@@ -22,9 +23,18 @@ from ai_team_team.core.utils import (
     _invoke_provider,
 )
 from ai_team_team.database.persistence.records import freeze, thaw
+from ai_team_team.database.persistence.receipts import settle_commit
 
 from ..timing import causal_wall_time
 from .values import InstructionFrameChanged, InteractionWakeDeferred, ModelUnavailable, capture, identifier
+
+
+@dataclass(repr=False)
+class _ProviderOutcome:
+    """Factual provider evidence survives cancellation of its local waiter."""
+
+    response: LLMResponse | str | None = None
+    error: BaseException | None = None
 
 
 class ModelRequestService:
@@ -34,6 +44,7 @@ class ModelRequestService:
         self.live = {}
         self.owners = {}
         self.tasks = set()
+        self.indexing_requests = 0
         self.jitter = random.uniform
         self.admitted_requests = 0
         self.admitted_owners = set()
@@ -109,8 +120,6 @@ class ModelRequestService:
                 else:
                     self.release_slot(agent_id)
 
-            from ai_team_team.database.persistence.receipts import settle_commit
-
             await settle_commit(asyncio.create_task(release()))
 
     async def _call(self, client, kwargs, prepare_dispatch):
@@ -119,7 +128,7 @@ class ModelRequestService:
             return await generate(**kwargs, _prepare_dispatch=prepare_dispatch)
         return await _invoke_provider(generate, kwargs, prepare_dispatch=prepare_dispatch)
 
-    async def bounded_call(self, session, client, kwargs, timeout, prepare_dispatch):
+    async def bounded_call(self, session, client, kwargs, timeout, prepare_dispatch, provider_outcome):
         deadline = self.activity.clock.monotonic() + timeout
         previous = self.live.get(session.agent_id)
         if previous is not None and not previous.done():
@@ -138,8 +147,16 @@ class ModelRequestService:
         def prepare(prompt):
             return request_context.run(prepare_dispatch, prompt, deadline, stopped)
 
+        async def invoke():
+            try:
+                provider_outcome.response = await self._call(client, kwargs, prepare)
+            except BaseException as error:
+                provider_outcome.error = error
+                raise
+            return provider_outcome.response
+
         task = asyncio.create_task(
-            self._call(client, kwargs, prepare),
+            invoke(),
             context=provider_context,
             name=f"att-provider-{session.agent_id}",
         )
@@ -163,28 +180,26 @@ class ModelRequestService:
                 result = task.result()
                 if self.activity.clock.monotonic() < deadline:
                     return result
-                error = TimeoutError("The model response arrived after its admitted deadline.")
-                error.observed_response = result
-                raise error
+                raise TimeoutError("The model response arrived after its admitted deadline.")
             stopped.set()
             task.cancel()
             await asyncio.sleep(0)
-            error = TimeoutError("The model request exceeded its admitted local wait budget.")
-            if task.done() and not task.cancelled():
-                if task.exception() is None:
-                    error.observed_response = task.result()
-                else:
-                    error.usage = getattr(task.exception(), "usage", None)
-                    error.request_sent = getattr(task.exception(), "request_sent", None)
-                    error.response_received = getattr(task.exception(), "response_received", False)
-            raise error
+            raise TimeoutError("The model request exceeded its admitted local wait budget.")
         except asyncio.CancelledError:
             stopped.set()
-            task.cancel()
+            if not task.done() and not task.cancelling():
+                task.cancel()
             raise
         finally:
             timer.cancel()
             await asyncio.gather(timer, return_exceptions=True)
+
+    async def settle_request(self, claim_id, *, settlement, outcome, actual_usage=None):
+        """Keep the local ledger update alive until its receipt or write error."""
+        task = asyncio.create_task(self.manager.token_budget.settle_claim(
+            claim_id, settlement=settlement, outcome=outcome, actual_usage=actual_usage, allow_closing=True,
+        ), name=f"att-model-settlement-{claim_id}")
+        await settle_commit(task)
 
     def estimated_output_usage(self, response, alias):
         if isinstance(response, str):
@@ -395,6 +410,7 @@ class ModelRequestService:
             claim_id = None
             sent = False
             response = None
+            provider_outcome = _ProviderOutcome()
             projected_handoff = ()
             transient_presented = False
             eligible_ids = frozenset(item.execution_id for item in eligible)
@@ -506,7 +522,7 @@ class ModelRequestService:
                     timeout = min(timeout, remaining_now)
                     if tracks_availability:
                         session.availability = "waiting_model"
-                    response = await self.bounded_call(session, client, kwargs, timeout, prepare_dispatch)
+                    response = await self.bounded_call(session, client, kwargs, timeout, prepare_dispatch, provider_outcome)
                     self.check_request(session, maintenance_segment, audit_profile,
                                        received=True, auxiliary_invocation=auxiliary_invocation)
                 if isinstance(response, str):
@@ -530,12 +546,11 @@ class ModelRequestService:
                 if output_tokens is None:
                     raise ModelProtocolError("The model output does not have a serializable tool envelope.")
                 actual = _actual_usage(response, input_tokens, output_tokens)
-                await manager.token_budget.settle_claim(
+                await self.settle_request(
                     claim_id,
                     settlement="known_usage",
                     actual_usage=actual,
                     outcome="completed",
-                    allow_closing=True,
                 )
                 if ordinary:
                     await activity.confirm_interaction_wake(session)
@@ -551,13 +566,17 @@ class ModelRequestService:
                     )
                 return response
             except BaseException as error:
-                confirmed_unsent = not sent or getattr(error, "request_sent", None) is False
+                errors = (error, provider_outcome.error)
+                provider_confirmed_unsent = any(getattr(item, "request_sent", None) is False for item in errors)
+                confirmed_unsent = not sent or provider_confirmed_unsent
                 observed = getattr(error, "observed_response", response)
-                response_received = observed is not None or getattr(error, "response_received", False) is True
+                if observed is None:
+                    observed = getattr(provider_outcome.error, "observed_response", provider_outcome.response)
+                response_received = observed is not None or any(getattr(item, "response_received", False) is True for item in errors)
                 instruction_response = bool(ordinary and session.presenting_instructions
                                             and not confirmed_unsent and response_received)
                 if transient_presented:
-                    if getattr(error, "request_sent", None) is False and response is None:
+                    if provider_confirmed_unsent and response is None:
                         session.transient_delivery = projected_handoff
                     else:
                         session.transient_input_presented = True
@@ -583,7 +602,7 @@ class ModelRequestService:
                         invocation_requests[request_id] = claim_id
                     claim = manager._records.index[("model_token_claims", (claim_id,))]
                     if claim.values["settlement"] == "reserved":
-                        usage_source = error if getattr(error, "usage", None) is not None else observed
+                        usage_source = next((item for item in errors if getattr(item, "usage", None) is not None), observed)
                         output_tokens = self.estimated_output_usage(observed, alias) if not confirmed_unsent else None
                         known = instruction_response or output_tokens is not None or _usage_field(
                             getattr(usage_source, "usage", None),
@@ -597,7 +616,7 @@ class ModelRequestService:
                             if known
                             else "unknown_sent"
                         )
-                        await manager.token_budget.settle_claim(
+                        await self.settle_request(
                             claim_id,
                             settlement=settlement,
                             actual_usage=_actual_usage(
@@ -608,7 +627,6 @@ class ModelRequestService:
                             outcome="cancelled"
                             if isinstance(error, (asyncio.CancelledError, InstructionFrameChanged, InteractionWakeDeferred))
                             else "failed",
-                            allow_closing=True,
                         )
                 if isinstance(error, asyncio.CancelledError):
                     raise
@@ -774,15 +792,19 @@ class ModelRequestService:
         )
         session.provider_owner_id = agent.agent_id
         session.provider_binding = self.manager._runtime.provider_binding(agent.llm_client)
-        response = await self.generate(
-            session,
-            prompt=prompt,
-            system_instruction=system_instruction,
-            temperature=0.1,
-            require_json=True,
-            maintenance_segment=segment,
-        )
-        return response.text or ""
+        self.indexing_requests += 1
+        try:
+            response = await self.generate(
+                session,
+                prompt=prompt,
+                system_instruction=system_instruction,
+                temperature=0.1,
+                require_json=True,
+                maintenance_segment=segment,
+            )
+            return response.text or ""
+        finally:
+            self.indexing_requests -= 1
 
     def close(self):
         for task in tuple(self.tasks):

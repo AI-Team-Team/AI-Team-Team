@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from ai_team_team.core.exceptions import StateRestoreError
+from ai_team_team.core.exceptions import DatabaseOwnershipError, StatePersistenceError, StateRestoreError
 from ai_team_team.core.memory import (
     AgentMemoryCard,
     MemoryCardStatus,
@@ -123,6 +123,8 @@ class MemoryIndexingMixin:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                if self._closing or self.manager._closing:
+                    raise
                 self.manager.logger.exception(
                     "Unexpected episodic-memory indexing failure."
                 )
@@ -186,9 +188,9 @@ class MemoryIndexingMixin:
             if self.segments.get(segment_id) is not segment:
                 return
             if not self._indexing_available():
-                segment.status = MemoryIndexStatus.PENDING
-                segment.updated_at = time.time()
-                if not self.manager._closing:
+                if not (self._closing or self.manager._closing):
+                    segment.status = MemoryIndexStatus.PENDING
+                    segment.updated_at = time.time()
                     self.manager._auto_save(memory_segments={segment_id})
                 return
             raw = response if isinstance(response, str) else getattr(response, "text", None)
@@ -243,18 +245,17 @@ class MemoryIndexingMixin:
                 payload={"segment_id": segment_id, "memory_id": memory_id},
             )
         except asyncio.CancelledError:
-            if self.segments.get(segment_id) is segment:
+            if self.segments.get(segment_id) is segment and not (self._closing or self.manager._closing):
                 segment.status = MemoryIndexStatus.PENDING
                 segment.updated_at = time.time()
-                if not self.manager._closing:
-                    self.manager._auto_save(memory_segments={segment_id})
+                self.manager._auto_save(memory_segments={segment_id})
             raise
         except Exception as exc:
             if self.segments.get(segment_id) is not segment:
                 return
-            if self.manager._closing:
-                segment.status = MemoryIndexStatus.PENDING
-                segment.updated_at = time.time()
+            if self._closing or self.manager._closing:
+                if isinstance(exc, (StatePersistenceError, StateRestoreError, DatabaseOwnershipError)):
+                    raise
                 return
             segment.attempts += 1
             segment.last_error_kind = type(exc).__name__
@@ -356,27 +357,8 @@ class MemoryIndexingMixin:
             )
 
         self._restore_suspended = True
-        queue = self._queue
-        workers = tuple(self._workers)
-        for worker in workers:
-            if not worker.done():
-                worker.cancel()
-        if workers:
-            await asyncio.gather(*workers, return_exceptions=True)
-
-        self._drain_index_queue(queue)
-
-        self._workers = []
-        self._queue = None
-        self._queued_segment_ids.clear()
-        changed: set[str] = set()
-        for segment in self.segments.values():
-            if segment.status is MemoryIndexStatus.PROCESSING:
-                segment.status = MemoryIndexStatus.PENDING
-                segment.updated_at = time.time()
-                changed.add(segment.segment_id)
-        if changed:
-            manager._auto_save(memory_segments=changed)
+        await self._stop_index_workers()
+        self._reset_interrupted_segments()
 
     def resume_after_restore(self) -> None:
         """Re-enables indexing after either a successful or failed restore."""
@@ -385,11 +367,27 @@ class MemoryIndexingMixin:
 
     async def close(self) -> None:
         self._closing = True
-        for worker in self._workers:
+        results = await self._stop_index_workers()
+        self._reset_interrupted_segments()
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                raise result
+
+    async def _stop_index_workers(self):
+        """Drain local cancellation and receipts before releasing queue ownership."""
+        workers = tuple(self._workers)
+        for worker in workers:
             if not worker.done():
                 worker.cancel()
-        await asyncio.sleep(0)
+        results = await asyncio.gather(*workers, return_exceptions=True) if workers else ()
         self._drain_index_queue(self._queue)
+        self._workers.clear()
+        self._queue = None
+        self._queued_segment_ids.clear()
+        return results
+
+    def _reset_interrupted_segments(self):
+        # Shutdown leaves interrupted segments for this final saved transition.
         changed = set()
         for segment in self.segments.values():
             if segment.status is MemoryIndexStatus.PROCESSING:
