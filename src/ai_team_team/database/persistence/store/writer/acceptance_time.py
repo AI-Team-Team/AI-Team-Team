@@ -29,7 +29,7 @@ class AcceptanceTimeWriteMixin:
             operation = next((item for item in operations if item.operation_id == binding.operation_id), None)
             if operation is None or any(captured.get(row.identity) != row for row in binding.template.records):
                 raise StatePersistenceError("Acceptance-time binding lost its exact operation or record values.")
-            reading = reader(binding.operation_id)
+            reading = reader(binding.operation_id).at_or_after(binding.minimum_wall_time)
             records, digest = binding.template.bind(reading)
             for row in records:
                 table = ACTIVITY_TABLES[row.table_name]

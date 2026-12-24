@@ -12,6 +12,7 @@ from ..communication import ApprovalPrincipal
 from ..governance import MigrationOperationResult, MigrationRequest
 from ..organization import ancestry, principal_for
 from .activity.values import capture, identifier
+from .timing import causal_wall_time
 
 
 class MigrationService:
@@ -72,10 +73,15 @@ class MigrationService:
         if row is None:
             return 0.0
         clock = self.manager._activity.clock
-        if row.values["accounting_mode"] == "wall_time":
-            return max(0.0, row.values["deadline"] - clock.wall_time())
-        deadline = self.cooldown_deadlines.setdefault(team_id, clock.monotonic() + row.values["remaining_seconds"])
-        return max(0.0, deadline - clock.monotonic())
+        now = clock.monotonic()
+        deadline = self.cooldown_deadlines.get(team_id)
+        if deadline is None:
+            remaining = row.values["remaining_seconds"]
+            if row.values["accounting_mode"] == "wall_time":
+                remaining = min(row.values["duration_seconds"], max(0.0, row.values["deadline"] - clock.wall_time()))
+            deadline = now + remaining
+            self.cooldown_deadlines[team_id] = deadline
+        return max(0.0, deadline - now)
 
     async def sample_cooldowns(self, *, allow_closing=False):
         """Persist remaining durations under the lock that publishes position changes."""
@@ -226,6 +232,7 @@ class MigrationService:
                 return
             else:
                 status, reason = "EXECUTED", "All required authority and live topology checks succeeded."
+            minimum_wall_time = max((item.created_at, *(case.last_recorded_at for case in cases if case is not None)))
             from contextlib import nullcontext
             reservation = manager._topology.reserve_transition(team) if status == "EXECUTED" else nullcontext()
             with reservation as reservation_token:
@@ -254,7 +261,7 @@ class MigrationService:
 
                 def records_at_admission():
                     authorized()
-                    item.resolved_at = manager._activity.clock.wall_time()
+                    item.resolved_at = causal_wall_time(manager._activity.clock, minimum_wall_time)
                     return self.position_records(item, team, target, cases) if status == "EXECUTED" else ()
 
                 accepted_deadline = None
@@ -268,7 +275,7 @@ class MigrationService:
                     await manager._records.commit((), dirty=dirty, operation_id=operation_id,
                         team_parents=relation, migration_state=candidate,
                         record_factory=records_at_admission, authority_check=authorized,
-                        bind_acceptance_time=bind_time)
+                        bind_acceptance_time=bind_time, minimum_wall_time=minimum_wall_time)
                 except BaseException:
                     if operation_id not in manager._records.receipts:
                         self.requests[request_id] = before

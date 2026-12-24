@@ -95,7 +95,10 @@ The following tools appear in the invocation-scoped tool view only while the fea
 Recall content is prefixed as historical reference data rather than instructions.
 
 Line and Unicode-character coordinates are one-based.
+
 `end_line` and `character_count` are mutually exclusive selections, while `max_recall_lines`, `max_recall_chars`, and `max_recall_tokens` remain host-controlled output bounds.
+
+If the next character alone exceeds the token budget, recall returns a business error and the Agent can still request another selection.
 
 A partial result returns `next_line`, `next_character`, and the immutable Segment digest as `segment_version`.
 The next call supplies those coordinates and `expected_segment_version`; this makes long single lines, Unicode, and multi-line content reachable without gaps or duplication and rejects a continuation if its source Segment changed.

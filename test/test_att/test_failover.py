@@ -293,6 +293,50 @@ class TestATTFailover(ActivityTestCase):
         case = self.manager._governance.cases[row.values["decision_case_id"]]
         self.assertEqual(case.status, "EXPIRED")
 
+    async def test_an_expired_electorate_cannot_renew_after_a_wall_clock_rollback(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        self.clock.advance(1_000)
+        manager.register_runtime_clock(self.clock)
+        limited, _ = self.setup_models(respond=False)
+        parent = manager.create_agent_team(self.root)
+        child = self.child(parent)
+        person = child.members[0]
+        extra = manager.register_agent(Agent("Extra", "Researcher", self.root.llm_client))
+        expiry = AsyncBarrier()
+        finish = manager._failover.finish
+
+        async def delay_expiry(attempt_id, status, **kwargs):
+            if status == "expired":
+                await expiry.pause()
+            return await finish(attempt_id, status, **kwargs)
+
+        with patch.object(manager._activity, "schedule_notice"), patch.object(manager._failover, "finish", delay_expiry):
+            try:
+                attempt = await manager.request_model_resource(person, child, self.exhausted())
+                await manager._failover.tasks[f"prepare:{attempt.attempt_id}"]
+                original, = manager._governance.cases.values()
+                with patch.object(self.clock, "wall_time", return_value=original.expires_at + 10):
+                    await submit_case_ballots(manager, original, model_alias="replacement")
+                self.assertEqual(manager._governance.cases[original.case_id].status, "EXPIRED")
+
+                await manager._messaging.replace_members(parent, [*parent.members, extra], actor=self.root)
+                renewal = manager._governance.tasks.get(f"renew:failover:{attempt.attempt_id}:{original.principal.key}")
+                if renewal is not None:
+                    await renewal
+                self.assertEqual(list(manager._governance.cases), [original.case_id])
+            finally:
+                expiry.release()
+            await settle_governance_activity(manager)
+            await manager.load_state(manager.db_path)
+
+        row, = self.records("resource_decisions")
+        case, = manager._governance.cases.values()
+        self.assertEqual((row.values["status"], row.values["decision_case_id"]), ("expired", original.case_id))
+        self.assertEqual((case.status, case.ballots), ("EXPIRED", []))
+        self.assertGreaterEqual(row.values["resolved_at"], case.resolved_at)
+        self.assertIs(manager._agents_by_id[person.agent_id].llm_client, limited)
+
     async def test_old_scope_cannot_reuse_a_pending_case_after_approved_detachment(self):
         self.setup_models(respond=False)
         manager = self.manager
@@ -400,6 +444,34 @@ class TestATTFailover(ActivityTestCase):
 
     async def test_timely_model_application_persists_the_writers_acceptance_time(self):
         await self.assert_resource_writer_acceptance(30, apply=True)
+
+    async def test_model_application_time_cannot_precede_its_approved_ballots(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        self.clock.advance(1_000)
+        manager.register_runtime_clock(self.clock)
+        _, replacement = self.setup_models(respond=False)
+        child = self.child(self.root)
+        person = child.members[0]
+        with patch.object(manager._activity, "schedule_notice"), patch.object(manager._activity, "schedule_activation"):
+            async with person.invocation_guard():
+                attempt = await manager.request_model_resource(person, child, self.exhausted())
+                await manager._failover.tasks[f"prepare:{attempt.attempt_id}"]
+                case, = manager._governance.cases.values()
+                self.clock.advance(25)
+                await submit_case_ballots(manager, case, model_alias="replacement")
+                resolution = manager._governance.tasks.get(f"resolve:{case.case_id}")
+                if resolution is not None:
+                    await resolution
+                self.clock.move_wall_back(100)
+            await settle_governance_activity(manager)
+            await manager.load_state(manager.db_path)
+
+        row, = self.records("resource_decisions")
+        case, = manager._governance.cases.values()
+        self.assertEqual((row.values["status"], row.values["resolved_at"]), ("applied", 1_025))
+        self.assertEqual(case.resolved_at, row.values["resolved_at"])
+        self.assertIs(manager._agents_by_id[person.agent_id].llm_client, replacement)
 
     async def test_approved_model_application_expires_during_sql_preparation(self):
         await self.assert_resource_writer_acceptance(120, apply=False)

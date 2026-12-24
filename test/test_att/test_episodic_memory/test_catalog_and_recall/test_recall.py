@@ -8,7 +8,10 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
+
+from tokenizers import Tokenizer, models, normalizers
 
 from ai_team_team import (
     ATTConfig,
@@ -85,6 +88,37 @@ class TestCatalogAndRecall(EpisodicMemoryTestCase):
             1,
         )
         self.assertTrue(recalled.truncated)
+
+    async def test_recall_budget_smaller_than_one_character_does_not_cool_down_the_tool(self):
+        manager = self.manager
+        character = "ﬃ"
+        await interact_and_idle(manager, self.agent, f"Remember this exact character {character}.", team=self.team)
+        await manager.flush_memory_indexing()
+        card = next(card for card in manager._memory.cards.values() if card.agent_id == self.agent.agent_id)
+        source = manager._memory.segments[card.segment_id].recall_content
+        offset = source.index(character)
+        line = source.count("\n", 0, offset) + 1
+        column = offset - source.rfind("\n", 0, offset)
+
+        tokenizer = Tokenizer(models.BPE(vocab={"[UNK]": 0, "f": 1, "i": 2}, merges=[], unk_token="[UNK]"))
+        tokenizer.normalizer = normalizers.NFKC()
+        tokenizer_path = str(Path(self.tmpdir) / "recall-tokenizer.json")
+        tokenizer.save(tokenizer_path)
+        manager.config.model_tokenizer_configs["memory-model"] = tokenizer_path
+        manager.config.episodic_memory.max_recall_tokens = 1
+        self.assertEqual(manager.count_tokens(character, "memory-model"), 3)
+
+        self.client.responses = [
+            f"Action: recall_memory(memory_id={card.memory_id!r}, start_line={line}, start_character={column}, character_count=1)",
+            "Action: set_activity_intent(intent={'kind': 'idle'})",
+        ]
+        await interact_and_idle(manager, self.agent, "Recall only the character.", team=self.team)
+        rows = manager._records.snapshot()
+        execution, = (row for row in rows if row.table_name == "executions" and row.values["tool_name"] == "recall_memory")
+        terminal, = (row for row in rows if row.table_name == "execution_observations"
+                     and row.values["execution_id"] == execution.values["execution_id"])
+        self.assertEqual(terminal.values["evidence"]["status"], "business_error")
+        self.assertFalse(any(row.table_name == "tool_cooldowns" for row in rows))
 
     async def test_recall_continuation_reconstructs_source_without_gaps(self):
         await interact_and_idle(self.manager, self.agent, "Create a memory for continuation testing.", team=self.team)

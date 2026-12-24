@@ -16,6 +16,7 @@ class AcceptanceTimeBinding:
     template: "PreparedAcceptanceTime | PreparedResourceApplication"
     migration_request_id: str | None = None
     retired_agent_id: str | None = None
+    minimum_wall_time: float | None = None
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,11 @@ class AcceptanceClockReading:
     def __post_init__(self):
         if not math.isfinite(self.wall_time) or not math.isfinite(self.monotonic):
             raise ValueError("An accepted transition requires a finite clock reading.")
+
+    def at_or_after(self, minimum_wall_time: float | None) -> "AcceptanceClockReading":
+        if minimum_wall_time is None or self.wall_time >= minimum_wall_time:
+            return self
+        return AcceptanceClockReading(minimum_wall_time, self.monotonic)
 
 
 @dataclass(frozen=True)

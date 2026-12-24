@@ -188,7 +188,9 @@ Durable mode binds that time inside the SQLite transaction immediately before wr
 
 The coordinator samples the registered clock on its owning event loop and passes immutable time readings to the writer; SQL workers do not inspect live Agents, teams, or formation candidates.
 
-The accepted position event, cooldown, migration projection, and receipt digest use the same canonical time, while remaining-duration accounting retains its monotonic anchor even if observation of the committed result is delayed.
+The accepted position event, cooldown, migration projection, and receipt digest use the same canonical wall time, which is at or after the request and its recorded governance decisions.
+
+The live cooldown uses the monotonic acceptance time, even if the wall clock moves backward or observation of the committed result is delayed.
 
 `migration_cooldown_downtime` controls whether offline elapsed time counts, defaulting to `"include"`.
 
@@ -226,9 +228,13 @@ The deadline includes waiting for the SQLite writer and preparing the applicatio
 
 An approved choice that expires at acceptance retains its ballots and leaves the current model binding in place.
 
+The recorded application time is at or after the accepted case and its ballots.
+
 An AgentTeam parent requires a valid eligible-alias ballot from every frozen member and a strict majority for one alias.
 
-A new eligible electorate decides in a fresh case, while the preceding ballots remain attached to their original case.
+A new eligible electorate can decide in a fresh case while the attempt is still open, and the preceding ballots remain attached to their original case.
+
+An accepted expiry ends eligibility for renewal even if the wall clock later moves backward.
 
 If the requester joins the deciding parent team, this ends the attempt with its existing vote history preserved.
 

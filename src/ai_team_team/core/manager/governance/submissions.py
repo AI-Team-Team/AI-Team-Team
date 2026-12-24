@@ -19,7 +19,7 @@ class GovernanceSubmissionMixin:
         return bool(attempt and attempt.values["status"] == "pending"
             and item.principal.principal_id == (attempt.values["principal_agent_id"] or attempt.values["principal_team_id"])
             and item.principal.kind == ("agent" if attempt.values["principal_agent_id"] else "agent_team")
-            and item.expires_at == attempt.values["deadline"] and self.manager._activity.clock.wall_time() < item.expires_at
+            and item.expires_at == attempt.values["deadline"] and not self.manager._failover.deadline_elapsed(attempt, item)
             and attempt.values["agent_id"] not in item.voter_agent_ids
             and self.manager._failover.has_parent_authority(attempt, item.principal))
 
@@ -175,8 +175,7 @@ class GovernanceSubmissionMixin:
                     governance_state=candidate, authority_check=revalidate)
             except BaseException:
                 if operation_id in self.manager._records.receipts:
-                    if item.status in {"APPROVED", "DENIED"}:
-                        self.schedule_resolution(item)
+                    self.schedule_resolution(item)
                     raise
                 self.cases[case_id] = previous
                 for message in actor.messages[history_lengths[0] :]:
@@ -188,8 +187,7 @@ class GovernanceSubmissionMixin:
                 if event is not None:
                     self.manager._memory.discard_unpersisted_event(event.event_id)
                 raise
-        if item.status in {"APPROVED", "DENIED"}:
-            self.schedule_resolution(item)
+        self.schedule_resolution(item)
         self.manager._emit_callback(
             "on_system_event",
             "governance_choice_recorded",

@@ -66,7 +66,10 @@ class GovernanceSchedulingMixin:
             self.manager._activity.schedule_notice(notice_id)
 
     def schedule_resolution(self, item):
-        self.track(f"resolve:{item.case_id}", self.resolve(item.case_id))
+        if item.status in {"APPROVED", "DENIED"}:
+            self.track(f"resolve:{item.case_id}", self.resolve(item.case_id))
+        elif item.business_kind == "failover" and item.status == "EXPIRED":
+            self.track(f"resolve:{item.case_id}", self.manager._failover.resolve(item.business_id))
 
     def memberships_changed(self, team_ids):
         for item in tuple(self.cases.values()):

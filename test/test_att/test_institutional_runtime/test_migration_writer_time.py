@@ -255,6 +255,59 @@ class MigrationWriterTimeTests(ActivityTestCase):
         state = await self.manager._persistence.read(self.manager.db_path)
         self.manager._validate_state_snapshot(state)
 
+    async def test_writer_wall_clock_rollback_cannot_predate_parent_approval(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        manager = self.manager
+        self.clock.advance(1_000)
+        manager.register_runtime_clock(self.clock)
+        child = manager.create_agent_team(self.root)
+        complete = manager._migration.complete_request
+        with patch.object(manager._activity, "schedule_notice"):
+            with patch.object(manager._migration, "complete_request", new=AsyncMock()):
+                admitted = await manager.negotiate_and_execute_migration(child, self.root, "Explicit parent approval.")
+                await settle_governance_activity(manager)
+                case, = manager._governance.cases.values()
+                self.clock.advance(25)
+                await submit_case_ballots(manager, case)
+                await settle_governance_activity(manager)
+
+            store = manager._persistence._store(manager.db_path)
+            materialize = store._materialize
+            entered, release = asyncio.Event(), threading.Event()
+            loop = asyncio.get_running_loop()
+
+            def hold_timed_write(snapshot):
+                if snapshot.get("_acceptance_times"):
+                    loop.call_soon_threadsafe(entered.set)
+                    if not release.wait(10):
+                        raise AssertionError("The test did not release the position writer.")
+                return materialize(snapshot)
+
+            with patch.object(store, "_materialize", hold_timed_write):
+                transition = asyncio.create_task(complete(admitted.request_id))
+                try:
+                    await asyncio.wait_for(entered.wait(), 5)
+                    self.clock.move_wall_back(100)
+                finally:
+                    release.set()
+                    await transition
+            await settle_governance_activity(manager)
+
+        request = manager.inspect_migration_request(admitted.request_id)
+        self.assertEqual(request.resolved_at, 1_025)
+        receipt, rows = manager._records.receipts[f"TOPOLOGY-{request.request_id}"]
+        self.assertEqual(receipt.record_digest, await asyncio.to_thread(record_digest, rows))
+        accepted = {row.table_name: row for row in rows}
+        self.assertEqual(accepted["parent_acceptances"].values["created_at"], 1_025)
+        self.assertEqual(accepted["team_topology_events"].values["created_at"], 1_025)
+        self.assertEqual(accepted["team_position_cooldowns"].values["deadline"], 1_625)
+        self.assertEqual(manager._migration.remaining_cooldown(child.team_id), 600)
+        self.clock.advance(600)
+        self.assertEqual(manager._migration.remaining_cooldown(child.team_id), 0)
+        state = await manager._persistence.read(manager.db_path)
+        self.assertEqual(state["migration_requests"][0]["resolved_at"], request.resolved_at)
+        self.assertTrue(all(row in state["records"] for row in rows))
+
     async def test_remaining_cooldown_counts_online_time_after_sql_commit_before_observation(self):
         _parent, child, request_id = await self.pending_detachment(mode="exclude")
         settle = self.manager._records._settle_publication

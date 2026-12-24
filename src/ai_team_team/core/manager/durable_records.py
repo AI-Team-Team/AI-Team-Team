@@ -163,6 +163,7 @@ class DurableRecordService:
         authority_check=None,
         record_factory=None,
         bind_acceptance_time=None,
+        minimum_wall_time=None,
         agent_lifecycles=None,
         permission_changes=None,
         team_metadata=None,
@@ -234,6 +235,8 @@ class DurableRecordService:
             raise ValueError("An admission-time record factory cannot replace supplied records or delivery references.")
         if bind_acceptance_time is not None and record_factory is None:
             raise ValueError("Acceptance-time binding requires a prepared record factory.")
+        if minimum_wall_time is not None and bind_acceptance_time is None:
+            raise ValueError("A minimum wall time requires a bound transition.")
         # Freeze before the first await: an admission waiting for the runtime
         # gate already carries timestamps captured from this clock binding.
         manager._activity.bind_clock_records(records, pending_factory=record_factory is not None)
@@ -411,7 +414,7 @@ class DurableRecordService:
                     if time_template is not None and not manager.db_path:
                         from ai_team_team.database.persistence.acceptance_time import AcceptanceClockReading
                         clock = manager._activity.clock
-                        reading = AcceptanceClockReading(clock.wall_time(), clock.monotonic())
+                        reading = AcceptanceClockReading(clock.wall_time(), clock.monotonic()).at_or_after(minimum_wall_time)
                         records, digest = time_template.bind(reading)
                         replacements = {row.identity: row for row in records}
                         captured = tuple(replacements.get(row.identity, row) for row in captured)
@@ -457,7 +460,8 @@ class DurableRecordService:
                                         raise ValueError("A timed position commit requires one migration request.")
                                     migration_request_id = next(iter(dirty["migration_requests"]))
                                 snapshot["_acceptance_times"] = (AcceptanceTimeBinding(operation_id, time_template,
-                                    migration_request_id=migration_request_id, retired_agent_id=retired_agent_id),)
+                                    migration_request_id=migration_request_id, retired_agent_id=retired_agent_id,
+                                    minimum_wall_time=minimum_wall_time),)
                                 future = asyncio.wrap_future(manager._persistence.submit(manager.db_path, snapshot,
                                     acceptance_clock=manager._activity.clock))
                             else:

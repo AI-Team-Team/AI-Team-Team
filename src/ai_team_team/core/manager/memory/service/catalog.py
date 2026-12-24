@@ -356,9 +356,10 @@ class MemoryCatalogMixin:
 
         truncated = bounded_end_offset < requested_end_offset
         if truncated and bounded_end_offset == start_offset:
-            raise RuntimeError(
+            raise ToolBusinessError(
                 "The configured memory recall token budget cannot return the next "
-                "Unicode character."
+                "Unicode character.",
+                error_kind="recall_budget_too_small",
             )
         if truncated:
             next_line, next_character = _offset_to_position(

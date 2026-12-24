@@ -11,7 +11,7 @@ from ..adapters import HandlerClientAdapter
 from ..communication import ApprovalPrincipal
 from ..exceptions import RuntimeAdmissionClosedError, StateRestoreError
 from .activity.values import capture, identifier
-from .timing import wait_until
+from .timing import causal_wall_time, wait_until
 
 
 class ResourceDecisionResult(BaseModel):
@@ -31,9 +31,6 @@ class _PendingResourceBinding:
     provider: tuple
     monotonic_deadline: float
 
-    def expired(self, row, clock):
-        return clock.wall_time() >= row.values["deadline"] or clock.monotonic() >= self.monotonic_deadline
-
 
 def _same_provider(left, right):
     if left is right:
@@ -49,6 +46,15 @@ class FailoverService:
         self.tasks = {}
         self._pending_bindings = {}
         self._active_requests = 0
+
+    def deadline_elapsed(self, attempt, case=None, *, wall_time=None):
+        """Use the live budget and the case's accepted expiry evidence."""
+        clock = self.manager._activity.clock
+        deadline = attempt.values["deadline"]
+        pending = self._pending_bindings.get(attempt.values["attempt_id"])
+        return ((clock.wall_time() if wall_time is None else wall_time) >= deadline
+                or case is not None and (case.status == "EXPIRED" or case.last_recorded_at >= deadline)
+                or pending is not None and clock.monotonic() >= pending.monotonic_deadline)
 
     def assert_restore_ready(self):
         """Preparation and application own a generation; sleeping timers do not."""
@@ -202,9 +208,11 @@ class FailoverService:
                     return await self._admit_parent_attempt(agent, team, principal, binding, required)
                 attempt_id = existing.values["attempt_id"]
                 pending = self._pending_bindings.get(attempt_id)
-                expired = pending is not None and pending.expired(existing, manager._activity.clock)
+                existing_principal = self.principal(existing)
+                case = manager._governance.latest("failover", attempt_id, existing_principal)
+                expired = self.deadline_elapsed(existing, case)
                 if (pending is not None and not expired and self._binding_is_current(agent, pending.provider)
-                        and self.has_parent_authority(existing, self.principal(existing))):
+                        and self.has_parent_authority(existing, existing_principal)):
                     return ResourceDecisionResult(status="PENDING", attempt_id=attempt_id)
             await self.finish(attempt_id, "expired" if expired else "cancelled")
 
@@ -258,7 +266,7 @@ class FailoverService:
                 or not self.has_parent_authority(row, principal)):
             await self.finish(attempt_id, "cancelled")
             return
-        if pending.expired(row, self.manager._activity.clock):
+        if self.deadline_elapsed(row):
             await self.finish(attempt_id, "expired")
             return
         await self.manager.broker.decision_provider.request_model_choice(principal, attempt_id,
@@ -278,18 +286,21 @@ class FailoverService:
         """Capture terminal resource state and close only its unresolved cases."""
         manager = self.manager
         now = manager._activity.clock.wall_time()
-        identifiers = {row.values["attempt_id"] for row in attempts}
-        for case in tuple(manager._governance.cases.values()):
-            if case.business_kind == "failover" and case.business_id in identifiers and case.status == "PENDING":
-                resolved_at = max(now, case.created_at, *(ballot.created_at for ballot in case.ballots))
+        resolution_times = {row.values["attempt_id"]: max(now, row.values["created_at"]) for row in attempts}
+        cases = tuple(case for case in manager._governance.cases.values()
+                      if case.business_kind == "failover" and case.business_id in resolution_times)
+        for case in cases:
+            resolution_times[case.business_id] = max(resolution_times[case.business_id], case.last_recorded_at)
+        for case in cases:
+            if case.status == "PENDING":
                 manager._governance.cases[case.case_id] = case.model_copy(update={
                     "status": "CANCELLED" if status == "cancelled" else "EXPIRED",
                     "reason": reason,
-                    "resolved_at": resolved_at,
+                    "resolved_at": resolution_times[case.business_id],
                 })
                 dirty["governance_cases"].add(case.case_id)
         return [capture(manager, "resource_decisions", attempt_id=row.values["attempt_id"],
-            status=status, resolved_at=max(now, row.values["created_at"])) for row in attempts]
+            status=status, resolved_at=resolution_times[row.values["attempt_id"]]) for row in attempts]
 
     async def finish(self, attempt_id, status, *, reason=None):
         manager = self.manager
@@ -297,6 +308,10 @@ class FailoverService:
             row = manager._records.index[("resource_decisions", (attempt_id,))]
             if row.values["status"] != "pending":
                 return
+            if status == "interrupted":
+                case = manager._governance.latest("failover", attempt_id, self.principal(row))
+                if case is not None and case.status == "EXPIRED":
+                    status = "expired"
             dirty = manager._new_dirty_state()
             records = self.finish_records((row,), status, dirty, reason=reason or f"Resource attempt {status}.")
             try:
@@ -328,6 +343,9 @@ class FailoverService:
             await self.finish(attempt_id, "cancelled")
             return
         case = self.manager._governance.latest("failover", attempt_id, principal)
+        if self.deadline_elapsed(row, case):
+            await self.finish(attempt_id, "expired")
+            return
         if case is None or not self.manager._governance.electorate_valid(case):
             return
         if case.status == "DENIED":
@@ -353,8 +371,8 @@ class FailoverService:
             # Select the accepted case after acquiring its publication locks.
             case = manager._governance.latest("failover", attempt_id, expected)
             clock = manager._activity.clock
-            now = max(clock.wall_time(), row.values["created_at"])
-            expired = now >= row.values["deadline"] or pending is not None and pending.expired(row, clock)
+            now = causal_wall_time(clock, row.values["created_at"], case.last_recorded_at if case is not None else None)
+            expired = self.deadline_elapsed(row, case, wall_time=now)
             if not expired and self.has_parent_authority(row, expected) and (
                 case is None or case.status != "APPROVED" or not manager._governance.electorate_valid(case)
             ):

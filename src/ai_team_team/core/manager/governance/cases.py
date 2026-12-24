@@ -22,8 +22,7 @@ class GovernanceCaseMixin:
         return (request.created_at, request.resolved_at) if request is not None else (None, None)
 
     def case_wall_time(self, item, *predecessors):
-        return causal_wall_time(self.manager._activity.clock, item.created_at, item.resolved_at,
-                                *(ballot.created_at for ballot in item.ballots), *predecessors)
+        return causal_wall_time(self.manager._activity.clock, item.last_recorded_at, *predecessors)
 
     def electorate(self, principal):
         if principal.kind == "agent":

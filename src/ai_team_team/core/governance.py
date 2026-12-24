@@ -58,6 +58,11 @@ class GovernanceCase(BaseModel):
     resolved_at: Optional[float] = None
     expires_at: Optional[float] = None
 
+    @property
+    def last_recorded_at(self) -> float:
+        times = (self.created_at, self.resolved_at, *(ballot.created_at for ballot in self.ballots))
+        return max(timestamp for timestamp in times if timestamp is not None)
+
 
 class GovernanceSubmissionResult(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
