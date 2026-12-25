@@ -101,15 +101,15 @@ Existing Agent inputs return a persistent `TeamFormationRequest`; accepted ident
 
 Formation consent is revision-scoped.
 
-`revise_team_formation()` commits material snapshots and resets retained invitations.
+`await revise_team_formation(...)` commits material snapshots and resets retained invitations.
 
-`prepare_team_formation_draft()` optionally validates the initiator's supplied candidate without invoking a model, and publication remains explicit.
+`await prepare_team_formation_draft(...)` validates the initiator's optional supplied candidate for explicit publication.
 
 There is no compulsory draft, detached team deliberation, or synthesis worker.
 
 Synchronous and asynchronous callbacks share one ordered background dispatcher; callback failures are logged and never alter core transaction outcomes.
 
-Event-loop and worker-thread emissions share the same acceptance order, and `flush_callbacks()` drains observations accepted before the flush, including pending thread emissions.
+Event-loop and worker-thread emissions share the same acceptance order, and `await flush_callbacks()` drains observations accepted before the flush, including pending thread emissions.
 
 Observers do not inherit Agent or AgentTeam invocation context; actor and source information must come from the supplied metadata.
 
@@ -163,11 +163,15 @@ Per-callback observation tasks isolate self-cancellation from the ordered dispat
     Validates all-new creation before mutation or opens a consent request without creating team entities when existing identities participate.
   * `bootstrap_agent_team(...) -> AgentTeam`
     Performs explicit trusted-host topology provisioning, preserves every Agent-owned field, and emits a durable administrative audit event.
-  * `inspect_team_formation`, `prepare_team_formation_draft`, `get_team_formation_draft`, `publish_team_formation_draft`, `revise_team_formation`, `respond_team_invitation`, `create_team_from_formation`, `abandon_team_formation`, `decide_team_formation_late_join`
-    Coordinate optional supplied candidates, immutable revision history, exact-revision invitation attitudes, live eligibility, accepted-subset creation, abandonment, and explicitly initiated late joining under per-draft and per-request locks.
-  * `list_agent_inbox` / `mark_agent_inbox_read`
-    Read and acknowledge identity-owned persistent notifications independently of any AgentTeam inbox.
-  * `suppress_auto_save() -> AsyncContextManager`
+  * `inspect_team_formation(...)` / `get_team_formation_draft(...)` / `get_team_formation_invitation(request_id, agent_id)`
+    Return detached formation, draft, and invitation records for inspection.
+  * `await prepare_team_formation_draft(...)` / `await publish_team_formation_draft(...)` / `await revise_team_formation(...)`
+    Coordinate supplied candidates and exact-revision publication under per-draft and per-request locks.
+  * `await respond_team_invitation(...)` / `await create_team_from_formation(...)` / `await abandon_team_formation(...)` / `await decide_team_formation_late_join(...)`
+    Accept invitation attitudes and apply creation, abandonment, or explicitly initiated late joining after live eligibility checks.
+  * `list_agent_inbox(...)` / `await mark_agent_inbox_read(...)`
+    List personal mail and update read flags independently of any AgentTeam inbox.
+  * `async with manager.suppress_auto_save()`
     Nested, task-local batching context that merges dirty deltas and submits one write when the outer scope exits.
   * `await execute_agent_interaction(agent, prompt, *, team=None) -> InteractionResult`
     Observes one personal answer without publishing it, stopping continuing activity, or treating it as a ballot.
@@ -177,13 +181,19 @@ Per-callback observation tasks isolate self-cancellation from the ordered dispat
     If a request may have carried the instruction and suppression prevents another presentation, the observer receives `INCOMPLETE` with `error_kind="presentation_unconfirmed"`.
   * `await activate_agent(agent_id, scope=None)` / `await wait_for_activity_checkpoint(admission_id, intent=None)`
     Admit personal activity and observe accepted fairness or intent boundaries.
+  * `inspect_agent_activity(agent_id: str) -> ActivityView`
+    Returns the Agent's current personal intent and availability, including waits for models and tools.
   * `find_parent_team(target: AgentTeam) -> Optional[AgentTeam]`
     Locates the parent team in the active team topology using the explicit parent index without creator or membership inference.
+  * `get_agent_team(agent: Agent) -> Optional[AgentTeam]`
+    Resolves the invocation team or a unique active membership and raises `AmbiguousTeamContextError` when multiple memberships require an explicit scope.
   * `check_library_access(team_id: str, lib_id: str, path: str, required_permission: str) -> bool`
     Evaluates if a team is granted `READ` or `WRITE` access to a Document Library path based on prefix segments.
-  * `list_private_files`, `read_private_file`, `write_private_file`, `delete_private_file`, `move_private_file`, `publish_private_file`
-    Resolve ownership only from `_active_tool_agent`; private operations never accept caller-supplied owner or library identifiers.
-  * `move_library_file(...)`
+  * `normalize_library_path(path: str) -> str`
+    Validates a DocLib path and returns its canonical absolute virtual ACL spelling.
+  * `await list_private_files(...)` / `await read_private_file(...)` / `await write_private_file(...)` / `await delete_private_file(...)` / `await move_private_file(...)` / `await publish_private_file(...)`
+    Resolve private ownership from the invocation's `_active_tool_agent`.
+  * `await move_library_file(...)`
     Atomically moves a normal library file after checking both path ACLs.
   * `render_topology_tree() -> str`
     Renders the ordinary lineage tree as a trusted-host diagnostic without automatically injecting it into Agent prompts.
@@ -203,16 +213,26 @@ Per-callback observation tasks isolate self-cancellation from the ordered dispat
     Waits for all queued incremental commits.
   * `await flush_memory_indexing()` / `await retry_memory_index(segment_id)`
     Coordinates optional background card indexing without making personal activity depend on indexing success.
-  * `list_memory_index_failures(...)` / `restore_forgotten_memory(...)` / `list_agent_history(...)`
+  * `list_memory_index_failures(...)` / `await restore_forgotten_memory(...)` / `list_agent_history(...)`
     Exposes trusted-host diagnostics and recovery while keeping the Journal unavailable to Agent tools.
   * `await close()`
     Rejects new work, cancels external LLM waits, flushes accepted writes, and closes the single writer lease, engines, and sessions.
   * `await flush_callbacks()`
     Waits for the ordered observational callback queue.
-  * `request_health_assessment`, `wait_for_health_assessment`, `cancel_health_assessment`
+  * `await request_health_assessment(...)` / `await wait_for_health_assessment(...)` / `await cancel_health_assessment(...)`
     Admit fresh scoped audits and observe retained results under a total deadline.
-  * `inspect_health_incident`, `claim_health_incident`, `acknowledge_health_incident`, `handle_health_incident`, `clear_health_incidents`
+  * `inspect_health_incident(...)` / `await claim_health_incident(...)` / `await acknowledge_health_incident(...)` / `await clear_health_incidents(...)`
     Inspect retained evidence and explicitly handle the current incident occurrence generation.
+  * `async with manager.handle_health_incident(incident_id, actor=...)`
+    Holds an incident claim across a handling block and releases it on failure or cancellation.
+
+#### Runtime Coordination Helpers
+
+* `async with manager.agent_invocation(agent, allow_runtime=False)` coordinates a framework invocation with Agent lifecycle and restore admission.
+* `get_available_tools(team, agent=None)` builds the eligible tool view for the supplied team or personal scope.
+* `probe_native_tool_capability(client, *, agent=None, team=None)` checks a synchronous capability declaration and records a diagnostic if the probe fails.
+* `resolve_model_alias(llm_client)` finds the stable binding used for persistence, while `resolve_runtime_model_alias(llm_client)` selects the effective alias used for runtime accounting.
+* `unique_agent_name(base_name, team)` chooses a candidate name against current registry reservations.
 
 ### `ATTConfig`
 
@@ -248,12 +268,12 @@ Runtime updates to scalar fields and supported mutable configuration mappings ar
 Owns durable communication requests, approvals, ballots, Agreements, and peer-delivery records.
 It reads policy only from `ATTConfig` and accepts already authenticated runtime actors from the tool boundary.
 
-* `request_peer_communication(sender, recipient, initiated_by_agent_id, rationale) -> CommunicationOperationResult`
+* `await request_peer_communication(sender, recipient, initiated_by_agent_id, rationale) -> CommunicationOperationResult`
       Returns `APPROVED`, `ALREADY_ACTIVE`, or `PENDING_APPROVAL`.
       Approval policies create an immutable request snapshot and schedule explicit principals outside the caller's tool stack.
-* `send_peer_message(sender, recipient, initiated_by_agent_id, content, invocation_id=None) -> CommunicationOperationResult`
+* `await send_peer_message(sender, recipient, initiated_by_agent_id, content, *, invocation_id=None) -> CommunicationOperationResult`
       Commits one idempotent delivery or returns `NO_AGREEMENT`.
-* `revoke_agreement(agreement_id, actor_team_id, reason) -> CommunicationOperationResult`
+* `await revoke_agreement(agreement_id, actor_team_id, reason) -> CommunicationOperationResult`
       Enforces endpoint-only revocation.
 * `approval_path(sender, recipient, policy=None) -> List[ApprovalPrincipal]`
       Resolves actual `agent_team` and `agent` principals with independent-side exemptions without selecting an Agent to act for a team.

@@ -127,6 +127,23 @@
       ]
     },
     {
+      "verification_id": "A02-05",
+      "requirement": "A personal invocation starts at or after its accepted admission across wall-clock rollback",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Personal_Scheduling.md",
+          "heading": "Admission and Fairness"
+        },
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Lifecycle_and_Recovery.md",
+          "heading": "Clock Binding and Offline-Time Accounting"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/activity/runner.py"
+      ]
+    },
+    {
       "verification_id": "A03-01",
       "requirement": "A silent member does not prevent another member from reaching idle",
       "documentation": [
@@ -348,6 +365,20 @@
       ]
     },
     {
+      "verification_id": "A06-05",
+      "requirement": "A scope transition revalidates its destination and preserves the invocation's answer or sleep",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Context_and_Notifications.md",
+          "heading": "Ending a Team Scope"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/activity/runner.py",
+        "src/ai_team_team/core/manager/activity/sleep.py"
+      ]
+    },
+    {
       "verification_id": "A07-01",
       "requirement": "Departure freezes revisions and rejoining excludes absence-period sources",
       "documentation": [
@@ -481,6 +512,21 @@
       "implementation": [
         "src/ai_team_team/core/manager/messaging/read_receipts.py",
         "src/ai_team_team/core/manager/messaging/views.py"
+      ]
+    },
+    {
+      "verification_id": "A08-06",
+      "requirement": "Chat read timestamps honor the observed revision and the previous accepted read across rollback and restore",
+      "documentation": [
+        {
+          "path": "docs/Personal_Conversations.md",
+          "heading": "Titles, Previews, and Body Reads"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/messaging/reads.py",
+        "src/ai_team_team/core/manager/messaging/read_receipts.py",
+        "src/ai_team_team/core/manager/messaging/writes.py"
       ]
     },
     {
@@ -740,6 +786,19 @@
       ]
     },
     {
+      "verification_id": "A12-04",
+      "requirement": "Friendship responses retain request-before-response timestamps across rollback and restore",
+      "documentation": [
+        {
+          "path": "docs/Personal_Conversations.md",
+          "heading": "Direct Relationships"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/messaging/relationships.py"
+      ]
+    },
+    {
       "verification_id": "A13-01",
       "requirement": "Accepted old-generation requests survive removal and restore as history",
       "documentation": [
@@ -904,7 +963,7 @@
     },
     {
       "verification_id": "A16-01",
-      "requirement": "Correctable input and ordinary business/permission errors remain observations",
+      "requirement": "Correctable input and ordinary business or permission errors remain observations and leave the tool available",
       "documentation": [
         {
           "path": "docs/Autonomous_Agent_Runtime_Architecture/Personal_Scheduling.md",
@@ -917,7 +976,11 @@
       ],
       "implementation": [
         "src/ai_team_team/core/tool_runtime.py",
-        "src/ai_team_team/core/manager/activity/runner.py"
+        "src/ai_team_team/core/manager/activity/runner.py",
+        "src/ai_team_team/tool/chat.py",
+        "src/ai_team_team/tool/communication.py",
+        "src/ai_team_team/tool/health.py",
+        "src/ai_team_team/tool/libraries.py"
       ]
     },
     {
@@ -1067,8 +1130,26 @@
       ]
     },
     {
+      "verification_id": "A17-08",
+      "requirement": "Live and recovered token settlements use the registered clock and respect accepted request timestamps",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Model_and_Tool_Execution.md",
+          "heading": "Request and Quota Lifecycle"
+        },
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Lifecycle_and_Recovery.md",
+          "heading": "Clock Binding and Offline-Time Accounting"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/token_budget.py",
+        "src/ai_team_team/core/manager/restore/preparation.py"
+      ]
+    },
+    {
       "verification_id": "A18-01",
-      "requirement": "Downtime-excluded cooldown restores a remainder independently of sleep",
+      "requirement": "Downtime-excluded cooldowns retain their remaining time across shutdown and restore independently of sleep",
       "documentation": [
         {
           "path": "docs/Autonomous_Agent_Runtime_Architecture/Model_and_Tool_Execution.md",
@@ -1077,11 +1158,17 @@
         {
           "path": "docs/Database/Recovery_and_Publication.md",
           "heading": "Timers, Context, and History"
+        },
+        {
+          "path": "docs/Team_Governance.md",
+          "heading": "4. Migration & Reorganization Policies"
         }
       ],
       "implementation": [
         "src/ai_team_team/core/manager/activity/sleep.py",
-        "src/ai_team_team/core/manager/restore/recovery.py"
+        "src/ai_team_team/core/manager/restore/recovery.py",
+        "src/ai_team_team/core/manager/migration.py",
+        "src/ai_team_team/core/manager/lifecycle.py"
       ]
     },
     {
@@ -1231,6 +1318,39 @@
       ]
     },
     {
+      "verification_id": "A20-06",
+      "requirement": "DocLib publication and restore reject ASCII control characters in paths and listings omit invalid native entries",
+      "documentation": [
+        {
+          "path": "docs/Gated_Reading.md",
+          "heading": "6. Document Libraries (DocLib)"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/library_paths.py",
+        "src/ai_team_team/doc_library.py",
+        "src/ai_team_team/core/manager/state_validation/libraries.py"
+      ]
+    },
+    {
+      "verification_id": "A20-07",
+      "requirement": "Team DocLib metadata rechecks live authority and publishes only the accepted description and visibility",
+      "documentation": [
+        {
+          "path": "docs/user/API_Reference.md",
+          "heading": "Document Library (DocLib) File Actions"
+        },
+        {
+          "path": "docs/Database/Transactions_and_Validation.md",
+          "heading": "Bounded Writer and Exact Acceptance"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/libraries/service.py",
+        "src/ai_team_team/core/manager/durable_records.py"
+      ]
+    },
+    {
       "verification_id": "A21-01",
       "requirement": "Queued cancellation prevents dispatch",
       "documentation": [
@@ -1307,6 +1427,25 @@
       ]
     },
     {
+      "verification_id": "A21-06",
+      "requirement": "Execution attempts, outcomes, and queued stop acknowledgements preserve causal timestamps across rollback and restore",
+      "documentation": [
+        {
+          "path": "docs/Background_Tasks.md",
+          "heading": "Same Execution, Different Observation"
+        },
+        {
+          "path": "docs/Background_Tasks.md",
+          "heading": "Cancellation and Returned Outcomes"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/executions/dispatch.py",
+        "src/ai_team_team/core/manager/executions/controls.py",
+        "src/ai_team_team/core/manager/executions/outcomes.py"
+      ]
+    },
+    {
       "verification_id": "A22-01",
       "requirement": "Execution, health, attention, and uncertainty are independent values",
       "documentation": [
@@ -1343,6 +1482,25 @@
       ],
       "implementation": [
         "src/ai_team_team/core/manager/executions/health.py"
+      ]
+    },
+    {
+      "verification_id": "A22-04",
+      "requirement": "Foreground monitoring runs in an isolated context and task notices follow background visibility",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Execution_Health.md",
+          "heading": "Ordered Observation and Notification"
+        },
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Execution_Health.md",
+          "heading": "Heartbeat and Progress Deadlines"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/executions/health.py",
+        "src/ai_team_team/core/manager/executions/controls.py",
+        "src/ai_team_team/core/manager/executions/outcomes.py"
       ]
     },
     {
@@ -1484,6 +1642,26 @@
       ]
     },
     {
+      "verification_id": "A24-06",
+      "requirement": "Ballots, approval resolution, channel creation, delivery, and revocation preserve causal time through SQLite restore",
+      "documentation": [
+        {
+          "path": "docs/Team_Governance.md",
+          "heading": "E. Approval Decisions"
+        },
+        {
+          "path": "docs/Team_Governance.md",
+          "heading": "F. Request and Agreement Lifecycle"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/governance/cases.py",
+        "src/ai_team_team/core/manager/governance/submissions.py",
+        "src/ai_team_team/core/broker/approvals.py",
+        "src/ai_team_team/core/broker/delivery.py"
+      ]
+    },
+    {
       "verification_id": "A25-01",
       "requirement": "Independent pairs communicate under every configured institution",
       "documentation": [
@@ -1577,7 +1755,7 @@
     },
     {
       "verification_id": "A26-03",
-      "requirement": "Unanimity, final confirmation, and abandonment retain independent decisions",
+      "requirement": "Unanimity, final confirmation, and abandonment retain their outcomes, including the original abandonment decision on a later creation attempt",
       "documentation": [
         {
           "path": "docs/Consensual_Team_Formation.md",
@@ -1629,7 +1807,7 @@
     },
     {
       "verification_id": "A27-02",
-      "requirement": "Migration cooldown and acceptance share successful commit time",
+      "requirement": "Migration cooldown and acceptance share a successful commit time bounded by the accepted governance decisions",
       "documentation": [
         {
           "path": "docs/Team_Governance.md",
@@ -1638,7 +1816,8 @@
       ],
       "implementation": [
         "src/ai_team_team/core/manager/migration.py",
-        "src/ai_team_team/database/persistence/store/writer/transaction.py"
+        "src/ai_team_team/database/persistence/store/writer/transaction.py",
+        "src/ai_team_team/database/persistence/acceptance_time.py"
       ]
     },
     {
@@ -1656,7 +1835,7 @@
     },
     {
       "verification_id": "A27-04",
-      "requirement": "Parent failover has its own expiry and rejects late choices without auto fallback",
+      "requirement": "Parent failover rejects late choices without auto fallback and retains expiry across electorate renewal and restore",
       "documentation": [
         {
           "path": "docs/Team_Governance.md",
@@ -1664,7 +1843,37 @@
         }
       ],
       "implementation": [
-        "src/ai_team_team/core/manager/failover.py"
+        "src/ai_team_team/core/manager/failover.py",
+        "src/ai_team_team/core/manager/governance/cases.py",
+        "src/ai_team_team/database/persistence/acceptance_time.py"
+      ]
+    },
+    {
+      "verification_id": "A27-05",
+      "requirement": "An applied model replacement records a time at or after the approving ballots across wall-clock rollback and restore",
+      "documentation": [
+        {
+          "path": "docs/Team_Governance.md",
+          "heading": "A. Failover Routing Strategies"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/failover.py",
+        "src/ai_team_team/database/persistence/acceptance_time.py"
+      ]
+    },
+    {
+      "verification_id": "A27-06",
+      "requirement": "Queued migration remains pending through shutdown and can complete after restore",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Lifecycle_and_Recovery.md",
+          "heading": "Shutdown"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/migration.py",
+        "src/ai_team_team/core/manager/lifecycle.py"
       ]
     },
     {
@@ -1737,7 +1946,7 @@
     },
     {
       "verification_id": "A28-06",
-      "requirement": "Audit deadline includes scheduler capacity and fences late findings",
+      "requirement": "Audit deadlines include scheduler capacity, survive wall-clock corrections, and fence late findings",
       "documentation": [
         {
           "path": "docs/Supervisory_Team.md",
@@ -1751,7 +1960,7 @@
     },
     {
       "verification_id": "A28-07",
-      "requirement": "Incident handling checks current actual parent authority",
+      "requirement": "Incident handling rechecks current parent authority and releases claims invalidated by retirement or departure",
       "documentation": [
         {
           "path": "docs/Supervisory_Team.md",
@@ -1763,7 +1972,40 @@
         }
       ],
       "implementation": [
-        "src/ai_team_team/core/manager/supervision/incidents.py"
+        "src/ai_team_team/core/manager/supervision/incidents.py",
+        "src/ai_team_team/core/manager/agents.py",
+        "src/ai_team_team/core/manager/messaging/membership.py"
+      ]
+    },
+    {
+      "verification_id": "A28-08",
+      "requirement": "Interrupted audits retain accepted evidence and recover partial findings in the admitted electorate order",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Lifecycle_and_Recovery.md",
+          "heading": "Shutdown"
+        },
+        {
+          "path": "docs/Supervisory_Team.md",
+          "heading": "Result model"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/activity/audit.py",
+        "src/ai_team_team/core/manager/supervision/assessment.py"
+      ]
+    },
+    {
+      "verification_id": "A28-09",
+      "requirement": "Audit finding timestamps stay within the admitted interval across a wall-clock rollback",
+      "documentation": [
+        {
+          "path": "docs/Supervisory_Team.md",
+          "heading": "Fresh managed lifecycle"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/supervision/tools.py"
       ]
     },
     {
@@ -1878,6 +2120,20 @@
       ]
     },
     {
+      "verification_id": "A30-05",
+      "requirement": "Host interaction respects live suppression and keeps uncertain presentation visible as an incomplete observation",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Personal_Scheduling.md",
+          "heading": "Addressed Interaction and Observation"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/activity/service.py",
+        "src/ai_team_team/core/manager/activity/notifications.py"
+      ]
+    },
+    {
       "verification_id": "A31-01",
       "requirement": "Host-confirmed death is terminal and retains private artifacts",
       "documentation": [
@@ -1953,6 +2209,20 @@
       "implementation": [
         "src/ai_team_team/core/manager/restore/recovery.py",
         "src/ai_team_team/database/persistence/store/validation/graph.py"
+      ]
+    },
+    {
+      "verification_id": "A31-06",
+      "requirement": "Permanent deletion rejects an Agent referenced as a formation draft parent or pending migration target",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Lifecycle_and_Recovery.md",
+          "heading": "Retained Lifecycle"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/agents.py",
+        "src/ai_team_team/core/manager/agent_lifecycle/deletion.py"
       ]
     },
     {
@@ -2182,7 +2452,8 @@
       ],
       "implementation": [
         "src/ai_team_team/core/manager/durable_records.py",
-        "src/ai_team_team/database/persistence/coordinator.py"
+        "src/ai_team_team/database/persistence/coordinator.py",
+        "src/ai_team_team/core/manager/agent_lifecycle/deletion.py"
       ]
     },
     {
@@ -2541,6 +2812,21 @@
       ]
     },
     {
+      "verification_id": "A41-05",
+      "requirement": "Index shutdown settles local request and token records, and restore requires those settlements to finish",
+      "documentation": [
+        {
+          "path": "docs/Selective_Episodic_Memory.md",
+          "heading": "Persistence and Restore"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/memory/service/indexing.py",
+        "src/ai_team_team/core/manager/activity/models.py",
+        "src/ai_team_team/core/manager/activity/service.py"
+      ]
+    },
+    {
       "verification_id": "A42-01",
       "requirement": "Counts, discovery, callbacks, and operation events contain no chat bodies",
       "documentation": [
@@ -2671,6 +2957,24 @@
       ],
       "implementation": [
         "src/ai_team_team/core/manager/memory/service/runtime.py"
+      ]
+    },
+    {
+      "verification_id": "A43-05",
+      "requirement": "Recall classifies an unaffordable first character as a business refusal and leaves the tool available",
+      "documentation": [
+        {
+          "path": "docs/Selective_Episodic_Memory.md",
+          "heading": "Agent Tools"
+        },
+        {
+          "path": "docs/Tool_System.md",
+          "heading": "Runtime Tool Availability"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/memory/service/catalog.py",
+        "src/ai_team_team/core/manager/executions/outcomes.py"
       ]
     },
     {

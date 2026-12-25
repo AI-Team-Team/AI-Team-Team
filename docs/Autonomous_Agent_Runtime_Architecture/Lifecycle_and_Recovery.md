@@ -104,6 +104,8 @@ Losing a membership, including the last membership, does not change Agent-owned 
 
 Retirement and reactivation preserve identity and private ownership under the selected retain/archive policy, with explicit stable binding required for reactivation.
 
+Confirmed permanent deletion checks retained formation and migration references before staging the Agent's private files for removal.
+
 Creator provenance alone does not require a person to remain active forever or a surviving team to dissolve.
 
 Host-only retained death requires explicit confirmation, protects Root, and is terminal even for the Host.

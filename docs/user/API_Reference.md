@@ -302,7 +302,7 @@ External users obtain an `AgentTeam` instance when calling `ATTManager.create_ag
 
 * **`team_id`**: `str` - The unique identifier of the team (e.g. `AT-abc123`).
 * **`team_purpose`**: `str` - The global purpose/objective of this team.
-* **`team_progress`**: `str` - The real-time status/progress of this team (default: `"Not started"`).
+* **`team_progress`** stores the team's reported progress as a string and defaults to `"Not started"`.
 * **`depth`**: `int` - The depth level of the team in the lineage hierarchy (e.g., Level 1, Level 2).
 * **`members`**: `List[Agent]` - The list of `Agent` instances assigned to this team.
 * **`doc_library`**: `Optional[DocumentLibrary]` - Resolves the built-in document library for the team.
@@ -311,7 +311,9 @@ External users obtain an `AgentTeam` instance when calling `ATTManager.create_ag
 * **`is_independent`**: `bool` - Whether the team has no organizational parent.
 * **`child_teams`**: `List[AgentTeam]` - The list of active child teams spawned by this team.
 * **`proposals`**: `Dict[str, Dict[str, Any]]` - Membership voting records mapped by ID, including retained terminal decisions; the `status` field identifies active proposals.
-* **`status_map`**: `Dict[str, str]` - Dictionary mapping member names to their current statuses (e.g. `"Thinking..."`, `"Idle"`).
+* **`status_map`** is an initially empty `Dict[str, str]` for status labels set explicitly through `team.set_status(agent_name, status)`.
+
+Use `manager.inspect_agent_activity(agent_id)` to inspect a member's live personal intent and availability.
 
 ### Methods
 
@@ -455,6 +457,8 @@ Loading a SQLite checkpoint adopts durable mode after successful publication.
   This administrative API is never available to Agent tools and should not replace ordinary formation.
 * **`inspect_team_formation(request_id, *, actor) -> TeamFormationInspection`**
   Returns a detached proposal, four public attitude counts, live eligible membership, `can_create`, and an eligibility reason.
+* **`get_team_formation_invitation(request_id, agent_id) -> TeamFormationInvitation`**
+  Returns a detached copy of one invitation for trusted Host inspection.
 * **`await prepare_team_formation_draft(*, actor, objective, candidate, request_id=None, parent=None) -> TeamFormationDraft`**
   Immediately validates the initiator's optional candidate without another model call or participant barrier; initial parents are explicit and revision candidates retain their exact base.
 * **`get_team_formation_draft(draft_id, *, actor) -> TeamFormationDraft`** / **`list_team_formation_drafts(*, actor) -> list[TeamFormationDraft]`**
@@ -557,6 +561,19 @@ The discovery models are exported from `ai_team_team`.
 `EntityDiscoveryResult` distinguishes requested and actual ranges and includes `maximum_index`, `total_results`, `returned_count`, and detached `items`.
 
 See [Agent and AgentTeam Discovery](../Agent_and_AgentTeam_Discovery.md) for exact public fields, strict validation, lifecycle scope, ordering, and live-pagination behavior.
+
+### Team DocLib Operations
+
+The Host supplies the acting `team_id` to these Python APIs, and each operation checks the team's live path permissions.
+
+* **`await list_library_contents(team_id, lib_id, path="/") -> list[str]`** lists entries visible to the team.
+* **`await read_library_file(team_id, lib_id, path, start_line=1, end_line=None, start_character=1, character_count=None, expected_file_version=None) -> FileReadResult`** reads a bounded, versioned selection under `READ` authority.
+* **`await write_library_file(team_id, lib_id, path, content) -> None`** writes text after checking `WRITE` authority along the resolved path.
+* **`await move_library_file(team_id, lib_id, source_path, target_path, overwrite=False) -> None`** moves an ordinary file after checking `WRITE` authority on both paths.
+* **`await delete_library_path(team_id, lib_id, path) -> str`** deletes an ordinary file, a subtree, or the managed link at the supplied path.
+* **`await create_library_link(team_id, source_lib_id, source_path, target_lib_id, target_path) -> None`** creates a link to a file in another registered team DocLib with source `WRITE` and `READ` throughout the target chain.
+
+See [Gated Reading](../Gated_Reading.md#6-document-libraries-doclib) for path spelling, private ownership, and managed-link rules.
 
 ### Callbacks
 

@@ -172,6 +172,8 @@ When a proposal has no external invitees, includes the initiator, selects `auto_
 
 Abandonment is terminal and sends ordinary outcome mail to each living invitee, including retained and archived invitees.
 
+A later attempt to create the team from that proposal is rejected and preserves the recorded abandonment reason and resolution time.
+
 ## Late Joining
 
 Founding membership is frozen when the AgentTeam is created.

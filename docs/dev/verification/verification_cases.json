@@ -158,6 +158,21 @@
       ]
     },
     {
+      "id": "A02-05",
+      "area": "Activity serialization",
+      "requirement": "A personal invocation starts at or after its accepted admission across wall-clock rollback",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_institutional_runtime.test_runtime_clock_ownership.RuntimeClockOwnershipTests.test_invocation_time_preserves_accepted_admission_after_a_wall_clock_rollback"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_institutional_runtime/test_runtime_clock_ownership.py",
+          "line": 22
+        }
+      ]
+    },
+    {
       "id": "A03-01",
       "area": "No rounds",
       "requirement": "A silent member does not prevent another member from reaching idle",
@@ -413,6 +428,22 @@
       ]
     },
     {
+      "id": "A06-05",
+      "area": "Scope",
+      "requirement": "A scope transition revalidates its destination and preserves the invocation's answer or sleep",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_agent_activity.test_scope_boundaries.ScopeBoundaryTests.test_leaving_the_requested_team_keeps_the_current_scope_and_the_answer_observer",
+        "test.test_att.test_agent_activity.test_scope_boundaries.ScopeBoundaryTests.test_sleep_commits_in_personal_scope_when_both_teams_dissolve_at_the_boundary"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_agent_activity/test_scope_boundaries.py",
+          "line": 89
+        }
+      ]
+    },
+    {
       "id": "A07-01",
       "area": "Team history",
       "requirement": "Departure freezes revisions and rejoining excludes absence-period sources",
@@ -564,6 +595,21 @@
         {
           "path": "test/test_att/test_conversations/test_read_delivery.py",
           "line": 132
+        }
+      ]
+    },
+    {
+      "id": "A08-06",
+      "area": "Chat read state",
+      "requirement": "Chat read timestamps honor the observed revision and the previous accepted read across rollback and restore",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_conversations.test_history_and_reads.HistoryAndReadTests.test_read_receipts_use_the_returned_version_and_preserve_prior_reads_after_rollback"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_conversations/test_history_and_reads.py",
+          "line": 16
         }
       ]
     },
@@ -848,6 +894,21 @@
       ]
     },
     {
+      "id": "A12-04",
+      "area": "Friendship and blocks",
+      "requirement": "Friendship responses retain request-before-response timestamps across rollback and restore",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_conversations.test_relationships.RelationshipTests.test_rolled_back_wall_clock_preserves_friendship_response_order"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_conversations/test_relationships.py",
+          "line": 13
+        }
+      ]
+    },
+    {
       "id": "A13-01",
       "area": "Relationship history and current authorization",
       "requirement": "Accepted old-generation requests survive removal and restore as history",
@@ -1035,20 +1096,25 @@
     {
       "id": "A16-01",
       "area": "Tool availability and retries",
-      "requirement": "Correctable input and ordinary business/permission errors remain observations",
+      "requirement": "Correctable input and ordinary business or permission errors remain observations and leave the tool available",
       "coverage": "covered",
       "selectors": [
         "test.test_att.test_agent_activity.test_notifications_and_tools.NotificationAndToolTests.test_native_and_text_failures_remain_observations_not_idle_or_team_failure",
-        "test.test_att.test_agent_activity.test_notifications_and_tools.NotificationAndToolTests.test_invalid_sleep_is_correctable_without_cooling_the_control"
+        "test.test_att.test_agent_activity.test_notifications_and_tools.NotificationAndToolTests.test_invalid_sleep_is_correctable_without_cooling_the_control",
+        "test.test_att.test_agent_activity.test_tool_failure_recovery.ToolFailureRecoveryTests.test_health_lookup_and_acknowledgement_failures_allow_valid_followups",
+        "test.test_att.test_agent_activity.test_tool_failure_recovery.ToolFailureRecoveryTests.test_empty_peer_message_can_be_corrected_immediately",
+        "test.test_att.test_agent_activity.test_tool_failure_recovery.ToolFailureRecoveryTests.test_unavailable_library_grantee_does_not_block_a_valid_grant_or_revoke",
+        "test.test_att.test_agent_activity.test_tool_failure_recovery.ToolFailureRecoveryTests.test_occupied_library_identity_does_not_block_another_creation",
+        "test.test_att.test_agent_activity.test_tool_failure_recovery.ToolFailureRecoveryTests.test_chat_cursor_and_range_errors_leave_the_current_revision_readable"
       ],
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 13
+          "line": 53
         },
         {
-          "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 64
+          "path": "test/test_att/test_agent_activity/test_tool_failure_recovery.py",
+          "line": 37
         }
       ]
     },
@@ -1233,17 +1299,42 @@
       ]
     },
     {
-      "id": "A18-01",
-      "area": "Cooldown recovery",
-      "requirement": "Downtime-excluded cooldown restores a remainder independently of sleep",
+      "id": "A17-08",
+      "area": "Model retry boundaries",
+      "requirement": "Live and recovered token settlements use the registered clock and respect accepted request timestamps",
       "coverage": "covered",
       "selectors": [
-        "test.test_att.test_agent_activity.test_profiles_and_countdowns.ProfileAndCountdownTests.test_excluded_cooldown_restores_its_remainder_not_elapsed_offline_time"
+        "test.test_att.test_agent_activity.test_model_requests.ModelRequestTests.test_successful_claim_settlement_uses_the_registered_clock",
+        "test.test_att.test_state_integrity.test_model_request_state_boundaries.ModelRequestStateTests.test_restore_settles_reserved_claims_at_or_after_their_request_evidence"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_agent_activity/test_model_requests.py",
+          "line": 52
+        },
+        {
+          "path": "test/test_att/test_state_integrity/test_model_request_state_boundaries.py",
+          "line": 22
+        }
+      ]
+    },
+    {
+      "id": "A18-01",
+      "area": "Cooldown recovery",
+      "requirement": "Downtime-excluded cooldowns retain their remaining time across shutdown and restore independently of sleep",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_agent_activity.test_profiles_and_countdowns.ProfileAndCountdownTests.test_excluded_cooldown_restores_its_remainder_not_elapsed_offline_time",
+        "test.test_att.test_institutional_runtime.test_migration_writer_time.MigrationWriterTimeTests.test_shutdown_persists_the_downtime_excluded_cooldown_without_a_save"
       ],
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_profiles_and_countdowns.py",
           "line": 46
+        },
+        {
+          "path": "test/test_att/test_institutional_runtime/test_migration_writer_time.py",
+          "line": 114
         }
       ]
     },
@@ -1423,6 +1514,41 @@
       ]
     },
     {
+      "id": "A20-06",
+      "area": "Artifact execution",
+      "requirement": "DocLib publication and restore reject ASCII control characters in paths and listings omit invalid native entries",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_doclib_paths.DocLibPathTests.test_control_characters_are_rejected_before_file_publication",
+        "test.test_att.test_doclib_paths.DocLibPathTests.test_native_entries_with_control_characters_are_omitted_from_listings",
+        "test.test_att.test_doclib_paths.DocLibPathTests.test_restore_rejects_a_file_path_with_control_characters_before_publication"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_doclib_paths.py",
+          "line": 26
+        }
+      ]
+    },
+    {
+      "id": "A20-07",
+      "area": "Artifact execution",
+      "requirement": "Team DocLib metadata rechecks live authority and publishes only the accepted description and visibility",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_background_tasks.test_library_publication.LibraryPublicationTests.test_rejected_metadata_commit_stays_out_of_the_live_directory",
+        "test.test_att.test_background_tasks.test_library_publication.LibraryPublicationTests.test_metadata_checks_current_membership_and_team_availability",
+        "test.test_att.test_background_tasks.test_library_publication.LibraryPublicationTests.test_metadata_receipt_requires_the_written_description_and_visibility",
+        "test.test_att.test_background_tasks.test_library_publication.LibraryPublicationTests.test_metadata_commit_survives_observer_cancellation_and_concurrent_file_save"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_background_tasks/test_library_publication.py",
+          "line": 130
+        }
+      ]
+    },
+    {
       "id": "A21-01",
       "area": "Cancellation",
       "requirement": "Queued cancellation prevents dispatch",
@@ -1513,6 +1639,22 @@
       ]
     },
     {
+      "id": "A21-06",
+      "area": "Cancellation",
+      "requirement": "Execution attempts, outcomes, and queued stop acknowledgements preserve causal timestamps across rollback and restore",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_background_tasks.test_persistence_and_recovery.PersistenceTests.test_attempts_and_completed_outcome_keep_causal_order_after_restore",
+        "test.test_att.test_background_tasks.test_persistence_and_recovery.PersistenceTests.test_restored_queued_stop_keeps_acknowledgement_after_its_request"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_background_tasks/test_persistence_and_recovery.py",
+          "line": 33
+        }
+      ]
+    },
+    {
       "id": "A22-01",
       "area": "Task dimensions",
       "requirement": "Execution, health, attention, and uncertainty are independent values",
@@ -1559,6 +1701,31 @@
         {
           "path": "test/test_att/test_background_tasks/test_health_transitions.py",
           "line": 44
+        }
+      ]
+    },
+    {
+      "id": "A22-04",
+      "area": "Task dimensions",
+      "requirement": "Foreground monitoring runs in an isolated context and task notices follow background visibility",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_background_tasks.test_health_deadlines.HealthDeadlineTests.test_foreground_stall_uses_an_isolated_monitor_and_only_notifies_after_detachment",
+        "test.test_att.test_background_tasks.test_cancellation_and_health.CancellationTests.test_foreground_cancel_keeps_the_acknowledgement_without_sending_a_notice",
+        "test.test_att.test_background_tasks.test_foreground_evidence.ForegroundEvidenceTests.test_fatal_auditor_error_before_dispatch_is_not_reported_as_cancelled"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_background_tasks/test_health_deadlines.py",
+          "line": 40
+        },
+        {
+          "path": "test/test_att/test_background_tasks/test_cancellation_and_health.py",
+          "line": 55
+        },
+        {
+          "path": "test/test_att/test_background_tasks/test_foreground_evidence.py",
+          "line": 40
         }
       ]
     },
@@ -1734,6 +1901,21 @@
       ]
     },
     {
+      "id": "A24-06",
+      "area": "Governance",
+      "requirement": "Ballots, approval resolution, channel creation, delivery, and revocation preserve causal time through SQLite restore",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_institutional_runtime.test_communication.InstitutionalCommunicationTests.test_ballots_and_committed_channel_history_follow_the_runtime_clock"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_institutional_runtime/test_communication.py",
+          "line": 22
+        }
+      ]
+    },
+    {
       "id": "A25-01",
       "area": "Independence and approval",
       "requirement": "Independent pairs communicate under every configured institution",
@@ -1846,15 +2028,20 @@
     {
       "id": "A26-03",
       "area": "Formation",
-      "requirement": "Unanimity, final confirmation, and abandonment retain independent decisions",
+      "requirement": "Unanimity, final confirmation, and abandonment retain their outcomes, including the original abandonment decision on a later creation attempt",
       "coverage": "covered",
       "selectors": [
-        "test.test_att.test_team_formation.test_consent_and_lifecycle.TestConsensualTeamFormation.test_unanimous_auto_creation_and_confirmation_abandonment"
+        "test.test_att.test_team_formation.test_consent_and_lifecycle.TestConsensualTeamFormation.test_unanimous_auto_creation_and_confirmation_abandonment",
+        "test.test_att.test_team_formation.test_persistence_and_bootstrap.TestFormationPersistenceAndBootstrap.test_retrying_creation_preserves_abandoned_formation_history"
       ],
       "sources": [
         {
           "path": "test/test_att/test_team_formation/test_consent_and_lifecycle.py",
           "line": 189
+        },
+        {
+          "path": "test/test_att/test_team_formation/test_persistence_and_bootstrap.py",
+          "line": 58
         }
       ]
     },
@@ -1921,20 +2108,17 @@
     {
       "id": "A27-02",
       "area": "Migration and failover",
-      "requirement": "Migration cooldown and acceptance share successful commit time",
+      "requirement": "Migration cooldown and acceptance share a successful commit time bounded by the accepted governance decisions",
       "coverage": "covered",
       "selectors": [
         "test.test_att.test_institutional_runtime.test_migration_writer_time.MigrationWriterTimeTests.test_parent_acceptance_event_cooldown_and_receipt_share_one_final_time",
-        "test.test_att.test_institutional_runtime.test_migration_writer_time.MigrationWriterTimeTests.test_remaining_cooldown_counts_online_time_after_sql_commit_before_observation"
+        "test.test_att.test_institutional_runtime.test_migration_writer_time.MigrationWriterTimeTests.test_remaining_cooldown_counts_online_time_after_sql_commit_before_observation",
+        "test.test_att.test_institutional_runtime.test_migration_writer_time.MigrationWriterTimeTests.test_writer_wall_clock_rollback_cannot_predate_parent_approval"
       ],
       "sources": [
         {
           "path": "test/test_att/test_institutional_runtime/test_migration_writer_time.py",
-          "line": 158
-        },
-        {
-          "path": "test/test_att/test_institutional_runtime/test_migration_writer_time.py",
-          "line": 201
+          "line": 215
         }
       ]
     },
@@ -1961,11 +2145,13 @@
     {
       "id": "A27-04",
       "area": "Migration and failover",
-      "requirement": "Parent failover has its own expiry and rejects late choices without auto fallback",
+      "requirement": "Parent failover rejects late choices without auto fallback and retains expiry across electorate renewal and restore",
       "coverage": "covered",
       "selectors": [
         "test.test_att.test_personal_governance.test_lifecycle_and_choices.GovernanceLifecycleTests.test_failover_timeout_closes_authority_but_retains_mail",
-        "test.test_att.test_failover.TestATTFailover.test_no_parent_and_self_parent_fail_closed_without_an_automatic_fallback"
+        "test.test_att.test_failover.TestATTFailover.test_no_parent_and_self_parent_fail_closed_without_an_automatic_fallback",
+        "test.test_att.test_failover.TestATTFailover.test_an_expired_electorate_cannot_renew_after_a_wall_clock_rollback",
+        "test.test_att.test_failover.TestATTFailover.test_approved_model_application_expires_during_sql_preparation"
       ],
       "sources": [
         {
@@ -1974,7 +2160,37 @@
         },
         {
           "path": "test/test_att/test_failover.py",
-          "line": 87
+          "line": 136
+        }
+      ]
+    },
+    {
+      "id": "A27-05",
+      "area": "Migration and failover",
+      "requirement": "An applied model replacement records a time at or after the approving ballots across wall-clock rollback and restore",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_failover.TestATTFailover.test_model_application_time_cannot_precede_its_approved_ballots"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_failover.py",
+          "line": 448
+        }
+      ]
+    },
+    {
+      "id": "A27-06",
+      "area": "Migration and failover",
+      "requirement": "Queued migration remains pending through shutdown and can complete after restore",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_institutional_runtime.test_shutdown_settlement.InstitutionalShutdownSettlementTests.test_queued_migration_defers_during_shutdown_and_resumes_after_restore"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_institutional_runtime/test_shutdown_settlement.py",
+          "line": 161
         }
       ]
     },
@@ -2066,40 +2282,76 @@
     {
       "id": "A28-06",
       "area": "Supervision",
-      "requirement": "Audit deadline includes scheduler capacity and fences late findings",
+      "requirement": "Audit deadlines include scheduler capacity, survive wall-clock corrections, and fence late findings",
       "coverage": "covered",
       "selectors": [
         "test.test_att.test_institutional_runtime.test_health_admission_boundaries.HealthAdmissionBoundaryTests.test_total_deadline_includes_waiting_for_common_scheduler_capacity",
-        "test.test_att.test_institutional_runtime.test_health_admission_boundaries.HealthAdmissionBoundaryTests.test_provider_response_after_total_deadline_cannot_submit_finding"
+        "test.test_att.test_institutional_runtime.test_health_admission_boundaries.HealthAdmissionBoundaryTests.test_provider_response_after_total_deadline_cannot_submit_finding",
+        "test.test_att.test_institutional_runtime.test_health_admission_boundaries.HealthAdmissionBoundaryTests.test_rollback_before_the_worker_starts_cannot_extend_the_admitted_deadline",
+        "test.test_att.test_institutional_runtime.test_health_admission_boundaries.HealthAdmissionBoundaryTests.test_forward_wall_correction_does_not_end_a_live_audit"
       ],
       "sources": [
         {
           "path": "test/test_att/test_institutional_runtime/test_health_admission_boundaries.py",
-          "line": 78
-        },
-        {
-          "path": "test/test_att/test_institutional_runtime/test_health_admission_boundaries.py",
-          "line": 109
+          "line": 138
         }
       ]
     },
     {
       "id": "A28-07",
       "area": "Supervision",
-      "requirement": "Incident handling checks current actual parent authority",
+      "requirement": "Incident handling rechecks current parent authority and releases claims invalidated by retirement or departure",
       "coverage": "covered",
       "selectors": [
         "test.test_att.test_institutional_runtime.test_incident_authority_publication.IncidentAuthorityPublicationTests.test_acknowledgement_rechecks_parent_authority_before_durable_acceptance",
-        "test.test_att.test_institutional_runtime.test_incident_authority_publication.IncidentAuthorityPublicationTests.test_claim_rechecks_parent_authority_before_volatile_acceptance"
+        "test.test_att.test_institutional_runtime.test_incident_authority_publication.IncidentAuthorityPublicationTests.test_claim_rechecks_parent_authority_before_volatile_acceptance",
+        "test.test_att.test_institutional_runtime.test_incident_claim_lifecycle.IncidentClaimLifecycleTests.test_retain_releases_the_retired_agents_claim",
+        "test.test_att.test_institutional_runtime.test_incident_claim_lifecycle.IncidentClaimLifecycleTests.test_archive_releases_the_retired_agents_claim",
+        "test.test_att.test_institutional_runtime.test_incident_claim_lifecycle.IncidentClaimLifecycleTests.test_departure_releases_only_claims_owned_through_that_parent_team"
       ],
       "sources": [
         {
           "path": "test/test_att/test_institutional_runtime/test_incident_authority_publication.py",
-          "line": 75
+          "line": 143
         },
         {
-          "path": "test/test_att/test_institutional_runtime/test_incident_authority_publication.py",
-          "line": 66
+          "path": "test/test_att/test_institutional_runtime/test_incident_claim_lifecycle.py",
+          "line": 89
+        }
+      ]
+    },
+    {
+      "id": "A28-08",
+      "area": "Supervision",
+      "requirement": "Interrupted audits retain accepted evidence and recover partial findings in the admitted electorate order",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_institutional_runtime.test_shutdown_settlement.InstitutionalShutdownSettlementTests.test_shutdown_persists_audit_checkpoints_despite_repeated_worker_cancellation",
+        "test.test_att.test_supervision_lifecycle.TestSupervisoryTeamLifecycle.test_recovery_keeps_partial_findings_in_the_interrupted_assessment_summary"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_institutional_runtime/test_shutdown_settlement.py",
+          "line": 21
+        },
+        {
+          "path": "test/test_att/test_supervision_lifecycle.py",
+          "line": 250
+        }
+      ]
+    },
+    {
+      "id": "A28-09",
+      "area": "Supervision",
+      "requirement": "Audit finding timestamps stay within the admitted interval across a wall-clock rollback",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_institutional_runtime.test_health_admission_boundaries.HealthAdmissionBoundaryTests.test_wall_clock_rollback_cannot_precede_an_audit_run"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_institutional_runtime/test_health_admission_boundaries.py",
+          "line": 78
         }
       ]
     },
@@ -2164,12 +2416,17 @@
       "requirement": "Provider unavailability cannot extend voluntary sleep",
       "coverage": "covered",
       "selectors": [
-        "test.test_att.test_agent_activity.test_sleep_scope.SleepScopeTests.test_provider_unavailability_does_not_extend_voluntary_sleep"
+        "test.test_att.test_agent_activity.test_sleep_scope.SleepScopeTests.test_provider_unavailability_does_not_extend_voluntary_sleep",
+        "test.test_att.test_agent_activity.test_retirement_countdowns.RetirementCountdownTests.test_sleep_expired_with_an_unavailable_model_can_reactivate"
       ],
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_sleep_scope.py",
-          "line": 34
+          "line": 85
+        },
+        {
+          "path": "test/test_att/test_agent_activity/test_retirement_countdowns.py",
+          "line": 81
         }
       ]
     },
@@ -2240,6 +2497,23 @@
         {
           "path": "test/test_att/test_agent_activity/test_notification_suppression_privacy.py",
           "line": 50
+        }
+      ]
+    },
+    {
+      "id": "A30-05",
+      "area": "Do-not-disturb",
+      "requirement": "Host interaction respects live suppression and keeps uncertain presentation visible as an incomplete observation",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_agent_activity.test_notification_suppression.SuppressionTests.test_host_interaction_defers_committed_mail_without_waking_the_agent",
+        "test.test_att.test_agent_activity.test_notification_suppression.SuppressionTests.test_suppression_committed_while_host_admission_is_queued_prevents_the_wake",
+        "test.test_att.test_agent_activity.test_notification_suppression.SuppressionTests.test_possible_send_without_a_response_is_incomplete_when_suppressed"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_agent_activity/test_notification_suppression.py",
+          "line": 68
         }
       ]
     },
@@ -2325,6 +2599,22 @@
         {
           "path": "test/test_att/test_agent_lifecycle/test_retained_death.py",
           "line": 120
+        }
+      ]
+    },
+    {
+      "id": "A31-06",
+      "area": "Independent identity and death",
+      "requirement": "Permanent deletion rejects an Agent referenced as a formation draft parent or pending migration target",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_private_doclib.test_deletion_publication.DeletionPublicationTests.test_formation_parent_reference_is_rejected_before_file_staging",
+        "test.test_att.test_private_doclib.test_deletion_publication.DeletionPublicationTests.test_pending_migration_target_cannot_be_deleted"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_private_doclib/test_deletion_publication.py",
+          "line": 145
         }
       ]
     },
@@ -2590,7 +2880,8 @@
       "coverage": "covered",
       "selectors": [
         "test.test_att.test_high_hardening.test_persistence_queue.TestHighHardening.test_cancellation_does_not_drop_an_accepted_write_or_team_lock",
-        "test.test_att.test_conversations.test_commit_and_restore.CommitAndRestoreTests.test_cancelled_delivery_settles_and_replays_the_exact_durable_receipt"
+        "test.test_att.test_conversations.test_commit_and_restore.CommitAndRestoreTests.test_cancelled_delivery_settles_and_replays_the_exact_durable_receipt",
+        "test.test_att.test_private_doclib.test_deletion_publication.DeletionPublicationTests.test_cancellation_after_acceptance_does_not_abandon_file_cleanup"
       ],
       "sources": [
         {
@@ -2600,6 +2891,10 @@
         {
           "path": "test/test_att/test_conversations/test_commit_and_restore.py",
           "line": 16
+        },
+        {
+          "path": "test/test_att/test_private_doclib/test_deletion_publication.py",
+          "line": 72
         }
       ]
     },
@@ -3019,6 +3314,27 @@
       ]
     },
     {
+      "id": "A41-05",
+      "area": "Runtime replacement",
+      "requirement": "Index shutdown settles local request and token records, and restore requires those settlements to finish",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_episodic_memory.test_indexing_shutdown_settlement.IndexingShutdownSettlementTests.test_close_drains_the_claim_even_if_cancellation_arrives_during_settlement",
+        "test.test_att.test_episodic_memory.test_indexing_shutdown_settlement.IndexingShutdownSettlementTests.test_close_preserves_provider_confirmation_that_no_request_was_sent",
+        "test.test_att.test_episodic_memory.test_indexing_shutdown_settlement.IndexingShutdownSettlementTests.test_close_retains_usage_from_a_response_returned_on_cancellation",
+        "test.test_att.test_episodic_memory.test_indexing_shutdown_settlement.IndexingShutdownSettlementTests.test_close_settles_a_reservation_waiting_for_provider_capacity",
+        "test.test_att.test_episodic_memory.test_indexing_shutdown_settlement.IndexingShutdownSettlementTests.test_close_can_leave_an_unresponsive_provider_without_leaving_a_local_claim",
+        "test.test_att.test_episodic_memory.test_indexing_shutdown_settlement.IndexingShutdownSettlementTests.test_restore_rejects_a_local_index_settlement_waiting_without_a_provider",
+        "test.test_att.test_episodic_memory.test_indexing_shutdown_settlement.IndexingShutdownSettlementTests.test_close_propagates_a_failed_index_settlement"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_episodic_memory/test_indexing_shutdown_settlement.py",
+          "line": 55
+        }
+      ]
+    },
+    {
       "id": "A42-01",
       "area": "Privacy",
       "requirement": "Counts, discovery, callbacks, and operation events contain no chat bodies",
@@ -3175,6 +3491,21 @@
         {
           "path": "test/test_att/test_episodic_memory/test_indexing_lifecycle.py",
           "line": 14
+        }
+      ]
+    },
+    {
+      "id": "A43-05",
+      "area": "Optional memory",
+      "requirement": "Recall classifies an unaffordable first character as a business refusal and leaves the tool available",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_episodic_memory.test_catalog_and_recall.test_recall.TestCatalogAndRecall.test_recall_budget_smaller_than_one_character_does_not_cool_down_the_tool"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_episodic_memory/test_catalog_and_recall/test_recall.py",
+          "line": 92
         }
       ]
     },
