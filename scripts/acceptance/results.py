@@ -46,7 +46,8 @@ class EvidenceResult(unittest.TextTestResult):
             self.console.started(test)
 
     def outcome(self, test, status, error=None):
-        test = getattr(test, "test_case", test)
+        if isinstance(test, unittest.case._SubTest):
+            test = test.test_case
         record = self.active.get(id(test))
         if record is None:
             # Class/module fixture failures have no startTest/stopTest pair.

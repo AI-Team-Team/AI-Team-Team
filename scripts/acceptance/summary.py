@@ -25,7 +25,8 @@ def summarize(root, paths):
     current = source_digest(root)
     identities = [report.get("environment", {}) if isinstance(report, dict) else {} for report, _ in reports]
     compatible = bool(reports) and all(isinstance(identity, dict) and identity.get("source_digest") == current for identity in identities)
-    environments = {json.dumps({key: identity.get(key) for key in ("python", "platform", "machine", "sqlite", "packages")},
+    environments = {json.dumps({key: identity.get(key) for key in (
+        "python", "python_options", "platform", "machine", "sqlite", "packages")},
         sort_keys=True) for identity in identities if isinstance(identity, dict)}
     environment_compatible = len(environments) == 1
     outcomes = [{"cases": [case for case in report["cases"] if isinstance(case, dict)

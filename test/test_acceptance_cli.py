@@ -1,55 +1,12 @@
 """Real CLI runs must reject false-green suites and retain safe diagnostics."""
 
 import json
-import os
-import subprocess
-import sys
-import tempfile
 import unittest
-from pathlib import Path
+
+from test.acceptance_fixtures import AcceptanceFixture
 
 
-class AcceptanceCLITests(unittest.TestCase):
-    def fixture_diagnostics(self, report=None):
-        return (f"Fixture report: {json.dumps(report, sort_keys=True)}\n"
-                f"Child stdout:\n{self.last_process.stdout}\n"
-                f"Child stderr:\n{self.last_process.stderr}\n"
-                f"Captured log:\n{self.last_log}")
-
-    def assert_fixture_succeeded(self, code, report):
-        if code != 0:
-            self.fail(f"Fixture exited with code {code}.\n{self.fixture_diagnostics(report)}")
-
-    def run_fixture(self, body, *arguments):
-        checkout = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory(prefix="att-acceptance-cli-") as directory:
-            root = Path(directory) / "source"
-            package = root / "src/ai_team_team"
-            package.mkdir(parents=True)
-            (package / "__init__.py").write_text("# A source-origin sentinel for this maintenance-tool test.\n", encoding="utf-8")
-            tests = root / "test"
-            tests.mkdir()
-            (tests / "__init__.py").write_text("", encoding="utf-8")
-            (tests / "test_fixture.py").write_text(body, encoding="utf-8")
-            output = Path(directory) / "evidence"
-            process = subprocess.run([sys.executable, "-m", "scripts.acceptance", "--root", str(root),
-                "--output", str(output), *arguments], cwd=checkout, text=True, encoding="utf-8",
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"}, capture_output=True, timeout=30)
-            self.last_process = process
-            log_path = output / "unittest.log"
-            self.last_log_bytes = log_path.read_bytes() if log_path.exists() else b""
-            # Match subprocess text decoding while retaining untouched bytes.
-            self.last_log = (log_path.read_text(encoding="utf-8", errors="backslashreplace")
-                             if log_path.exists() else "")
-            try:
-                report = json.loads((output / "result.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
-                self.fail(f"Fixture report could not be read: {type(error).__name__}.\n"
-                          f"{self.fixture_diagnostics()}")
-            self.assertNotIn("PRIVATE_CLI_PROBE", json.dumps(report))
-            self.assertNotIn("PRIVATE_CLI_PROBE", process.stdout)
-            return process.returncode, report
-
+class AcceptanceCLITests(AcceptanceFixture, unittest.TestCase):
     def test_successful_output_is_retained_without_console_noise(self):
         code, report = self.run_fixture("""import unittest, sys, logging
 class Fixture(unittest.TestCase):

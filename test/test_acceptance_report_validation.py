@@ -113,3 +113,35 @@ class ReportValidationTests(unittest.TestCase):
                 result = self.evaluate()
                 self.assertFalse(result["passed"])
                 self.assertTrue(result["invalid_reports"])
+
+    def test_a_duplicate_cannot_replace_a_discovered_test_with_the_same_count(self):
+        cases = self.reports[0]["cases"]
+        cases[-1] = copy.deepcopy(cases[0])
+        result = self.evaluate()
+        self.assertFalse(result["passed"])
+        self.assertIn("Test identities must match the unique discovery manifest.",
+                      result["invalid_reports"][0]["reasons"])
+
+    def test_process_evidence_must_agree_with_the_combined_inventory(self):
+        original = copy.deepcopy(self.reports[0])
+        for fields in ({"exit_code": 17}, {"status": "incomplete"}, {"descendants_terminated": True},
+                       {"planned_tests": original["tests"] - 1}, {"missing_selectors": ["missing"]}):
+            with self.subTest(fields=fields):
+                self.reports[0] = copy.deepcopy(original)
+                self.reports[0]["processes"][1].update(fields)
+                self.assertFalse(self.evaluate()["passed"])
+        self.reports[0] = copy.deepcopy(original)
+        report = self.reports[0]
+        report["cases"].pop()
+        report["expected_selectors"].pop()
+        report["tests"] -= 1
+        result = self.evaluate()
+        self.assertFalse(result["passed"])
+        self.assertIn("Discovery and worker evidence must confirm successful exits and account for every planned test.",
+                      result["invalid_reports"][0]["reasons"])
+
+    def test_different_interpreter_options_cannot_share_a_summary(self):
+        self.reports[0]["environment"]["python_options"] = ["-Werror"]
+        summary = self.evaluate()
+        self.assertFalse(summary["environment_compatible"])
+        self.assertFalse(summary["passed"])

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from ._support import ActivityTestCase
 from ai_team_team.core.manager.restore import preparation
+from test.async_waits import wait_for_runtime
 
 
 class RestoreSaveExclusionTests(ActivityTestCase):
@@ -88,13 +89,13 @@ class RestoreSaveExclusionTests(ActivityTestCase):
         with patch.object(preparation, "prepare_domain_recovery", recover):
             loading = asyncio.create_task(self.manager.load_state(path))
             try:
-                await asyncio.wait_for(entered.wait(), 10)
+                await wait_for_runtime(self.manager, entered.wait(), label="Restore reaches detached recovery")
                 with self.assertRaisesRegex(RuntimeError, "restoring"):
                     await self.manager.save_state(export)
                 self.assertFalse(Path(export).exists())
             finally:
                 release.set()
-                await asyncio.wait_for(loading, 10)
+                await wait_for_runtime(self.manager, loading, label="Detached recovery completes")
 
     async def test_save_delayed_past_restore_rejects_the_old_generation(self):
         old_path = await self.durable_checkpoint()

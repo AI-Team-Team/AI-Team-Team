@@ -11,7 +11,9 @@ from ai_team_team import (
     ParentApprovalCommunicationConfig,
     TokenLimitExceededError,
 )
+from test.async_waits import wait_for_runtime
 from test.governance_client import PersonalGovernanceClient
+from test.test_att.test_runtime_contracts._fixtures import LogicalClock
 
 
 class GovernanceLifecycleTests(unittest.IsolatedAsyncioTestCase):
@@ -48,13 +50,20 @@ class GovernanceLifecycleTests(unittest.IsolatedAsyncioTestCase):
         return team, error
 
     async def test_failover_timeout_closes_authority_but_retains_mail(self):
+        clock = LogicalClock(wall_time=1000)
+        self.addCleanup(clock.close)
+        self.manager.register_runtime_clock(clock)
         team, error = self.resource_scope()
         result = await self.manager.request_model_resource(team.members[0], team, error)
         self.assertEqual(result.status, "PENDING")
-        async with asyncio.timeout(5):
-            while not any(case.status == "EXPIRED" for case in self.manager._governance.cases.values()):
-                await asyncio.sleep(0.001)
-        item = next(iter(self.manager._governance.cases.values()))
+        prepare = self.manager._failover.tasks[f"prepare:{result.attempt_id}"]
+        timer = self.manager._failover.tasks[f"deadline:{result.attempt_id}"]
+        await wait_for_runtime(self.manager, asyncio.shield(prepare), label="Resource case publication")
+        (item,) = self.manager._governance.cases.values()
+        self.assertEqual(item.status, "PENDING")
+        clock.advance(self.manager.config.parent_failover_timeout_seconds)
+        await wait_for_runtime(self.manager, asyncio.shield(timer), label="Resource case expiry")
+        self.assertEqual(self.manager._governance.cases[item.case_id].status, "EXPIRED")
         token = self.manager._active_tool_agent.set(self.root)
         try:
             result = await self.manager.submit_governance_choice(

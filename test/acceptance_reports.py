@@ -23,8 +23,15 @@ def coverage_artifact(path, report, *, percentage=100):
 
 
 def run_reports(root, directory, selectors):
+    count = len(selectors)
+    completed = {"status": "completed", "exit_code": 0, "elapsed_seconds": 0.1,
+                 "planned_tests": count, "descendants_terminated": False}
     base = {"passed": True, "successful": True, "status": "completed", "source_unchanged": True,
-            "root_doclib_exists": False, "skips": 0, "tests": len(selectors),
+            "root_doclib_exists": False, "skips": 0, "tests": count,
+            "workers": 1, "workers_used": 1, "selectors_match": True, "runner_issues": [],
+            "processes": [{**completed, "part": "discovery"},
+                          {**completed, "part": "workers/1", "missing_selectors": [], "unexpected_selectors": []}],
+            "expected_selectors": list(selectors),
             "leaks": dict.fromkeys(KINDS, 0), "elapsed_seconds": 1.0,
             "started_at_utc": "2026-10-30T00:00:00+00:00", "environment": environment(root),
             "cases": [{"selector": selector, "status": "passed", "elapsed_seconds": 0.01}

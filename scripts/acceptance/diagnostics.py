@@ -1,6 +1,7 @@
 """Observe real Python diagnostics independently of ordinary test output."""
 
 import asyncio
+import atexit
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -154,10 +155,7 @@ def counts(directory):
     return result
 
 
-@contextmanager
-def observe_diagnostics(output):
-    """Record typed events from this process and context-inheriting children."""
-    global _installed, _originals, _fallback
+def _open_scope(output):
     directory = output / "diagnostics"
     directory.mkdir()
     bootstrap_path = output / "diagnostic-bootstrap"
@@ -174,22 +172,46 @@ def observe_diagnostics(output):
         "    _sys.modules[_name] = _module\n"
         "    _spec.loader.exec_module(_module)\n"
         "_module.bootstrap(__file__)\n", encoding="utf-8")
-    keys = (DIRECTORY_ENV, BOOTSTRAP_ENV, "PYTHONPATH")
-    previous = {key: os.environ.get(key) for key in keys}
-    already_installed = _installed
     os.environ[DIRECTORY_ENV] = str(directory)
     os.environ[BOOTSTRAP_ENV] = str(bootstrap_path)
     os.environ["PYTHONPATH"] = str(bootstrap_path) + os.pathsep + os.environ.get("PYTHONPATH", "")
-    token = _scope.set((str(directory), str(bootstrap_path)))
+    return str(directory), str(bootstrap_path)
+
+
+def _collect_warnings():
+    with warnings.catch_warnings():
+        if not sys.warnoptions:
+            warnings.simplefilter("default", ResourceWarning)
+            warnings.simplefilter("default", RuntimeWarning)
+        gc.collect()
+
+
+def observe_worker_diagnostics(output):
+    """Install a process-wide scope that survives the worker's exit callbacks."""
+    global _fallback
+    scope = _open_scope(output)
+    install()
+    _fallback = scope
+    if not sys.warnoptions:
+        warnings.simplefilter("default", ResourceWarning)
+    atexit.register(_collect_warnings)
+
+
+@contextmanager
+def observe_diagnostics(output):
+    """Record typed events from this process and context-inheriting children."""
+    global _installed, _originals, _fallback
+    keys = (DIRECTORY_ENV, BOOTSTRAP_ENV, "PYTHONPATH")
+    previous = {key: os.environ.get(key) for key in keys}
+    already_installed = _installed
+    scope = _open_scope(output)
+    token = _scope.set(scope)
     try:
         install()
         try:
-            yield directory
+            yield Path(scope[0])
         finally:
-            with warnings.catch_warnings():
-                warnings.simplefilter("default", ResourceWarning)
-                warnings.simplefilter("default", RuntimeWarning)
-                gc.collect()
+            _collect_warnings()
     finally:
         _scope.reset(token)
         if not already_installed and _originals is not None:

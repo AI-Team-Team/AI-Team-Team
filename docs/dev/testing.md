@@ -71,7 +71,9 @@ The source digest covers code, test fixtures, documentation, examples, maintenan
 
 Caches and generated package metadata are excluded; historical snapshots live outside the current source areas, and new run artifacts use external evidence directories.
 
-Use fresh output directories outside the checkout to preserve previous results and avoid treating generated artifacts as tested source.
+Use empty output directories outside the checkout to preserve previous results and avoid treating generated artifacts as tested source.
+
+Each invocation claims its output directory before writing evidence, and a competing invocation must choose a different directory.
 
 The following POSIX commands use temporary evidence directories; Windows users select equivalent external paths and the virtual environment's `Scripts/python.exe`.
 
@@ -80,6 +82,36 @@ The following POSIX commands use temporary evidence directories; Windows users s
 ./venv/bin/python -m scripts.acceptance --suite extended --seeds 8 --operations 96 --output /tmp/att-acceptance/extended
 ./venv/bin/python -m scripts.acceptance.summary --output /tmp/att-acceptance/summary.json /tmp/att-acceptance/full/result.json /tmp/att-acceptance/extended/result.json
 ```
+
+Use `--workers` to choose how many Python processes can execute the full suite concurrently.
+
+```bash
+./venv/bin/python -m scripts.acceptance --suite full --workers 3 --output /tmp/att-acceptance/full-3
+```
+
+The default is one worker, and the extended suite uses one worker for its controlled workloads.
+
+Every run starts with supervised discovery in a separate Python process.
+
+The supervisor balances whole unittest modules by discovered test count and keeps suites that share fixture ownership in the same process.
+
+Each worker runs its assigned suites sequentially with its own temporary directory, environment, log, and diagnostics.
+
+Discovery and execution inherit the launcher's interpreter options, including its warning policy.
+
+Workers run in owned POSIX process groups or Windows jobs so cancellation and worker failure can release their subprocesses before the final evidence is assembled.
+
+Acceptance fails when a worker leaves subprocesses running beyond its shutdown grace period.
+
+The supervisor checks each worker's observed test identities against its assignment and reconciles the complete run against the discovery manifest.
+
+A process exit without a complete report, a missing identity, or a duplicate identity fails acceptance even if the executed cases all passed.
+
+The final `result.json` includes the expected identities and records results in discovery order, along with the exit status and duration of each process.
+
+The external evidence directory retains the discovery log under `discovery/` and worker logs under `workers/`, and combines their raw logs into the top-level `unittest.log`.
+
+With `--coverage`, discovery and all workers record branch data independently, and the supervisor checks every input before producing one combined coverage measurement and applying the threshold.
 
 Successful tests keep their Python stdout, stderr, and captured logging output in `unittest.log` without printing it to the console.
 
@@ -91,7 +123,7 @@ Add `-q` or `--quiet` for JSON-only console output, with raw failure details ret
 
 CI explicitly runs the full suite with `--suite full --all-output`, and the extended reliability jobs also use `--all-output`.
 
-The all-output mode continuously streams the complete log to stderr, including passing-test stdout and stderr, test progress, warnings, direct log-descriptor diagnostics, coverage reports, and full failure tracebacks, without redaction or truncation.
+The all-output mode continuously streams each process's log to stderr, including passing-test stdout and stderr, test progress, warnings, direct log-descriptor diagnostics, coverage reports, and full failure tracebacks, without redaction or truncation.
 
 Capture redirects operating-system descriptors 1 and 2 as well as Python streams, so native writes and inherited subprocess output stay in the raw log and do not corrupt the JSON stdout summary.
 
@@ -103,7 +135,7 @@ The stdout summary and `result.json` retain their payload-free metadata in every
 
 All modes preserve complete logs for resource-warning checks, so hiding successful output cannot hide acceptance failures.
 
-Diagnostic counters come from actual Python warning, unraisable-warning, and standard asyncio exception-handler events rather than keyword searches in test output.
+Worker diagnostics stay active during interpreter exit callbacks and count actual Python warning, unraisable-warning, and standard asyncio exception-handler events.
 
 Context-inheriting Python children receive the same observers through a temporary startup module, including when their supplied environment changes `PYTHONPATH`, while existing `sitecustomize` behavior is preserved.
 
@@ -129,7 +161,7 @@ Raw diagnostic logs remain in the external evidence directory, and CI uploads th
 
 The aggregate gate requires full and extended results for identical source inputs and one environment, including a measured full-suite coverage gate and all five runtime specifications in ordinary discovery.
 
-Aggregation validates complete per-test statistics, durations, environment identity, and diagnostic counters, and checks instrumented full runs against the repository's configured coverage threshold.
+Aggregation reconciles discovery and worker exit records with the complete test inventory, durations, environment identity, and diagnostic counters, and checks instrumented full runs against the repository's configured coverage threshold.
 
 The measured totals and branch mode in `coverage.json` must reconcile with the run percentage and the artifact hash recorded by the producer; success flags alone cannot establish coverage acceptance.
 

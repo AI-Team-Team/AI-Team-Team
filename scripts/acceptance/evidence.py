@@ -6,6 +6,7 @@ import platform
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from importlib.metadata import version
 from pathlib import Path
 
@@ -48,6 +49,7 @@ def environment(root, revision=None):
         "worktree_dirty": bool(git(root, "status", "--porcelain")) if checkout else None,
         "source_digest": source_digest(root),
         "python": sys.version,
+        "python_options": interpreter_options(),
         "platform": platform.platform(),
         "machine": platform.machine(),
         "sqlite": sqlite3.sqlite_version,
@@ -55,8 +57,21 @@ def environment(root, revision=None):
     }
 
 
+def interpreter_options():
+    # Use the same reconstruction as Python's multiprocessing spawn workers.
+    return subprocess._args_from_interpreter_flags()
+
+
 def write_report(path, report):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    content = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(content)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 

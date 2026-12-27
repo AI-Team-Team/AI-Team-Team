@@ -49,9 +49,13 @@ Use fresh directories outside the checkout:
 
 Windows users select equivalent external paths and their virtual environment's `Scripts/python.exe`.
 
+The full profile accepts `--workers` for module-level process parallelism and defaults to one worker. [Testing guide](../testing.md#reliability-evidence-and-extended-workloads)
+
 Aggregation requires passing full and extended evidence for the same current source digest and environment, with measured branch-enabled full-suite coverage against repository policy.
 
 Reports retain complete per-test identities, outcomes, durations, environment, typed resource-diagnostic counters, and safe workload traces.
+
+The full and extended results include the discovery manifest and process exit evidence, and aggregation requires successful process exits and each planned identity to appear exactly once.
 
 Coverage totals must reconcile with `coverage.json` and its recorded hash; a success flag alone is insufficient.
 
