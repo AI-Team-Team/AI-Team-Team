@@ -122,11 +122,12 @@ async def _transition(manager, owner):
                             records.append(invocation_boundary_record(manager, row,
                                 invocation_times.get(row.values["invocation_id"]), interrupted=True))
                         elif row.table_name == "sleep_plans" and row.values["status"] == "active":
-                            records.append(capture(manager, row.table_name, sleep_id=row.values["sleep_id"], status="cancelled"))
+                            records.append(capture(manager, row.table_name, sleep_id=row.values["sleep_id"],
+                                                   status="cancelled", paused_remaining_seconds=None))
                         elif row.table_name == "notification_suppression" and row.values["status"] == "active":
                             records.append(capture(manager, row.table_name, preference_id=row.values["preference_id"],
                                 status="removed", remaining_seconds=manager._activity.suppression_remaining(row),
-                                sampled_at=manager._activity.clock.wall_time()))
+                                sampled_at=manager._activity.clock.wall_time(), paused_remaining_seconds=None))
                     dirty = manager._new_dirty_state()
                     dirty["agents"].add(owner)
                     dirty["libraries"].add(agent.private_doc_library_id)

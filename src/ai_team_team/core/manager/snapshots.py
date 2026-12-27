@@ -444,6 +444,7 @@ class SnapshotBuilder:
             set(library_lookup) if full else set(dirty["libraries"])
         ) - temporary_library_ids
         library_metadata = dirty.get("library_metadata", {})
+        library_lifecycles = dirty.get("library_lifecycles", {})
         # A concurrent file or registration delta may observe metadata before
         # publication. It can insert the library, but only the accepted metadata
         # delta or a full checkpoint can replace an existing team's description
@@ -485,7 +486,7 @@ class SnapshotBuilder:
                 "owner_team_id": library.owner_team_id,
                 "owner_agent_id": library.owner_agent_id,
                 "library_kind": library.library_kind,
-                "lifecycle_state": library.lifecycle_state,
+                "lifecycle_state": library_lifecycles.get(lib_id, library.lifecycle_state),
                 "description": description,
                 "is_public_visible": is_public,
             }

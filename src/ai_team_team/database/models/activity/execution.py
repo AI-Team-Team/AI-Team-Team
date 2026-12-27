@@ -41,7 +41,9 @@ tool_cooldowns = table("tool_cooldowns",
     reference("agent_id", "agents.agent_id", primary=True), identifier("tool_name", primary=True), identifier("fault_id"),
     choice("accounting_mode", "remaining wall_time"), timestamp("remaining_seconds", nullable=True),
     timestamp("deadline", nullable=True), timestamp("sampled_at"),
-    checks=("(accounting_mode = 'remaining' AND remaining_seconds IS NOT NULL AND remaining_seconds >= 0 AND deadline IS NULL) OR (accounting_mode = 'wall_time' AND deadline IS NOT NULL AND remaining_seconds IS NULL)",))
+    timestamp("paused_remaining_seconds", nullable=True),
+    checks=("(accounting_mode = 'remaining' AND remaining_seconds IS NOT NULL AND remaining_seconds >= 0 AND deadline IS NULL) OR (accounting_mode = 'wall_time' AND deadline IS NOT NULL AND remaining_seconds IS NULL)",
+            "paused_remaining_seconds IS NULL OR paused_remaining_seconds >= 0"))
 model_availability = table("model_availability",
     reference("agent_id", "agents.agent_id", primary=True), identifier("model_alias", primary=True), identifier("sequence_id"),
     choice("status", "available recoverable remediation_required"), identifier("reason"), timestamp("request_budget"),

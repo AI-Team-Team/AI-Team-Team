@@ -10,6 +10,7 @@ from sqlalchemy import select
 from ai_team_team.core.exceptions import StateRestoreError
 from ai_team_team.database.models import ACTIVITY_TABLES, Base
 from ai_team_team.database.persistence.records import valid_request_outcome
+from ai_team_team.library_paths import normalize_path
 from .chat_operations import validate_chat_operations
 from .executions import validate_executions
 from .health import validate_health
@@ -18,7 +19,7 @@ from .institutions import validate_institutions
 
 SOURCE_COLUMNS = {
     "agents": ("agent_id", "lifecycle_state"),
-    "libraries": ("lib_id", "library_kind", "owner_team_id", "owner_agent_id", "lifecycle_state"),
+    "libraries": ("lib_id", "library_kind", "owner_team_id", "owner_agent_id", "lifecycle_state", "is_public_visible"),
     "teams": ("team_id", "lifecycle_state", "parent_team_id", "parent_agent_id", "position_revision"),
     "team_members": ("team_id", "agent_id", "interval_id"),
     "agent_messages": ("agent_id", "invocation_id", "source_execution_id", "source_chat_message_id"),
@@ -102,11 +103,23 @@ def validate_graph(graph, *, current_memberships=None, partial_memberships=False
         (row["team_id"], row["agent_id"]) for row in sources["team_members"]}
     for team_id, owner in live_members:
         require(source("agents", owner)["lifecycle_state"] == "active" and source("teams", team_id)["lifecycle_state"] == "active", "current membership requires an active person and team")
+    team_libraries = {}
     for library in sources["libraries"]:
         if library["library_kind"] == "agent_private":
             owner = source("agents", library["owner_agent_id"])
             require(library["lifecycle_state"] in {"retained", "archived"} if owner["lifecycle_state"] == "dead"
                     else library["lifecycle_state"] == owner["lifecycle_state"], "private-library lifecycle does not match its retained owner")
+        else:
+            team_id = library["owner_team_id"]
+            archived = source("teams", team_id)["lifecycle_state"] == "dissolved"
+            require(library["lifecycle_state"] == ("archived" if archived else "active")
+                    and (not archived or not library["is_public_visible"]), "team-library lifecycle does not match its owner")
+            team_libraries.setdefault(team_id, set()).add(library["lib_id"])
+    for domain in ("sleep_plans", "notification_suppression", "tool_cooldowns"):
+        for countdown in rows[domain]:
+            if countdown["paused_remaining_seconds"] is not None:
+                require(source("agents", countdown["agent_id"])["lifecycle_state"] != "active",
+                        "an active Agent cannot own a paused countdown")
     for row in rows["activity_admissions"]:
         if row["disposition"] == "admitted":
             require(source("agents", row["agent_id"])["lifecycle_state"] == "active", "live admission belongs to an inactive identity")
@@ -188,6 +201,23 @@ def validate_graph(graph, *, current_memberships=None, partial_memberships=False
                         and request["status"] == "accepted" for request in rows["friendship_requests"]), "friendship has no current consent")
     validate_chat_operations(rows, get, require)
     events = {row["event_id"]: row for row in rows["chat_events"]}
+    for event in events.values():
+        archive = event["doclib_archive"]
+        if event["event_kind"] != "dissolve":
+            require(archive is None, "DocLib archive requires a dissolution event")
+            continue
+        team_id = get("chat_streams", event["stream_id"])["team_id"]
+        require(team_id is not None and type(archive) is dict and set(archive) == {"member_access", "directories"}
+                and type(archive["member_access"]) is bool and type(archive["directories"]) is dict
+                and set(archive["directories"]) == team_libraries.get(team_id, set()), "DocLib archive does not match owned libraries")
+        for directories in archive["directories"].values():
+            require(type(directories) is list and all(type(path) is str for path in directories)
+                    and directories == sorted(set(directories)), "invalid archive directories")
+            try:
+                canonical = all(normalize_path(path, allow_root=False) == path for path in directories)
+            except PermissionError:
+                canonical = False
+            require(canonical, "invalid archive directory paths")
     for row in rows["chat_streams"]:
         positions = [event["sequence"] for event in rows["chat_events"] if event["stream_id"] == row["stream_id"]]
         require(not positions or row["next_position"] > max(positions), "stream ordering cursor mismatch")

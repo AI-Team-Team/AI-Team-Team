@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, AsyncMock, patch
 
+from test.text_replies import tool_reply
+
 # Setup paths
 CURRENT_DIR = os.path.dirname(__file__)
 ROOT_DIR = os.path.abspath(os.path.join(CURRENT_DIR, ".."))
@@ -24,7 +26,7 @@ class TestDocLibrary(unittest.IsolatedAsyncioTestCase):
         os.chdir(self.tmpdir)
         
         self.mock_client = MagicMock()
-        self.mock_client.generate = AsyncMock(return_value="Action: set_activity_intent(intent={'kind': 'idle'})")
+        self.mock_client.generate = AsyncMock(return_value=tool_reply('set_activity_intent', intent={'kind': 'idle'}))
         self.mock_client.supports_native_tool_calling = lambda: False
         self.root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_client)
         self.manager = ATTManager(root_ai=self.root_ai, persistence_mode="volatile")

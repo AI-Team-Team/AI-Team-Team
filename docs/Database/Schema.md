@@ -1,10 +1,10 @@
 # Current Database Schema
 
-ATT schema `17` comprises the following 83 declared relational tables.
+ATT schema `18` comprises the following 83 declared relational tables.
 
 The catalogue includes retained core state and all personal-runtime domains, with the most important keys and relationships summarized below.
 
-The complete [SQL reference](Schema.sql) records every declared column, check, foreign-key action, unique key, and index for schema `17`.
+The complete [SQL reference](Schema.sql) records every declared column, check, foreign-key action, unique key, and index for schema `18`.
 
 The [relational constraint reference](Relational_Constraints.md) lists exact primary/unique keys and explains which invariants require graph or domain validation.
 
@@ -130,7 +130,7 @@ Confirmed-unsent claims refund reservations, factual usage settles once, and pot
 | `chat_reminder_previews` | Notice identity, recipient, exact authorized revision, bounded preview, and independent visibility evidence. |
 | `notification_suppression` | Preference identity and owner; exclusive all/Agent/AT source selection, permanent/timed evidence, captured bounds, remainder, and active/expired/removed lifecycle. |
 | `notification_summary_items` | Append-only covering-summary/original-notice association, with unique original-arrival coverage. |
-| `sleep_plans` | Sleep identity and owner; finite admitted duration, captured bounds, nonnegative saved remainder, and lifecycle; at most one active plan per owner. |
+| `sleep_plans` | Sleep identity and owner, finite admitted duration, captured bounds, sampled and paused remainder, and lifecycle. An owner has at most one active plan. |
 | `sleep_conditions` | Sleep-bound authorized Agent/AT message or owned-execution condition with generation and invalidation evidence. |
 
 Presentation claims do not contain read receipts, invitation attitudes, ballots, or attention acknowledgements.
@@ -150,7 +150,7 @@ Summary coverage records which ordinary arrivals a source-and-count summary cove
 | `chat_operations` | Owner/operation key; append-only command, canonical request digest, metadata-only result, optional actual invocation, and receipt time. |
 | `chat_preferences` | Owner identity and independent team/direct detail preferences. |
 | `chat_streams` | Stream identity with exactly one team or direct-relationship owner and next ordering position. |
-| `chat_events` | Event identity and stream; unique sequence, kind, actual actor, and timestamp. |
+| `chat_events` | Event identity and stream plus unique sequence, kind, actual actor, and timestamp. Dissolution events carry a member-access flag and the owned DocLib directory manifest. |
 | `membership_intervals` | Interval identity, team/Agent/stream, join and optional leave events; nonoverlap and at most one open pair. |
 | `chat_messages` | Message identity, stream, author, publication event, actual model invocation or authenticated Host operation, and optional reply source. |
 | `chat_revisions` | Revision identity, message/event, unique positive revision number, immutable Markdown/title, and commit time. |
@@ -176,10 +176,10 @@ Command receipts validate their original authorized references and digest rather
 | --- | --- |
 | `executions` | Execution identity and owner, optional actual invocation, captured scope/generation, tool/effects/contract, origin metadata, source provenance, visibility, state, attention, and uncertainty. |
 | `execution_attempts` | Attempt identity and execution; unique positive attempt index, retry declaration, actual start, dispatch fact, and external-handle evidence. |
-| `execution_payloads` | Protected payload identity and owner/execution; unique input/result kind, immutable content or transient metadata, and digest. |
+| `execution_payloads` | Protected payload identity and owner/execution, with one immutable input and result per execution and a digest. Directory results record which admitted sources supplied the entries. |
 | `execution_observations` | Append-only observation and optional attempt; ordered per-execution index, health, supported evidence, timestamp, and uncertainty. |
 | `execution_controls` | Stop/suspend request identity, authorized requester, operation, acknowledgement, time, and outcome-race evidence. |
-| `tool_cooldowns` | Owner/tool key with eligible fault, accounting mode, deadline or saved remainder, and sample evidence. |
+| `tool_cooldowns` | Owner/tool key with eligible fault, accounting mode, deadline or sampled remainder, and any remaining duration frozen by retirement. |
 
 Execution declarations, authority, confirmed start/finish times, and provenance cannot be rewritten by later deltas.
 

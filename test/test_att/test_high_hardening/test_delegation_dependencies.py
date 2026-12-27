@@ -17,12 +17,14 @@ from ai_team_team import (
 )
 from ai_team_team.core.tool_runtime import ToolExecutor
 
+from test.text_replies import tool_reply
+
 
 class EchoClient:
     async def generate(self, **kwargs):
         if kwargs.get("require_json"):
             return json.dumps({"is_healthy": True, "reason": "Synthetic audit."})
-        return "Action: set_activity_intent(intent={'kind': 'idle'})"
+        return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
     def supports_native_tool_calling(self):
         return False
@@ -41,10 +43,7 @@ class CoordinatedDelegatingClient(EchoClient):
         if self.calls == 1:
             await self.barrier.wait()
             return (
-                "Action: dispatch_subagent(task='Review this task', "
-                "team_purpose='Delegated review', "
-                "member_configs={'Helper1': {}, 'Helper2': {}}, "
-                f"existing_member_ids={[self.target_agent_id]!r})"
+                tool_reply('dispatch_subagent', task='Review this task', team_purpose='Delegated review', member_configs={'Helper1': {}, 'Helper2': {}}, existing_member_ids=[self.target_agent_id])
             )
         return await super().generate(**kwargs)
 

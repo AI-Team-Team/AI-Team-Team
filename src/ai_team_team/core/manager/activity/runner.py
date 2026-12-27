@@ -3,18 +3,17 @@
 import asyncio
 import contextvars
 
-from ai_team_team.core.exceptions import ModelProtocolError, StatePersistenceError, ToolArgumentError
+from ai_team_team.core.exceptions import ModelProtocolError, StatePersistenceError
 from ai_team_team.core.response import InteractionResult, InteractionStatus, ToolResult, ToolResultStatus
 from ai_team_team.core.strategies.provider_frames import _close_interrupted_tool_batch
 from ai_team_team.core.strategies.shared import (
-    _extract_final_answer,
     _privacy_safe_agent_output,
     _redact_private_tool_calls,
     _scrub_private_window_messages,
     _PRIVATE_TOOL_NAMES,
     _is_private_call,
 )
-from ai_team_team.core.text_action import has_text_action, parse_text_action, parse_tool_arguments
+from ai_team_team.core.text_reply import TextAnswer, parse_text_reply
 
 from .tools import ForegroundToolMixin
 from .values import InteractionWakeDeferred, ModelUnavailable, ScopeUnavailable, capture, identifier, scope_fields
@@ -301,64 +300,38 @@ class RunnerMixin(ForegroundToolMixin):
 
     async def text_response(self, session, text, tools, *, scope_lost=False):
         agent = self.require_agent(session.agent_id)
-        has_action = has_text_action(text)
-        action = failure = None
+        try:
+            reply = parse_text_reply(text)
+        except ModelProtocolError as error:
+            self.append(session, {"role": "assistant", "content": "[invalid model reply omitted]"},
+                        capture_content=False)
+            async with self.lock:
+                await self.checkpoint(session, extra=self.presented_claim_records(session))
+            await self.manager.supervisor.observe_model(session, valid=False, error_kind="text_reply_structure")
+            self.append_observation(session, ToolResult(identifier("CALL"), "<reply>", str(error),
+                status=ToolResultStatus.INVALID_ARGUMENTS, error_kind="text_reply_structure"), tools, False)
+            return True
+        answer = isinstance(reply, TextAnswer)
         content = _privacy_safe_agent_output(
-            agent, text, transient_input_presented=session.transient_input_presented
+            agent, reply.content if answer else text, transient_input_presented=session.transient_input_presented
         )
-        if has_action:
-            try:
-                action = parse_text_action(text)
-                args, kwargs = parse_tool_arguments(action.arguments)
-            except ToolArgumentError as error:
-                failure = error
-                content = "[invalid tool action omitted]"
-            else:
-                if _is_private_call(action.name, kwargs, positional=args):
-                    content = "[private tool payload redacted]"
-        self.append(
-            session,
-            {
-                "role": "assistant",
-                "content": content,
-            },
-            capture_content=not has_action,
-        )
+        if not isinstance(reply, TextAnswer) and _is_private_call(reply.name, reply.arguments):
+            content = "[private tool payload redacted]"
+        self.append(session, {"role": "assistant", "content": content}, capture_content=answer)
         async with self.lock:
             await self.checkpoint(session, extra=self.presented_claim_records(session))
-        if not has_action:
-            await self.manager.supervisor.observe_model(session, valid=True)
-            session.answer = _extract_final_answer(text) or text
+        await self.manager.supervisor.observe_model(session, valid=True)
+        if isinstance(reply, TextAnswer):
+            session.answer = reply.content
             self.response_observed(session, answer_ready=True)
             return False
-        if failure is None:
-            session.availability = "waiting_tool"
-            result = ToolResult(identifier("CALL"), action.name,
+        session.availability = "waiting_tool"
+        result = ToolResult(identifier("CALL"), reply.name,
                 "The original AgentTeam scope ended; this call was not executed. Continue in a valid personal scope.",
                 status=ToolResultStatus.DENIED, error_kind="scope_ended") if scope_lost else (
-                await self.execute_batch(
-                    [
-                        self.execute_tool(
-                            session,
-                            action.name,
-                            args,
-                            kwargs,
-                            call_id=identifier("CALL"),
-                            tools=tools,
-                        )
-                    ]
-                )
-            )[0]
-        else:
-            result = ToolResult(
-                identifier("CALL"),
-                action.name if action is not None else "<action>",
-                str(failure),
-                status=ToolResultStatus.INVALID_ARGUMENTS,
-                error_kind="action_parse",
-            )
-        await self.manager.supervisor.observe_model(session, valid=action is not None,
-            error_kind="action_structure" if action is None else None)
+            await self.execute_batch([self.execute_tool(session, reply.name, [], reply.arguments,
+                call_id=identifier("CALL"), tools=tools)])
+        )[0]
         await self.manager.supervisor.observe_tool(session, result)
         self.append_observation(session, result, tools, False)
         session.availability = "ready"

@@ -14,6 +14,8 @@ from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelSt
 
 from ._support import ActivityTestCase, call, idle
 
+from test.text_replies import tool_reply
+
 
 class InstitutionalChatInterleavingTests(ActivityTestCase):
     async def exercise(self, *, native, durable):
@@ -83,7 +85,7 @@ class InstitutionalChatInterleavingTests(ActivityTestCase):
         if native:
             choice = call("submit_governance_choice", {"case_id": case.case_id, "choice": {"approved": True}})
         else:
-            choice = LLMResponse(text=f"Action: submit_governance_choice(case_id={case.case_id!r}, choice={{'approved': True}})")
+            choice = LLMResponse(text=tool_reply('submit_governance_choice', case_id=case.case_id, choice={'approved': True}))
         self.steps(choice, idle(native=native))
         explicit = await self.manager.activate_agent(self.root.agent_id)
         await self.wait(explicit)

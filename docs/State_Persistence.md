@@ -34,7 +34,7 @@ Open Native exchanges are excluded from saved model windows while their issued e
 
 Model requests and quota claims commit before dispatch; sent requests with unknown usage remain conservatively charged after cancellation or recovery.
 
-Explicit saves sample finite sleep, timed suppression, and downtime-excluded cooldown remainders, while restore anchors their remaining durations at restoration start.
+Explicit saves sample running sleep, timed suppression, and tool cooldowns, and restore anchors them at restoration start after applying the configured offline-time policy.
 
 A batched countdown sampler also checkpoints sleep and timed suppression without requiring explicit saves, with scheduling and commit delay included in the sampling error.
 
@@ -183,7 +183,15 @@ This includes generator handlers, concrete clients, tools, auditors, and callbac
 
 ## Restore contract
 
-`load_state(path)` requires the current schema version; old databases are not migrated.
+`load_state(path, *, workspace_root=None)` requires the current schema version.
+
+After successful publication, the Manager settles any accepted work on the former primary and disposes that store before releasing its writer lease.
+
+A restore rejected before publication leaves the original primary and its lease available to the Manager.
+
+An explicit `workspace_root` publishes the checkpoint's DocLibs into the supplied destination and persists that binding with the publication decision.
+
+Use separate managed workspaces when two Managers operate on checkpoints copied from the same runtime.
 
 It reads persisted model aliases before constructing agents.
 
@@ -259,8 +267,8 @@ Position-history prerequisites include the corresponding cooldown records, and s
 
 ## Schema policy
 
-- The current persistence schema version is `17`.
-- Compatibility with schema `16` and earlier SQLite layouts is intentionally unsupported.
+- The current persistence schema version is `18`.
+- Compatibility with schema `17` and earlier SQLite layouts is intentionally unsupported.
 - Create a new database when upgrading.
 
 For current integration examples and public result semantics, see [Quickstart](user/Quickstart.md), [Personal Activity](Personal_Activity.md), [Personal Conversations](Personal_Conversations.md), and [Background Tasks](Background_Tasks.md).

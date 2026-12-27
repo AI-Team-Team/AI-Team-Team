@@ -300,6 +300,34 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
         except (OSError, ValueError) as exc:
             raise ToolBusinessError("Private file listing failed.") from exc
 
+    async def list_personal_file_archives() -> list:
+        """Lists the acting Agent's read-only team DocLib archives."""
+        return att_manager.list_personal_file_archives()
+
+    async def list_archived_library_files(lib_id: str, path: str = "/") -> list:
+        """Lists authorized entries in an Agent's team DocLib archive."""
+        try:
+            return await att_manager.list_archived_library_files(lib_id, path)
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, PermissionError):
+                raise
+            raise ToolBusinessError("The archived directory is unavailable.") from exc
+
+    async def read_archived_library_file(
+        lib_id: str,
+        path: str,
+        start_line: PositiveInt = 1,
+        end_line: Optional[PositiveInt] = None,
+        start_character: PositiveInt = 1,
+        character_count: Optional[PositiveInt] = None,
+        expected_file_version: Optional[str] = None,
+    ) -> FileReadResult:
+        """Reads a token-bounded range from the Agent's team DocLib archives."""
+        with classify_read_errors():
+            return await att_manager.read_archived_library_file(
+                lib_id, path, start_line, end_line, start_character, character_count, expected_file_version,
+            )
+
     async def read_private_file(
         path: str,
         start_line: PositiveInt = 1,
@@ -418,6 +446,9 @@ def build_library_tools(att_manager: Any, caller_node: Any) -> Dict[str, Tool]:
             ) from exc
 
     return {
+        "list_personal_file_archives": BuiltinTool(list_personal_file_archives),
+        "list_archived_library_files": BuiltinTool(list_archived_library_files),
+        "read_archived_library_file": BuiltinTool(read_archived_library_file),
         "create_doc_library": BuiltinTool(
             "create_doc_library",
             "Creates a new document library owned by the caller's team. Arguments: name (str), description (str), is_public (bool)",

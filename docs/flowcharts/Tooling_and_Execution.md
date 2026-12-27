@@ -83,37 +83,43 @@ sequenceDiagram
         LLM-->>Strategy: LLMResponse with structured tool calls
     else Text ReAct protocol
         Strategy->>LLM: generate(prompt, system_instruction with tool schemas, tools=None)
-        LLM-->>Strategy: Text response with Action
-        Strategy->>Strategy: Balanced scanner and literal-only argument parsing
+        LLM-->>Strategy: One JSON reply in the response text
+        Strategy->>Strategy: Validate one JSON tool call or answer
     end
     
     %% Execution and audit
     Note over Strategy,Auditor: Execution and Interception
-    Strategy->>Service: execute(tool_name, arguments, captured scope)
-    Service->>Service: Resolve available tool and validate scope, arguments, binding and resources
+    alt Ordinary answer
+        Strategy->>Strategy: Observe literal answer content
+    else Invalid reply structure
+        Strategy->>Strategy: Record protocol failure and request correction
+    else Structured tool call
+        Strategy->>Service: execute(tool_name, arguments, captured scope)
+        Service->>Service: Resolve available tool and validate scope, arguments, binding and resources
 
-    alt Unavailable, invalid or denied admission
-        Service-->>Strategy: Classified error observation without executing the callable
-    else Valid registered work
-        Service->>Service: Commit execution identity and coordinate resource claims
-        Service->>Executor: execute with captured context and attempt hooks
-        Executor->>Validator: Revalidate signature and strict nested input
-        Validator-->>Executor: validated args and kwargs
-        opt Auditor registered
-            Executor->>Auditor: Pre-execution intercept under invocation ContextVars
-            Auditor-->>Executor: Approval and reason, or failure
+        alt Unavailable, invalid or denied admission
+            Service-->>Strategy: Classified error observation without executing the callable
+        else Valid registered work
+            Service->>Service: Commit execution identity and coordinate resource claims
+            Service->>Executor: execute with captured context and attempt hooks
+            Executor->>Validator: Revalidate signature and strict nested input
+            Validator-->>Executor: validated args and kwargs
+            opt Auditor registered
+                Executor->>Auditor: Pre-execution intercept under invocation ContextVars
+                Auditor-->>Executor: Approval and reason, or failure
+            end
+            alt Auditor denies or fails
+                Executor-->>Service: Denied or internal-error ToolResult
+            else No auditor or approval is literal True
+                Executor->>Service: Revalidate live authority and commit attempt evidence
+                Service-->>Executor: Attempt accepted
+                Executor->>Binding: Invoke under captured scope and resource authority
+                Binding-->>Executor: Value or typed tool exception
+                Executor-->>Service: Classified ToolResult
+            end
+            Service->>Service: Accept factual outcome and protected result
+            Service-->>Strategy: Committed foreground observation
         end
-        alt Auditor denies or fails
-            Executor-->>Service: Denied or internal-error ToolResult
-        else No auditor or approval is literal True
-            Executor->>Service: Revalidate live authority and commit attempt evidence
-            Service-->>Executor: Attempt accepted
-            Executor->>Binding: Invoke under captured scope and resource authority
-            Binding-->>Executor: Value or typed tool exception
-            Executor-->>Service: Classified ToolResult
-        end
-        Service->>Service: Accept factual outcome and protected result
-        Service-->>Strategy: Committed foreground observation
     end
 ```
 
@@ -127,13 +133,17 @@ flowchart TD
     Context --> Request["Persist provider request and reserve shared quota"]
     Request --> Provider["Bounded provider call"]
     Provider --> Mode{"Response protocol"}
-    Mode -- "Text" --> Parse["Balanced Action and literal-only argument parser"]
-    Mode -- "Native" --> Calls["Validated unique structured calls"]
-    Parse --> Execute["Common resource admission, auditor and ToolExecutor"]
-    Calls --> Execute
+    Mode -- "Text" --> Parse{"Validate one JSON reply"}
+    Mode -- "Native" --> Calls{"Validate provider response"}
+    Parse -- "tool_call" --> Execute["Common resource admission, auditor and ToolExecutor"]
+    Calls -- "Tool calls" --> Execute
     Execute --> Observation["Typed observations and factual execution receipts"]
     Observation --> Checkpoint["Commit sanitized window, Journal sources and notice claims"]
-    Mode -- "Ordinary answer" --> Answer["Observe answer, no implicit publication or stop"]
+    Parse -- "answer" --> Answer["Observe literal answer content"]
+    Calls -- "Ordinary answer" --> Answer
+    Parse -- "Invalid reply" --> ProtocolError["Record protocol failure and feedback"]
+    Calls -- "Invalid reply" --> ProtocolError
+    ProtocolError --> Checkpoint
     Answer --> Checkpoint
     Checkpoint --> Intent{"Explicit intent or fairness boundary?"}
     Intent -- "Continue" --> Person

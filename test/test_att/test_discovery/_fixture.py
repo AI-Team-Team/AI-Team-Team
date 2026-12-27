@@ -6,6 +6,8 @@ import tempfile
 
 from ai_team_team import ATTConfig, ATTManager, Agent, LLMResponse, ToolCall
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class CaptureClient:
     def __init__(self):
@@ -29,8 +31,8 @@ class CaptureClient:
             return json.dumps({"is_healthy": True, "reason": "Synthetic audit."})
         if "Activity continues by default." in (system_instruction or ""):
             return (LLMResponse(tool_calls=[ToolCall("choose-idle", "set_activity_intent", {"intent": {"kind": "idle"}})])
-                    if kwargs.get("tools") else LLMResponse(text="Action: set_activity_intent(intent={'kind': 'idle'})"))
-        return LLMResponse(text="Final Answer: Completed the ordinary interaction.")
+                    if kwargs.get("tools") else LLMResponse(text=tool_reply('set_activity_intent', intent={'kind': 'idle'})))
+        return LLMResponse(text=answer_reply('Completed the ordinary interaction.'))
 
 
 class DiscoveryFixture:

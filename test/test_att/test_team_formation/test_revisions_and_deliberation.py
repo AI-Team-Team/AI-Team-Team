@@ -17,6 +17,8 @@ from ai_team_team import (
     UnanimousAcceptanceAction,
 )
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class DraftClient:
     def __init__(self):
@@ -30,8 +32,8 @@ class DraftClient:
         if require_json:
             return '{"is_healthy":true,"reason":"Synthetic audit."}'
         if "Activity continues by default." in (kwargs.get("system_instruction") or ""):
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
-        return "Final Answer: Advisory formation design."
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
+        return answer_reply('Advisory formation design.')
 
     def supports_native_tool_calling(self):
         return False

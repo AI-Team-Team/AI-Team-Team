@@ -107,6 +107,8 @@ class RecoveryTests(ActivityTestCase):
 
     async def test_timed_suppression_and_sleep_exclude_offline_time_and_keep_source_unread(self):
         await self.durable()
+        self.manager.config.activity.sleep_downtime = "exclude"
+        self.manager.config.activity.suppression_downtime = "exclude"
         preference = await self.manager.set_notification_suppression(
             SuppressionPreference(scope="all", countdown=WakeDuration(minutes=5)), actor=self.root)
         self.steps(call("set_activity_intent", {"intent": {"kind": "sleep", "countdown": {"minutes": 10}}}))

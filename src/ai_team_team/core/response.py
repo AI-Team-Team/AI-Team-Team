@@ -125,6 +125,7 @@ class ToolResult:
         self._background_handle = False
         self._transient = False
         self._execution_id = None
+        self._directory_source_indices: tuple[int, ...] | None = None
 
     @property
     def failed(self) -> bool:

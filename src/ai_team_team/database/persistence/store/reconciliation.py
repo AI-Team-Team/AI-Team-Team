@@ -9,7 +9,7 @@ from sqlalchemy import select, text
 
 from ai_team_team.core.exceptions import StateRestoreError
 from ai_team_team.database.models import ACTIVITY_TABLES, AgentModel, LibraryModel, ManagerConfigModel
-from ai_team_team.database.persistence.constants import AGENT_DELETION_INTENT_KEY
+from ai_team_team.database.persistence.constants import AGENT_DELETION_INTENT_KEY, RESTORE_PUBLICATION_INTENT_KEY
 from ai_team_team.database.persistence.publication import PublicationJournal
 from ai_team_team.database.persistence.lease import WriterLease
 
@@ -48,27 +48,78 @@ def _deletion_intent(row):
     return publication_id, agent_id, root
 
 
-def reconcile_publication(store, *, allow_foreign_journal=False):
+def record_restore_publication_intent(store, publication_id, root):
+    """Locate a relocation before it creates staging files or a namespace journal."""
+    with store.session_factory.begin() as session:
+        store._begin_write(session)
+        if session.get(ManagerConfigModel, RESTORE_PUBLICATION_INTENT_KEY) is not None:
+            raise StateRestoreError("An earlier relocation requires recovery.")
+        session.add(ManagerConfigModel(config_key=RESTORE_PUBLICATION_INTENT_KEY, config_value=json.dumps({
+            "publication_id": publication_id, "root": str(root),
+        })))
+
+
+def clear_restore_publication_intent(store, publication_id):
+    with store.session_factory.begin() as session:
+        store._begin_write(session)
+        row = session.get(ManagerConfigModel, RESTORE_PUBLICATION_INTENT_KEY)
+        if row is None or _restore_intent(row)[0] != publication_id:
+            raise StateRestoreError("Relocation lost its checkpoint intent.")
+        session.delete(row)
+
+
+def _restore_intent(row):
+    try:
+        data = json.loads(row.config_value)
+        publication_id = data["publication_id"]
+        root = Path(data["root"])
+        if (set(data) != {"publication_id", "root"} or uuid.UUID(publication_id).hex != publication_id
+                or not root.is_absolute() or root.name != ".att_doc_libs" or root != root.resolve()):
+            raise ValueError("Invalid relocation identity or namespace.")
+    except (KeyError, TypeError, ValueError, AttributeError, OSError, RuntimeError) as error:
+        raise StateRestoreError("Invalid checkpoint intent for relocation.") from error
+    return publication_id, root
+
+
+def reconcile_publication(store, *, allow_foreign_journal=False, workspace_root=None):
     with store.session_factory() as session:
         from .records import validate_database
         validate_database(session)
         deletion = session.get(ManagerConfigModel, AGENT_DELETION_INTENT_KEY)
         if deletion is not None:
             _reconcile_recorded_deletion(store, session, deletion)
+        restore = session.get(ManagerConfigModel, RESTORE_PUBLICATION_INTENT_KEY)
+        if restore is not None:
+            _reconcile_recorded_restore(store, session, restore)
         config = session.get(ManagerConfigModel, "att_config")
         if config is None:
             return
-        root = Path(json.loads(config.config_value)["workspace_root"]).resolve() / ".att_doc_libs"
-        if root.is_symlink():
-            raise StateRestoreError("A publication cannot use a symbolic managed root.")
-        if not (root / ".att-publication.json").exists():
+        original = Path(json.loads(config.config_value)["workspace_root"]).resolve() / ".att_doc_libs"
+        destination = Path(workspace_root).resolve() / ".att_doc_libs" if workspace_root is not None else original
+        if original != destination:
+            _reconcile_root(store, session, original, allow_foreign_journal=True)
+        _reconcile_root(store, session, destination, allow_foreign_journal=allow_foreign_journal)
+
+
+def _reconcile_root(store, session, root, *, allow_foreign_journal):
+    if root.is_symlink():
+        raise StateRestoreError("A publication cannot use a symbolic managed root.")
+    if not (root / ".att-publication.json").exists():
+        return
+    if allow_foreign_journal:
+        journal = PublicationJournal.open(root)
+        if journal is None or _foreign_journal(store, journal):
             return
-        if allow_foreign_journal:
-            journal = PublicationJournal.open(root)
-            if journal is None or _foreign_journal(store, journal):
-                return
-        with WriterLease(str(root / ".att-publication")) as lease:
-            _reconcile_journal(store, session, root, lease, allow_foreign_journal=allow_foreign_journal)
+    with WriterLease(str(root / ".att-publication")) as lease:
+        journal = PublicationJournal.open(root, lease=lease)
+        if journal is not None:
+            if not _foreign_journal(store, journal):
+                _reconcile_journal(store, session, journal)
+            elif not allow_foreign_journal:
+                raise StateRestoreError("The managed root has a publication belonging to another state database.")
+    # Read-only reconciliation also enters a SQLite transaction. Finish it
+    # before considering a second, explicitly selected managed workspace.
+    session.rollback()
 
 
 def _foreign_journal(store, journal):
@@ -118,14 +169,30 @@ def _reconcile_agent_deletion(session, journal):
     journal.finish()
 
 
-def _reconcile_journal(store, session, root, lease, *, allow_foreign_journal=False):
-    journal = PublicationJournal.open(root, lease=lease)
-    if journal is None:
-        return
-    if _foreign_journal(store, journal):
-        if allow_foreign_journal:
-            return
-        raise StateRestoreError("The managed root has a publication belonging to another state database.")
+def _reconcile_recorded_restore(store, session, intent):
+    publication_id, root = _restore_intent(intent)
+    if not root.is_dir():
+        raise StateRestoreError("The relocation namespace is missing.")
+    table = ACTIVITY_TABLES["publication_manifests"]
+    with WriterLease(str(root / ".att-publication")) as lease:
+        journal = PublicationJournal.open(root, lease=lease)
+        relocation = PublicationJournal(root, publication_id)
+        if journal is not None and journal.publication_id == publication_id:
+            if (journal.deleted_agent_id is not None or journal.database_path is None or _foreign_journal(store, journal)
+                    or any(entry["staged"] is not None and Path(entry["staged"]).parent !=
+                           relocation.restore_staging_root / ".att_doc_libs" for entry in journal.entries)):
+                raise StateRestoreError("The relocation journal disagrees with its checkpoint intent.")
+            _reconcile_journal(store, session, journal)
+        else:
+            status = session.execute(select(table.c.status).where(table.c.publication_id == publication_id)).scalar_one_or_none()
+            if status == "prepared" or (journal is not None and not _foreign_journal(store, journal)):
+                raise StateRestoreError("The relocation is missing its expected publication journal.")
+        relocation.discard_restore_staging()
+        session.delete(intent)
+        session.commit()
+
+
+def _reconcile_journal(store, session, journal):
     store._begin_write(session)
     if journal.deleted_agent_id is not None:
         _reconcile_agent_deletion(session, journal)

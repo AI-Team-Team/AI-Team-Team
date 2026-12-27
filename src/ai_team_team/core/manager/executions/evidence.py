@@ -63,6 +63,8 @@ class EvidenceMixin:
             body = "Personal chat content is delivered through its read checkpoint."
         content = {"status": result.status.value, "content": body,
                    "error_kind": result.error_kind, "attempts": result.attempts, "transient": transient}
+        if result._directory_source_indices is not None and not result.failed:
+            content["directory_source_indices"] = result._directory_source_indices
         return content, await asyncio.to_thread(digest, content)
 
     def result_payload(self, execution_id, owner, prepared):

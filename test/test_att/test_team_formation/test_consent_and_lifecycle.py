@@ -18,14 +18,16 @@ from ai_team_team.core.exceptions import ToolPermissionError
 from ai_team_team.tool import get_default_tools
 from test.governance_client import settle_governance_activity
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class EchoClient:
     async def generate(self, prompt, require_json=False, **kwargs):
         if require_json:
             return json.dumps({"is_healthy": True, "reason": "Synthetic audit."})
         if "Activity continues by default." in (kwargs.get("system_instruction") or ""):
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
-        return "Final Answer: completed"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
+        return answer_reply('completed')
 
     def supports_native_tool_calling(self):
         return False

@@ -11,6 +11,7 @@ from ai_team_team.core.strategies.shared import (
     _record_tool_result,
 )
 from ai_team_team.tool import render_tool_prompt
+from ai_team_team.core.text_reply import TEXT_REPLY_FORMAT
 
 from .values import PendingObservation, scope_fields
 
@@ -122,8 +123,7 @@ class ContextMixin:
                 )
             )
             parts.append(
-                "Use exactly one Action: tool_name(<safe literal arguments>) or an XML action when calling a tool. "
-                "An ordinary answer, including Final Answer, does not end continuing activity; use the idle control deliberately."
+                TEXT_REPLY_FORMAT + " An answer returns its content while activity continues. Use the idle control deliberately."
             )
         return "\n\n".join(part for part in parts if part)
 

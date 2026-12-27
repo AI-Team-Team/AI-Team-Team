@@ -106,7 +106,8 @@ class MembershipValidationTests(unittest.IsolatedAsyncioTestCase):
         stream = next(row for row in manager._records.snapshot() if row.table_name == "chat_streams" and row.values["team_id"] == team.team_id)
         intervals = [row for row in manager._records.snapshot() if row.table_name == "membership_intervals" and row.values["team_id"] == team.team_id]
         dissolve = record("chat_events", event_id="dissolve", stream_id=stream.values["stream_id"],
-                          sequence=stream.values["next_position"], event_kind="dissolve", created_at=2.0)
+                          sequence=stream.values["next_position"], event_kind="dissolve", created_at=2.0,
+                          doclib_archive={"member_access": True, "directories": {team.doc_library.lib_id: []}})
         closed = []
         for previous in intervals:
             values = thaw(previous.values)
@@ -125,6 +126,8 @@ class MembershipValidationTests(unittest.IsolatedAsyncioTestCase):
                 session.execute(text("PRAGMA defer_foreign_keys=ON"))
                 session.execute(text("DELETE FROM team_members WHERE team_id=:id"), {"id": team.team_id})
                 session.execute(text("UPDATE teams SET lifecycle_state='dissolved' WHERE team_id=:id"), {"id": team.team_id})
+                session.execute(text("UPDATE libraries SET lifecycle_state='archived', is_public_visible=0 WHERE owner_team_id=:id"),
+                                {"id": team.team_id})
                 write_records(session, (dissolve, *closed, DomainRecord.capture("chat_streams", values)))
                 validate_database(session)
                 session.commit()

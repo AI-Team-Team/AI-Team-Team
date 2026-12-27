@@ -5,7 +5,11 @@ import json
 import os
 import shutil
 import tempfile
+import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from ai_team_team.database.persistence.publication import PublicationJournal
 
 from ...agent import Agent
 from ...config import ATTConfig
@@ -63,7 +67,7 @@ class RestoreTransactionMixin:
         ):
             raise StateRestoreError("Cannot restore state while a personal governance operation is active.")
 
-    async def _apply_state_snapshot(self, state: Dict[str, Any]) -> None:
+    async def _apply_state_snapshot(self, state: Dict[str, Any], *, workspace_root: str | None = None) -> None:
         """Stages, validates, and atomically publishes a restored state."""
         manager = self.manager
         from ..facade import ATTManager
@@ -71,6 +75,8 @@ class RestoreTransactionMixin:
         self.assert_restore_ready()
         try:
             target_config = await asyncio.to_thread(manager._validate_state_snapshot, state)
+            if workspace_root is not None:
+                target_config.workspace_root = workspace_root
             if target_config.episodic_memory.enabled:
                 manager._memory._require_fts5()
             destination = getattr(manager, "_restore_source_path", None) or manager.db_path
@@ -89,7 +95,16 @@ class RestoreTransactionMixin:
         if os.path.lexists(managed_root) and os.path.islink(managed_root):
             raise StateRestoreError("The managed DocLib root cannot be a symbolic link.")
         os.makedirs(managed_root, exist_ok=True)
-        staging_workspace = tempfile.mkdtemp(prefix=".att-restore-", dir=managed_root)
+        saved_workspace = Path(json.loads(state["configs"]["att_config"])["workspace_root"]).resolve()
+        relocation = None
+        if destination and Path(workspace) != saved_workspace:
+            relocation = PublicationJournal(managed_root, uuid.uuid4().hex)
+            relocation.database_path = str(Path(destination).resolve())
+            staging_workspace = str(relocation.restore_staging_root)
+        else:
+            staging_workspace = tempfile.mkdtemp(prefix=".att-restore-", dir=managed_root)
+        relocation_recorded = False
+        namespace_settled = False
         previous_journal = getattr(manager, "_publication_journal", None)
         staged = None
         published: List[Tuple[str, Optional[str]]] = []
@@ -98,6 +113,15 @@ class RestoreTransactionMixin:
         committed = False
         manifest = None
         try:
+            if relocation is not None:
+                await asyncio.to_thread(relocation.reserve_namespace)
+                if os.path.lexists(staging_workspace):
+                    raise StateRestoreError("Relocation staging is already occupied.")
+                await manager._persistence.record_restore_publication_intent(
+                    destination, relocation.publication_id, relocation.root,
+                )
+                relocation_recorded = True
+                await asyncio.to_thread(os.mkdir, staging_workspace, 0o700)
             staged_state = await asyncio.to_thread(
                 lambda: json.loads(json.dumps({key: value for key, value in state.items() if key != "records"}))
             )
@@ -140,7 +164,7 @@ class RestoreTransactionMixin:
             if not manager._resources.blocked:
                 manager._resources.begin_publication()
             publication_gate = True
-            manifest = await prepare_manifest(manager, staged, managed_root, state)
+            manifest = await prepare_manifest(manager, staged, managed_root, state, relocation)
             published = await asyncio.to_thread(manager._publish_staged_libraries,
                 staged.libraries,
                 managed_root,
@@ -156,7 +180,7 @@ class RestoreTransactionMixin:
             committed = True
             settle_previous()
             await asyncio.to_thread(manager._discard_library_backups, published, journal=manager._publication_journal)
-            published = []
+            namespace_settled = True
         except BaseException as exc:
             if committed:
                 manager._emit_callback("on_system_event", "publication_cleanup_pending", {"publication_id": manifest.values["publication_id"]})
@@ -175,6 +199,7 @@ class RestoreTransactionMixin:
                 except BaseException as rollback_error:
                     manager._resources._closed = True
                     raise StateRestoreError("Publication rollback failed; managed resources remain fenced.") from rollback_error
+            namespace_settled = True
             if isinstance(exc, (StateRestoreError, asyncio.CancelledError)):
                 raise
             raise StateRestoreError(f"State restoration failed before commit: {exc}") from exc
@@ -182,6 +207,8 @@ class RestoreTransactionMixin:
             journal = getattr(manager, "_publication_journal", None)
             if journal is not None and journal is not previous_journal:
                 journal.release()
+            elif relocation is not None:
+                relocation.release()
             manager._publication_annotations = (), ()
             manager._publication_recovery_delta = {}
             if publication_gate:
@@ -193,4 +220,13 @@ class RestoreTransactionMixin:
                 })
             if staged is not None and not staged_closed:
                 await asyncio.shield(staged._persistence.close())
-            await asyncio.to_thread(shutil.rmtree, staging_workspace, ignore_errors=True)
+            if relocation_recorded and namespace_settled:
+                try:
+                    await asyncio.to_thread(relocation.discard_restore_staging)
+                    await manager._persistence.clear_restore_publication_intent(destination, relocation.publication_id)
+                except Exception as error:
+                    manager._emit_callback("on_system_event", "publication_cleanup_pending", {
+                        "publication_id": relocation.publication_id, "error_type": type(error).__name__,
+                    })
+            elif relocation is None:
+                await asyncio.to_thread(shutil.rmtree, staging_workspace, ignore_errors=True)

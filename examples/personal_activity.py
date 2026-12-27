@@ -37,12 +37,13 @@ class DemoClient:
         if require_json:
             raise ValueError("This demo does not provide optional memory-indexing responses.")
         if self.answer and self.calls == 1:
-            return LLMResponse(text="Final Answer: The demo received its instruction.")
+            return LLMResponse(text=json.dumps({"type": "answer", "content": "The demo received its instruction."}))
         if self.native:
             return LLMResponse(tool_calls=[
                 ToolCall(f"idle-{self.calls}", "set_activity_intent", {"intent": {"kind": "idle"}})
             ])
-        return LLMResponse(text="Action: set_activity_intent(intent={'kind': 'idle'})")
+        return LLMResponse(text=json.dumps({"type": "tool_call", "name": "set_activity_intent",
+                                            "arguments": {"intent": {"kind": "idle"}}}))
 
 
 async def run_demo(workspace: Path, *, native: bool = True) -> dict[str, Any]:

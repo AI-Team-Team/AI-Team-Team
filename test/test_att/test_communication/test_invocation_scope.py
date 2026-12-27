@@ -6,6 +6,8 @@ import unittest
 
 from ai_team_team import ATTConfig, ATTManager, Agent, LLMResponse
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class ScriptedPeerClient:
     def __init__(self, responses=None):
@@ -24,7 +26,7 @@ class ScriptedPeerClient:
         response = (
             self.responses.pop(0)
             if self.responses
-            else "Action: set_activity_intent(intent={'kind': 'idle'})"
+            else tool_reply('set_activity_intent', intent={'kind': 'idle'})
         )
         return LLMResponse(text=response)
 
@@ -68,10 +70,9 @@ class TestPeerInvocationScope(unittest.IsolatedAsyncioTestCase):
         for message in messages:
             messenger_client.responses.extend(
                 [
-                    "Action: send_peer_message("
-                    f"team_id={recipient.team_id!r}, message={message!r})",
-                    "Final Answer: done",
-                    "Action: set_activity_intent(intent={\'kind\': \'idle\'})",
+                    tool_reply('send_peer_message', team_id=recipient.team_id, message=message),
+                    answer_reply('done'),
+                    tool_reply('set_activity_intent', intent={'kind': 'idle'}),
                 ]
             )
 

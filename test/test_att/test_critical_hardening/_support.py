@@ -17,6 +17,8 @@ from ai_team_team.core.response import LLMResponse
 from ai_team_team.core.utils import generate_with_retry
 from ai_team_team.tool import get_default_tools
 
+from test.text_replies import answer_reply
+
 
 class SimpleClient:
     """Minimal client used by critical hardening tests."""
@@ -29,7 +31,7 @@ class SimpleClient:
         require_json=False,
         **kwargs,
     ):
-        return "Final Answer: complete"
+        return answer_reply('complete')
 
 
 class CriticalHardeningTestCase(unittest.IsolatedAsyncioTestCase):

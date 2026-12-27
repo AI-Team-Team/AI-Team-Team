@@ -7,11 +7,13 @@ from test.test_att.test_runtime_contracts._fixtures import ModelStep, ScriptedMo
 
 from ._support import BackgroundTestCase
 
+from test.text_replies import answer_reply
+
 
 class InvocationResourceBoundaryTests(BackgroundTestCase):
     async def test_source_free_control_preserves_nested_institutional_tool_execution(self):
         client = ScriptedModelClient(ModelStep(call("write_private_file", {
-            "path": "notes.txt", "content": "NESTED_PERSONAL_ARTIFACT"})), ModelStep("Final Answer: Written."), ModelStep(idle()))
+            "path": "notes.txt", "content": "NESTED_PERSONAL_ARTIFACT"})), ModelStep(answer_reply('Written.')), ModelStep(idle()))
         self.manager.register_llm_client("nested", client)
         other = Agent("Nested", "Researcher", client)
         self.manager.register_agent(other)

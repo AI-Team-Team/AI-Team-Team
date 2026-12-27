@@ -14,6 +14,8 @@ Agents and AgentTeams establish, change, and end relationships through explicit 
 
 Many thanks to Gemini, GPT and Qwen for their help!
 
+🎄 **Merry Christmas!**
+
 > [!NOTE]
 > ATT is under active development, so public APIs and persistence schemas may change as the organizational model is refined.
 >
@@ -150,7 +152,7 @@ Durable sessions require an explicit database path; the Host may explicitly choo
 
 The current [personal activity](docs/Personal_Activity.md), [conversation](docs/Personal_Conversations.md), and [background-task](docs/Background_Tasks.md) guides describe these implemented contracts.
 
-[Persistence and recovery](docs/State_Persistence.md) use incompatible schema 17, exact commit receipts, validated publication, and stale-worker fencing.
+[Persistence and recovery](docs/State_Persistence.md) use incompatible schema 18, exact commit receipts, validated publication, and stale-worker fencing.
 
 The [autonomous Agent runtime architecture](docs/Autonomous_Agent_Runtime_Architecture/Concurrency_and_Observers.md) explains these coordination boundaries, and the [historical archive](docs_archive/README.md) retains the original development records.
 
@@ -188,7 +190,7 @@ Provider credentials and SDK integrations remain host-owned, while ATT accepts m
 
 The framework exposes provider-neutral `Tool` objects with JSON Schemas, validates arguments before execution, and lets provider adapters translate those definitions into their native structured-tool format.
 
-When native tool calling is unavailable, Text ReAct uses a balanced scanner and literal-only argument parser rather than evaluating generated Python expressions.
+Text ReAct uses one validated JSON reply for a tool call or ordinary answer.
 
 Configured hard model quotas atomically reserve the estimated prompt and configured maximum output capacity before dispatch, include system instructions and complete tool definitions in that estimate, and settle the reservation from reported or estimated actual usage.
 
@@ -244,7 +246,7 @@ ATT represents dynamic multi-agent topologies as recursive lineages with explici
 ### 🧠 ReAct Loops & Execution Engine
 
 * **Continuing Personal Activity**: Uses one common model/tool mechanism per person, bounded requests, fair technical checkpoints, and explicit idle or finite sleep controls.
-* **Strict Balanced Action Parser**: A character-level scanner handles nested delimiters, quotes, triple quotes, escapes, multiline input, Markdown fences, and Unicode before literal-only argument parsing; malformed or unquoted expressions never execute a tool.
+* **Structured JSON Text ReAct** validates one complete reply before dispatch, and preserves Markdown, tool examples, and Unicode as literal answer content.
 * **[Bounded Working Context](docs/State_Persistence.md)**: Compacts the model window into derived history references without a separate summary model call, while retaining the complete sanitized personal Journal.
 * **[Optional Selective Episodic Memory](docs/Selective_Episodic_Memory.md)**: When explicitly enabled, records one deterministic Agent-owned segment per committed personal invocation boundary, queues isolated retrieval-metadata indexing in the background, and lets only that Agent search or temporarily recall its own Memory Cards through token-bounded, gap-free continuation coordinates.
 * **[LLM Adapter Architecture](docs/Tool_System.md)**: Accepts synchronous or asynchronous handlers returning `str`, `dict`, or `LLMResponse` and normalizes supported results into provider-neutral response and tool-call values.

@@ -1,6 +1,7 @@
 """Read-only checkpoint preflight and cancellation-safe reconciliation."""
 
 import asyncio
+import json
 import sqlite3
 import threading
 import unittest
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ai_team_team import Agent, DatabaseOwnershipError, StateRestoreError
+from ai_team_team.database.persistence.constants import RESTORE_PUBLICATION_INTENT_KEY
 from ai_team_team.database.persistence.lease import WriterLease
 from ai_team_team.database.persistence.store import DatabaseStore
 from test.test_att.test_runtime_contracts._fixtures import ScriptedModelClient
@@ -214,6 +216,27 @@ class RestoreReadBoundaryTests(unittest.IsolatedAsyncioTestCase):
         await manager.close()
         with closing(sqlite3.connect(primary)) as database:
             self.assertEqual(database.execute("SELECT content FROM doc_lib_files").fetchall(), [("primary after rollback",)])
+
+    async def test_failed_relocated_install_restores_the_checkpoint_workspace_binding(self):
+        manager, primary, _ = make_manager(self)
+        source = str(Path(primary).with_name("relocation.sqlite"))
+        destination = str(Path(primary).with_name("relocated-workspace"))
+        original = manager.config.workspace_root
+        await manager.save_state()
+        await manager.save_state(source)
+        with patch("ai_team_team.core.manager.restore.transaction.install_runtime", side_effect=ValueError("Rejected install")):
+            with self.assertRaisesRegex(StateRestoreError, "Rejected install"):
+                await manager.load_state(source, workspace_root=destination)
+        self.assertEqual(manager.db_path, primary)
+        self.assertEqual(manager.config.workspace_root, original)
+        with self.assertRaises(DatabaseOwnershipError):
+            WriterLease(primary)
+        with WriterLease(source), closing(sqlite3.connect(source)) as connection:
+            config, = connection.execute("SELECT config_value FROM manager_config WHERE config_key='att_config'").fetchone()
+            self.assertEqual(json.loads(config)["workspace_root"], original)
+            self.assertIsNone(connection.execute("SELECT 1 FROM manager_config WHERE config_key=?",
+                                                 (RESTORE_PUBLICATION_INTENT_KEY,)).fetchone())
+        self.assertFalse((Path(destination) / ".att_doc_libs" / manager.root_ai.private_doc_library_id).exists())
 
     async def test_reconciliation_failure_is_not_hidden_by_caller_cancellation(self):
         await self._cancel_reconciliation_read(fail=True)

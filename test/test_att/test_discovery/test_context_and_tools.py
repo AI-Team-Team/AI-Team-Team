@@ -17,6 +17,8 @@ from test.governance_client import settle_governance_activity
 
 from ._fixture import DiscoveryFixture
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class DiscoveryContextTests(DiscoveryFixture, unittest.IsolatedAsyncioTestCase):
     async def test_text_native_and_personal_contexts_keep_identity_without_global_injection(self):
@@ -77,13 +79,13 @@ class DiscoveryContextTests(DiscoveryFixture, unittest.IsolatedAsyncioTestCase):
                             ]
                         )
                     return LLMResponse(
-                        text="Action: search_entities(keywords=['DATABASE'], entity_type='agent')"
+                        text=tool_reply('search_entities', keywords=['DATABASE'], entity_type='agent')
                     )
                 if turn_calls == 2:
-                    return LLMResponse(text="Final Answer: I found a possible collaborator.")
+                    return LLMResponse(text=answer_reply('I found a possible collaborator.'))
                 if mode == "native":
                     return LLMResponse(tool_calls=[ToolCall("idle", "set_activity_intent", {"intent": {"kind": "idle"}})])
-                return LLMResponse(text="Action: set_activity_intent(intent={'kind': 'idle'})")
+                return LLMResponse(text=tool_reply('set_activity_intent', intent={'kind': 'idle'}))
 
             self.client.response = response
             start = len(self.client.calls)

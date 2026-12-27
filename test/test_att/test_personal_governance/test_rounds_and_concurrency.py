@@ -13,6 +13,8 @@ from ai_team_team import (
 from test.governance_client import PersonalGovernanceClient, settle_governance_activity
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, LogicalClock
 
+from test.text_replies import tool_reply
+
 
 class GovernanceCaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -178,7 +180,7 @@ class GovernanceCaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("My own mission.", system_instruction)
             await asyncio.sleep(0.02)
             active -= 1
-            return "Action: set_activity_intent(intent={\'kind\': \'idle\'})"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         self.client.generate = generate
         await asyncio.gather(

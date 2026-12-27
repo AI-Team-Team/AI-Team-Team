@@ -1,6 +1,7 @@
 """Durable publication decisions and deterministic interruption annotations."""
 
 import asyncio
+import json
 import time
 import uuid
 
@@ -10,10 +11,11 @@ from ai_team_team.database.persistence.receipts import settle_commit
 from .recovery import derive_recovery
 
 
-async def prepare_manifest(manager, staged, managed_root, state):
-    identifier = uuid.uuid4().hex
-    journal = PublicationJournal(managed_root, identifier)
-    journal.database_path = getattr(manager, "_restore_source_path", None) or manager.db_path
+async def prepare_manifest(manager, staged, managed_root, state, journal=None):
+    if journal is None:
+        journal = PublicationJournal(managed_root, uuid.uuid4().hex)
+        journal.database_path = getattr(manager, "_restore_source_path", None) or manager.db_path
+    identifier = journal.publication_id
     manager._publication_journal = journal
     entries = await asyncio.to_thread(journal.prepare, staged.libraries, manager.libraries)
     generation = max(manager._resources.generation,
@@ -35,7 +37,10 @@ async def prepare_manifest(manager, staged, managed_root, state):
     staged._recovery_plan = plan
     from .preparation import prepare_domain_recovery
     delta = await prepare_domain_recovery(manager, staged, state, annotations, events,
-        restoration_start=getattr(manager, "_restoration_start", manager._activity.clock.monotonic()))
+        restoration_start=getattr(manager, "_restoration_start", manager._activity.clock.monotonic()),
+        restoration_wall=getattr(manager, "_restoration_wall", manager._activity.clock.wall_time()))
+    if staged.config.workspace_root != json.loads(state["configs"]["att_config"])["workspace_root"]:
+        delta["configs"] = {"att_config": staged.config.to_dict()}
     path = getattr(manager, "_restore_source_path", None) or manager.db_path
     before = await manager._persistence.capture_recovery_images(path, delta) if path else []
     manifest = DomainRecord.capture("publication_manifests", {**thaw(manifest.values), "recovery_before": before})
@@ -51,7 +56,8 @@ async def commit_manifest(manager, manifest, *, annotations=(), events=(), rollb
         delta = getattr(manager, "_publication_recovery_delta", {}) if manifest.values["status"] == "published" else {}
         snapshot = {"full": False, "state_version": max(1, manager._state_version),
                     **delta,
-                    "configs": {"publication_generation": manifest.values["target_generation"]} if manifest.values["status"] == "published" else None,
+                    "configs": {**delta.get("configs", {}), "publication_generation": manifest.values["target_generation"]}
+                    if manifest.values["status"] == "published" else None,
                     "records": (manifest, *delta.get("records", ()), *annotations), "memory_events": delta.get("memory_events", events),
                     "_publication_rollback": manifest.values["publication_id"] if rollback else None,
                     "_publication_operation": True}

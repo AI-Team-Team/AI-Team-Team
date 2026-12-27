@@ -71,23 +71,28 @@ class PersistenceCoordinator:
     def _using_store(self, path):
         return path in (self._active_path, self._pending_path) or path in self._store_calls
 
-    async def release_restore_source(self, db_path: str) -> None:
-        """Release a lease acquired solely for a rejected restore."""
+    async def release_checkpoint(self, db_path: str) -> None:
+        """Fence new submissions and dispose a checkpoint after accepted work."""
         path = str(Path(db_path).resolve())
         with self._lock:
-            if self._using_store(path):
-                raise StatePersistenceError("Cannot release a checkpoint while its store is in use.")
-            lease = self._leases[path]
-            store = self._stores.get(path)
+            if path not in self._leases:
+                return
+            if path in self._releasing_paths:
+                raise DatabaseOwnershipError("This checkpoint's writer lease is being released.")
             self._releasing_paths.add(path)
+            writes = tuple(completion for destination, completion in (
+                (self._active_path, self._active_completion),
+                (self._pending_path, self._pending_completion),
+            ) if destination == path and completion is not None)
 
         def dispose():
             try:
                 try:
+                    store = self._stores.get(path)
                     if store is not None:
                         store.close()
                 finally:
-                    lease.close()
+                    self._leases[path].close()
             finally:
                 with self._lock:
                     self._leases.pop(path)
@@ -95,7 +100,14 @@ class PersistenceCoordinator:
                     self._prepared_paths.discard(path)
                     self._releasing_paths.remove(path)
 
-        await settle_commit(asyncio.wrap_future(self._executor.submit(dispose)))
+        async def drain_and_dispose():
+            if writes:
+                # The pending delta is submitted by the active write's
+                # completion. Store calls are already queued on this executor.
+                await asyncio.gather(*(asyncio.wrap_future(write) for write in writes), return_exceptions=True)
+            await asyncio.wrap_future(self._executor.submit(dispose))
+
+        await settle_commit(asyncio.create_task(drain_and_dispose()))
 
     async def _store_call(self, db_path, function, *args, wait_pending=True):
         if wait_pending:
@@ -205,6 +217,17 @@ class PersistenceCoordinator:
         await self.wait_for_export(db_path)
         return await self._store_call(db_path, self._read, reconcile)
 
+    async def read_for_relocation(self, db_path: str, workspace_root: str) -> Dict[str, Any]:
+        """Recover the checkpoint and any publication in its explicit destination."""
+        return await self._store_call(db_path, self._read_relocated, workspace_root)
+
+    def _read_relocated(self, db_path, workspace_root):
+        from .store.reconciliation import reconcile_publication
+
+        store = self._store(db_path)
+        reconcile_publication(store, workspace_root=workspace_root)
+        return store.read(reconcile=False)
+
     async def record_agent_deletion_intent(self, db_path, publication_id, agent_id, root):
         from .store.reconciliation import record_agent_deletion_intent
 
@@ -216,6 +239,20 @@ class PersistenceCoordinator:
         from .store.reconciliation import clear_agent_deletion_intent
 
         await self._store_call(db_path, lambda path: clear_agent_deletion_intent(
+            self._store(path), publication_id,
+        ), wait_pending=False)
+
+    async def record_restore_publication_intent(self, db_path, publication_id, root):
+        from .store.reconciliation import record_restore_publication_intent
+
+        await self._store_call(db_path, lambda path: record_restore_publication_intent(
+            self._store(path), publication_id, root,
+        ), wait_pending=False)
+
+    async def clear_restore_publication_intent(self, db_path, publication_id):
+        from .store.reconciliation import clear_restore_publication_intent
+
+        await self._store_call(db_path, lambda path: clear_restore_publication_intent(
             self._store(path), publication_id,
         ), wait_pending=False)
 

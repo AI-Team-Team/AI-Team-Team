@@ -20,6 +20,8 @@ from test.test_att.test_episodic_memory._support import (
 from ai_team_team.core.memory import SystemMemoryEvent
 from ai_team_team.core.memory.sanitization import content_digest, render_recall_content
 
+from test.text_replies import answer_reply, tool_reply
+
 
 
 
@@ -27,8 +29,8 @@ class TestPersistenceAndPrivacy(EpisodicMemoryTestCase):
     async def test_private_tool_body_never_enters_segment_or_card_metadata(self):
         secret = "SECRET-PRIVATE-BODY"
         self.client.responses = [
-            f"Action: write_private_file(path='notes/private.txt', content={secret!r})",
-            "Final Answer: Private work completed.",
+            tool_reply('write_private_file', path='notes/private.txt', content=secret),
+            answer_reply('Private work completed.'),
         ]
         self.client.labels = {
             "title": "Private work",
@@ -111,8 +113,8 @@ class TestPersistenceAndPrivacy(EpisodicMemoryTestCase):
 
         self.manager.register_tool("metadata_tool", "Metadata-only tool.", metadata_tool)
         self.client.responses = [
-            "Action: metadata_tool()",
-            "Final Answer: metadata tool completed",
+            tool_reply('metadata_tool'),
+            answer_reply('metadata tool completed'),
         ]
         metadata_result = await interact_and_idle(self.manager, self.agent, "Run the metadata-only tool.", team=self.team)
         await self.manager.flush_memory_indexing()
@@ -130,8 +132,8 @@ class TestPersistenceAndPrivacy(EpisodicMemoryTestCase):
             memory_capture="content",
         )
         self.client.responses = [
-            "Action: captured_tool()",
-            "Final Answer: captured tool completed",
+            tool_reply('captured_tool'),
+            answer_reply('captured tool completed'),
         ]
         captured_result = await interact_and_idle(self.manager, self.agent, "Run the explicitly captured tool.", team=self.team)
         await self.manager.flush_memory_indexing()
@@ -182,8 +184,8 @@ class TestPersistenceAndPrivacy(EpisodicMemoryTestCase):
             metadata_lookup,
         )
         self.client.responses = [
-            "Action: metadata_lookup()",
-            "Final Answer: lookup completed",
+            tool_reply('metadata_lookup'),
+            answer_reply('lookup completed'),
         ]
         await interact_and_idle(self.manager, self.agent, "Look up the record.", team=self.team)
         for prompt in ("Continue with another task.", "Continue again."):

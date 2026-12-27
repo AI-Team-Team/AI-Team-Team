@@ -12,6 +12,8 @@ from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelSt
 
 from ._support import BackgroundTestCase, contract
 
+from test.text_replies import tool_reply
+
 
 class ForegroundResultStorageTests(BackgroundTestCase):
     async def test_fair_yield_carries_only_the_pending_observation_to_its_owner(self):
@@ -29,7 +31,7 @@ class ForegroundResultStorageTests(BackgroundTestCase):
                 library.write_file("note.txt", secret)
                 peer = manager.register_agent(Agent(f"Peer{native}", "Reader", self.client))
                 action = call("read_private_file", {"path": "note.txt"}) if native else LLMResponse(
-                    text="Action: read_private_file(path='note.txt')"
+                    text=tool_reply('read_private_file', path='note.txt')
                 )
                 first, delivered = AsyncBarrier(), AsyncBarrier()
                 start = len(self.client.requests)
@@ -124,7 +126,7 @@ class ForegroundResultStorageTests(BackgroundTestCase):
 
         self.manager.register_tool("temporary", func=temporary, result_storage="transient", memory_capture="content",
             execution_contract=contract())
-        action = call("temporary") if native else LLMResponse(text="The notation Action: starts a call.\nAction: temporary()")
+        action = call("temporary") if native else LLMResponse(text=tool_reply('temporary'))
         checkpoint = AsyncBarrier()
         self.client.steps.extend((ModelStep(action), ModelStep(idle(native=native), checkpoint)))
         admitted = await self.manager.activate_agent(self.root.agent_id)

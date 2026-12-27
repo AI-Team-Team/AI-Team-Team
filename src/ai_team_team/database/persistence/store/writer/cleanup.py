@@ -37,7 +37,7 @@ from ai_team_team.database.models import (
     TeamProposalModel,
     team_members,
 )
-from ai_team_team.database.persistence.constants import AGENT_DELETION_INTENT_KEY
+from ai_team_team.database.persistence.constants import PUBLICATION_INTENT_KEYS
 
 
 class CleanupWriteMixin:
@@ -76,7 +76,7 @@ class CleanupWriteMixin:
         session.query(TeamModel).delete(synchronize_session=False)
         session.query(AgentModel).delete(synchronize_session=False)
         session.query(ManagerConfigModel).filter(ManagerConfigModel.config_key.notin_(
-            ("checkpoint_id", "publication_generation", AGENT_DELETION_INTENT_KEY),
+            ("checkpoint_id", "publication_generation", *PUBLICATION_INTENT_KEYS),
         )).delete(synchronize_session=False)
 
     @staticmethod

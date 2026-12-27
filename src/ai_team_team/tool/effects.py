@@ -11,6 +11,8 @@ READ_ONLY = {
     "search_entities", "search_memories", "list_peer_messages", "read_peer_message",
     "list_health_incidents", "inspect_health_incident",
 }
+ARCHIVE_READS = {"list_personal_file_archives", "list_archived_library_files", "read_archived_library_file"}
+READ_ONLY |= ARCHIVE_READS
 MEMBERSHIP_QUERIES = {"list_membership_votes", "inspect_membership_vote"}
 MEMBERSHIP_VOTE_TOOLS = MEMBERSHIP_QUERIES | {
     "initiate_membership_vote", "cast_vote", "retract_membership_vote", "set_membership_vote_visibility",
@@ -44,6 +46,6 @@ def declare_builtin_effects(tools):
             cancellation="none",
         )
         tool._builtin = True
-        if name in {"read_private_file", "list_private_files", "recall_memory"}:
+        if name in ARCHIVE_READS | {"read_private_file", "list_private_files", "recall_memory"}:
             tool.result_storage = "transient"
     return tools

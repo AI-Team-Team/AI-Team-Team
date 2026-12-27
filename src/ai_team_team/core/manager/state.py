@@ -12,6 +12,7 @@ from ai_team_team.database.persistence.receipts import settle_commit
 from ai_team_team.database.persistence.records import DomainRecord, thaw
 
 from ..exceptions import ATTException, StatePersistenceError, StateRestoreError
+from .activity.countdown_state import sampled_cooldown_fields, sampled_fields
 
 if TYPE_CHECKING:
     from ..manager import ATTManager
@@ -391,25 +392,25 @@ class StateCoordinator:
         sleep_deadlines = {
             session.sleep_id: session.sleep_deadline for session in activity.sessions.values()
             if session.intent == "sleep" and session.sleep_id is not None and session.sleep_deadline is not None
-            and activity.countdown_owner_active(session.agent_id)
         }
         rows = []
         for row in snapshot.get("records", ()):
             values = row.values
             remaining = None
+            fields = None
             if row.table_name == "sleep_plans" and values["sleep_id"] in sleep_deadlines:
                 remaining = max(0.0, sleep_deadlines[values["sleep_id"]] - now)
-            elif row.table_name == "tool_cooldowns" and values["accounting_mode"] == "remaining":
-                remaining = activity.cooldown_remaining(row)
+            elif row.table_name == "tool_cooldowns" and activity.countdown_running(row):
+                fields = sampled_cooldown_fields(row, activity.cooldown_remaining(row), wall_time)
             elif (row.table_name == "notification_suppression" and values["status"] == "active"
-                    and not values["permanent"] and activity.countdown_owner_active(values["agent_id"])):
+                    and not values["permanent"] and activity.countdown_running(row)):
                 remaining = activity.suppression_remaining(row)
             elif row.table_name == "team_position_cooldowns" and values["accounting_mode"] == "remaining":
                 remaining = self.manager._migration.remaining_cooldown(values["team_id"])
             if remaining is not None:
-                row = DomainRecord.capture(row.table_name, {
-                    **thaw(values), "remaining_seconds": remaining, "sampled_at": wall_time,
-                })
+                fields = sampled_fields(row, remaining, wall_time)
+            if fields is not None:
+                row = DomainRecord.capture(row.table_name, {**thaw(values), **fields})
             rows.append(row)
         snapshot["records"] = tuple(rows)
 

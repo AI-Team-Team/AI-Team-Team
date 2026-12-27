@@ -12,15 +12,16 @@ from test.test_att.test_private_doclib._support import (
 )
 from test.personal_activity import interact_and_idle
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class TestPrivateAgentDocLib(PrivateAgentDocLibTestCase):
     async def test_react_private_payload_is_not_durable_or_callback_visible(self):
         secret = "PRIVATE-CALLBACK-SENTINEL"
         client = SequenceClient(
             [
-                "Thought: save a deliberate note\n"
-                f"Action: write_private_file(path='note.txt', content='{secret}')",
-                "Final Answer: note saved",
+                tool_reply('write_private_file', path='note.txt', content=secret),
+                answer_reply('note saved'),
             ]
         )
         writer = Agent("ReActWriter", "Writer", client)
@@ -48,9 +49,8 @@ class TestPrivateAgentDocLib(PrivateAgentDocLibTestCase):
         secret = "PRIVATE-READ-SENTINEL"
         client = SequenceClient(
             [
-                "Thought: consult my note\n"
-                "Action: read_private_file(path='note.txt')",
-                f"Final Answer: {secret}",
+                tool_reply('read_private_file', path='note.txt'),
+                answer_reply(f'{secret}'),
             ]
         )
         reader = Agent("ReActReader", "Reader", client)

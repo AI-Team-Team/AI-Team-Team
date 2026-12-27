@@ -182,3 +182,35 @@ class BindingBoundaryTests(BackgroundTestCase):
         self.manager.library_permissions[old.lib_id]["/"].pop(reader.team_id)
         with self.assertRaises(PermissionError):
             await self.manager.read_background_task_result(handle.execution_id, actor=owner)
+
+    async def test_retained_directory_listing_uses_only_sources_that_supplied_its_entries(self):
+        manager = self.manager = self.make_manager(self.root, durable=True)
+        manager._activity.schedule_notice = lambda _notice_id: None
+        manager.config.executions.retain_results_after_source_revocation = False
+        manager.register_token_counter("fixture", len)
+        reader = manager.create_agent_team(self.root)
+        source = manager.create_agent_team(self.root)
+        owner = reader.members[0]
+        library, target = reader.doc_library, source.doc_library
+        library.write_file("Project/Draft.txt", "Local work")
+        target.write_file("Source.txt", "External work")
+        await manager._library_service.change_permission(source, target.lib_id, "/", reader.team_id, "READ")
+        for path in ("Project/Reference.txt", "Virtual/Reference.txt"):
+            await manager.create_library_link(reader.team_id, library.lib_id, path, target.lib_id, "Source.txt")
+
+        handle = await manager.start_background_task("list_library_files", {"lib_id": library.lib_id}, actor=owner,
+                                                     scope=AgentTeamScope(team_id=reader.team_id))
+        self.assertIn("[DIR] /Virtual", (await self.finish(handle)).result.content)
+        await manager.delete_library_path(reader.team_id, library.lib_id, "Virtual")
+        real_only = await manager.start_background_task("list_library_files", {"lib_id": library.lib_id}, actor=owner,
+                                                        scope=AgentTeamScope(team_id=reader.team_id))
+        self.assertIn("[DIR] /Project", (await self.finish(real_only)).result.content)
+        await manager._library_service.change_permission(source, target.lib_id, "/", reader.team_id, None)
+        await manager.load_state(manager.db_path)
+        owner = manager._agents_by_id[owner.agent_id]
+
+        self.assertEqual(await manager.list_library_contents(reader.team_id, library.lib_id), ["[DIR] /Project"])
+        result = await manager.read_background_task_result(real_only.execution_id, actor=owner)
+        self.assertTrue(result.content.endswith("[DIR] /Project"))
+        with self.assertRaises(PermissionError):
+            await manager.read_background_task_result(handle.execution_id, actor=owner)

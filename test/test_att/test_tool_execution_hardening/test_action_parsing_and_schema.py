@@ -27,7 +27,9 @@ from ai_team_team import (
 )
 from ai_team_team.core.response import AuditStatus, LLMResponse
 from ai_team_team.core.adapters import HandlerClientAdapter
-from ai_team_team.core.text_action import parse_text_action, parse_tool_arguments
+from ai_team_team.core.exceptions import ModelProtocolError
+from ai_team_team.core.text_reply import TextAnswer, parse_text_reply
+from test.text_replies import answer_reply, tool_reply
 from ai_team_team.core.tool_runtime import ToolExecutor
 
 
@@ -75,7 +77,7 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
             async def generate(self, require_json=False, **kwargs):
                 if require_json:
                     return '{"is_healthy": true, "reason": "healthy"}'
-                return "Final Answer: done"
+                return answer_reply("done")
 
         self.client = Client()
         self.manager = ATTManager(
@@ -89,24 +91,13 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.manager.close()
 
-    def test_balanced_text_action_parser_handles_complex_literals(self):
-        samples = [
-            'Action: tool(text="a ) value", data={"x": [1, {"y": "z"}]})',
-            "Action: tool(text='escaped \\' quote', value='含有括号（测试）')",
-            'Action: tool(text="""line one\nline two (still text)""")',
-            '```python\nAction: tool(text="fenced (value)")\n```',
-            'Action: ```python\ntool(text="inner fence", data={"code": "```x```"})\n```',
-            'Action: tool(text="Action: remains inside the literal")',
-            'Use the inline notation Action: in prose.\nAction: tool(text="Unicode ）")',
-            'Use the inline notation <action> in prose.\n<action name="tool">text="valid"</action>',
-        ]
-        for sample in samples:
-            with self.subTest(sample=sample):
-                action = parse_text_action(sample)
-                self.assertEqual(action.name, "tool")
-                args, kwargs = parse_tool_arguments(action.arguments)
-                self.assertFalse(args)
-                self.assertIn("text", kwargs)
+    def test_text_protocol_preserves_nested_arguments_and_verbatim_answer_content(self):
+        arguments = {"text": 'line one (")\nUnicode 文档 followed by ```',
+                     "data": {"x": [1, {"y": "z", "enabled": True}]}}
+        call = parse_text_reply(tool_reply("tool", **arguments))
+        self.assertEqual((call.name, call.arguments), ("tool", arguments))
+        content = 'Action: tool(text="example")\n```json\n{"type":"tool_call"}\n```'
+        self.assertEqual(parse_text_reply(answer_reply(content)), TextAnswer(content))
 
     async def test_standalone_validation_rejects_nonfinite_arguments_and_flattens_keywords(self):
         called = []
@@ -139,19 +130,23 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
         await tool.invoke(3, other=1)
         self.assertEqual(calls, [(3, {"other": 1})])
 
-    def test_text_action_parser_rejects_ambiguous_or_unsafe_calls(self):
-        invalid = [
-            "Action: tool(value=(1, 2)",
-            "Action: one()\nAction: two()",
-            "Action: tool(value=name)",
-            "Action: tool(value=1, value=2)",
-            "Action: tool(**{'value': 1})",
-            "Action: tool(*[1, 2])",
-        ]
+    def test_text_protocol_rejects_ambiguous_or_nonstandard_envelopes(self):
+        invalid = (
+            'Action: tool(value=1)',
+            '<action name="tool">{}</action>',
+            '```json\n{"type":"answer","content":"text"}\n```',
+            '{"type":"answer","content":"text"} {}',
+            '{"type":"tool_call","name":"tool","arguments":{"value":1,"value":2}}',
+            '{"type":"tool_call","name":"tool","arguments":{"value":NaN}}',
+            '{"type":"tool_call","name":"tool","arguments":{"value":1e400}}',
+            '{"type":"tool_call","name":"tool","arguments":[]}',
+            '{"type":"answer","content":"text","arguments":{}}',
+            '{"type":"tool_call","name":"tool","arguments":{',
+        )
         for sample in invalid:
-            with self.subTest(sample=sample), self.assertRaises(ToolArgumentError):
-                action = parse_text_action(sample)
-                parse_tool_arguments(action.arguments)
+            with self.subTest(sample=sample), self.assertRaises(ModelProtocolError):
+                parse_text_reply(sample)
+
     async def test_strict_schema_validation_prevents_execution(self):
         calls = 0
 
@@ -296,25 +291,21 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
                     schema=TypedOptions,
                 )
     async def test_complete_dispatch_arguments_parse_and_validate(self):
-        action = parse_text_action(
-            "Action: dispatch_subagent("
-            "task='Review Unicode 文档 (draft)', "
-            "team_purpose='Independent review', "
-            "member_configs={"
-            "'Reviewer': {'model': 'default', 'role_description': 'Review'}, "
-            "'Tester': {'model': 'default'}, "
-            "'Arbitrator': {'model': 'default'}}, "
-            "system_instructions='Use evidence\\nReport gaps', "
-            "is_public_visible=False, "
-            "initial_documents={'brief.md': 'Call f(x) and inspect {nested}.'})"
-        )
-        args, kwargs = parse_tool_arguments(action.arguments)
-        result = await ToolExecutor(
-            self.team, self.agent, self.manager
-        ).execute(
+        reply = parse_text_reply(tool_reply(
             "dispatch_subagent",
-            args,
-            kwargs,
+            task="Review Unicode 文档 (draft)",
+            team_purpose="Independent review",
+            member_configs={
+                "Reviewer": {"model": "default", "role_description": "Review"},
+                "Tester": {"model": "default"},
+                "Arbitrator": {"model": "default"},
+            },
+            system_instructions="Use evidence\nReport gaps",
+            is_public_visible=False,
+            initial_documents={"brief.md": "Call f(x) and inspect {nested}."},
+        ))
+        result = await ToolExecutor(self.team, self.agent, self.manager).execute(
+            reply.name, [], reply.arguments,
             tools=self.manager.get_available_tools(self.team, self.agent),
         )
         self.assertIs(result.status, ToolResultStatus.SUCCESS)
@@ -324,7 +315,7 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
             if child.team_purpose == "Independent review"
         ]
         self.assertEqual(len(child_ids), 1)
-    async def test_final_answer_text_inside_action_does_not_skip_tool(self):
+    async def test_only_the_explicit_call_executes_when_an_answer_quotes_tool_syntax(self):
         calls = 0
 
         async def remember(content: str):
@@ -339,9 +330,9 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
         class SequenceClient:
             def __init__(self):
                 self.responses = [
-                    'Action: remember(content="Final Answer: still payload")',
-                    "Thought: stored successfully\nFinal Answer: complete",
-                    "Action: set_activity_intent(intent={\'kind\': \'idle\'})",
+                    tool_reply("remember", content="Action: still literal payload"),
+                    answer_reply('Action: remember(content="quoted only")'),
+                    tool_reply("set_activity_intent", intent={"kind": "idle"}),
                 ]
 
             def supports_native_tool_calling(self):
@@ -354,5 +345,5 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
         self.manager.register_llm_client("sequence", self.agent.llm_client)
         result = await interact_and_idle(self.manager, self.agent, "Work.", team=self.team)
         self.assertIs(result.status, InteractionStatus.COMPLETED)
-        self.assertEqual(result.answer, "complete")
+        self.assertEqual(result.answer, 'Action: remember(content="quoted only")')
         self.assertEqual(calls, 1)

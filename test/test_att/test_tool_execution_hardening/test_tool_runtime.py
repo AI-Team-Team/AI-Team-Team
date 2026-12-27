@@ -26,8 +26,9 @@ from ai_team_team import (
 )
 from ai_team_team.core.response import AuditStatus, LLMResponse
 from ai_team_team.core.adapters import HandlerClientAdapter
-from ai_team_team.core.text_action import parse_text_action, parse_tool_arguments
 from ai_team_team.core.tool_runtime import ToolExecutor
+
+from test.text_replies import answer_reply
 
 
 class NestedMode(str, Enum):
@@ -63,7 +64,7 @@ class TestToolExecutionHardening(unittest.IsolatedAsyncioTestCase):
             async def generate(self, require_json=False, **kwargs):
                 if require_json:
                     return '{"is_healthy": true, "reason": "healthy"}'
-                return "Final Answer: done"
+                return answer_reply('done')
 
         self.client = Client()
         self.manager = ATTManager(

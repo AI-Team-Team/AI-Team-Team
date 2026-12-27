@@ -2,7 +2,7 @@
 
 ATT combines physical SQLite constraints with domain and graph validation to preserve accepted identity, provenance, and authority.
 
-The complete [schema 17 SQL reference](Schema.sql) records all 83 declared tables, 773 columns, 595 SQL checks, 43 additional unique constraints, and five explicitly declared indexes.
+The complete [schema 18 SQL reference](Schema.sql) records all 83 declared tables, 777 columns, 601 SQL checks, 43 additional unique constraints, and five explicitly declared indexes.
 
 SQLite also creates internal indexes for applicable primary and unique keys; those are separate from the five named indexes below.
 

@@ -14,7 +14,9 @@ class LibraryAccessMixin:
         if library.library_kind != "team" or not library.is_public_visible:
             return False
         owner = self.manager.teams.get(library.owner_team_id)
-        return owner is not None and owner.team_kind == "ordinary" and not getattr(owner, "_publication_pending", False)
+        return (owner is not None and owner.team_kind == "ordinary"
+                and getattr(owner, "_lifecycle_state", "active") == "active" and library.lifecycle_state == "active"
+                and not getattr(owner, "_publication_pending", False))
 
     def public_libraries(self) -> tuple[DocumentLibrary, ...]:
         """Read the same published directory for display and captured provenance."""
@@ -38,6 +40,9 @@ class LibraryAccessMixin:
         try:
             clean_path = self.manager.normalize_library_path(path)
         except PermissionError:
+            return False
+        if required_permission == "WRITE" and (lib.lifecycle_state == "archived"
+                or lib.owner_team_id in self.manager._resources.archiving_teams):
             return False
         if lib.owner_team_id == team_id:
             return True
@@ -104,6 +109,12 @@ class LibraryAccessMixin:
         initial_visited: Optional[set[Tuple[str, str]]] = None,
     ) -> tuple[tuple[DocumentLibrary, str], ...]:
         """Capture and authorize each hop against the same link and ACL view."""
+        return self._follow_library_chain(
+            lib_id, path, lambda identity, clean: self._require_library_permission(
+                team_id, identity, clean, required_permission), initial_visited=initial_visited,
+        )
+
+    def _follow_library_chain(self, lib_id, path, require_access, *, initial_visited=None):
         current_lib_id = lib_id
         current_path = self.manager._normalize_library_file_path(path)
         visited = set(initial_visited or set())
@@ -114,7 +125,7 @@ class LibraryAccessMixin:
                 if node in visited:
                     raise ValueError("Managed DocLib link cycle detected.")
                 visited.add(node)
-                library = self._require_library_permission(team_id, current_lib_id, current_path, required_permission)
+                library = require_access(current_lib_id, current_path)
                 chain.append((library, current_path))
                 target = self.manager.library_links.get(current_lib_id, {}).get(current_path)
                 if target is None:

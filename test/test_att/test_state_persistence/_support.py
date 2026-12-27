@@ -27,6 +27,8 @@ from ai_team_team.core.communication import (
     route_fingerprint,
 )
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class StatePersistenceTestCase(unittest.IsolatedAsyncioTestCase):
     """Creates one isolated persisted manager for recovery tests."""
@@ -55,7 +57,7 @@ class StatePersistenceTestCase(unittest.IsolatedAsyncioTestCase):
                 )
             key = system_instruction or ""
             calls_by_instruction[key] = calls_by_instruction.get(key, 0) + 1
-            return "Final Answer: Task complete!" if calls_by_instruction[key] % 2 else "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return answer_reply('Task complete!') if calls_by_instruction[key] % 2 else tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         self.mock_react_client.generate = mock_generate
         self.mock_react_client.supports_native_tool_calling = lambda: False

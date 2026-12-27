@@ -14,6 +14,8 @@ from test.test_att.test_runtime_contracts._fixtures import (
     ScriptedModelClient,
 )
 
+from test.text_replies import tool_reply
+
 
 def call(name, arguments=None, *, call_id="call"):
     return LLMResponse(tool_calls=[ToolCall(call_id, name, arguments or {})])
@@ -23,7 +25,7 @@ def idle(*, native=True):
     return (
         call("set_activity_intent", {"intent": {"kind": "idle"}}, call_id="idle")
         if native
-        else LLMResponse(text="Action: set_activity_intent(intent={'kind': 'idle'})")
+        else LLMResponse(text=tool_reply('set_activity_intent', intent={'kind': 'idle'}))
     )
 
 

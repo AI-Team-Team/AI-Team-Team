@@ -3,6 +3,7 @@
 from ai_team_team.core.activity.contracts import ToolExecutionContract
 from ai_team_team.core.health import HealthFinding
 from ai_team_team.core.exceptions import ToolBusinessError, ToolPermissionError
+from ai_team_team.core.text_reply import TEXT_REPLY_FORMAT
 from ai_team_team.tool import render_tool_prompt
 from ai_team_team.tool.builtin import BuiltinTool
 from ai_team_team.database.persistence.records import thaw
@@ -90,5 +91,5 @@ class AuditToolMixin:
             "After submitting, explicitly choose idle. The whole assessment has one immutable deadline."]
         if not native:
             parts.extend(["AVAILABLE TOOLS", "\n".join(render_tool_prompt(tool, "full") for tool in tools.values()),
-                "Use Action: tool_name(<safe literal arguments>) or a supported XML action for tools."])
+                TEXT_REPLY_FORMAT])
         return "\n\n".join(parts)

@@ -12,6 +12,8 @@ from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, Control
 
 from ._support import BackgroundTestCase, contract
 
+from test.text_replies import tool_reply
+
 
 class DetachmentTests(ActivityTestCase):
     async def test_text_detachment_continues_without_a_second_execution(self):
@@ -25,7 +27,7 @@ class DetachmentTests(ActivityTestCase):
 
         self.manager.register_tool("slow", func=slow, execution_contract=contract(), result_storage="transient")
         next_request = AsyncBarrier()
-        self.client.steps.extend((ModelStep(LLMResponse(text="Action: slow()")), ModelStep(idle(native=False), next_request)))
+        self.client.steps.extend((ModelStep(LLMResponse(text=tool_reply('slow'))), ModelStep(idle(native=False), next_request)))
         admission = await self.manager.activate_agent(self.root.agent_id)
         await asyncio.wait_for(executor.started.wait(), 5)
         self.clock.advance(120)

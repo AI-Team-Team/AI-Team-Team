@@ -18,10 +18,10 @@ from .library_paths import (
     add_namespace_entry,
     checked_entry,
     collision_key,
-    contains_ascii_control_characters,
     file_namespace,
     namespace_entry,
     normalize_path,
+    valid_library_component,
 )
 from .resource_locks import PathLocks
 
@@ -124,6 +124,8 @@ class DocumentLibrary:
         library_kind: str = "team",
         lifecycle_state: str = "active",
     ):
+        if not isinstance(lib_id, str) or lib_id.startswith(".") or not valid_library_component(lib_id):
+            raise ValueError("A DocLib identifier must be a portable directory name.")
         self.lib_id = lib_id
         self.name = name
         if library_kind not in {"team", "agent_private"}:
@@ -343,11 +345,13 @@ class DocumentLibrary:
             return f"Successfully deleted file '{path}' in library '{self.lib_id}'."
 
     @managed_operation
-    def list_contents(self, path: str = "/") -> List[str]:
+    def list_contents(self, path: str = "/", *, include_virtual: bool = True) -> List[str]:
         """Lists files and directories, including directories implied by logical links."""
         clean = normalize_path(path, allow_root=True)
         safe_dir = self._resolve_path(path)
-        links = self._link_paths()
+        gate = self._resource_gate
+        host_view = gate is None or gate.manager._active_tool_agent.get() is None
+        links = self._link_paths() if include_virtual and host_view else ()
         namespace = file_namespace(links)
         entry = namespace_entry(namespace, clean)
         if entry is not None and not entry[1]:
@@ -361,7 +365,7 @@ class DocumentLibrary:
             prefix = clean + "/" if clean else ""
             with os.scandir(safe_dir) as entries:
                 for child in entries:
-                    if contains_ascii_control_characters(child.name) or child.is_symlink():
+                    if not valid_library_component(child.name) or child.is_symlink():
                         continue
                     add_namespace_entry(children, prefix + child.name, directory=child.is_dir(follow_symlinks=False))
         return sorted(f"[{'DIR' if directory else 'FILE'}] /{name}"
@@ -373,15 +377,16 @@ class DocumentLibrary:
         self._ensure_writable()
         self._replace_all_files_unlocked(files, guarded=True)
 
-    def _restore_all_files(self, files: Dict[str, str]) -> None:
+    def _restore_all_files(self, files: Dict[str, str], *, directories=()) -> None:
         """Restores staged files without weakening runtime archive policy."""
         with self._lock:
-            self._replace_all_files_unlocked(files)
+            self._replace_all_files_unlocked(files, directories=directories)
 
-    def _replace_all_files_unlocked(self, files: Dict[str, str], *, guarded: bool = False) -> None:
+    def _replace_all_files_unlocked(self, files: Dict[str, str], *, guarded: bool = False, directories=()) -> None:
         """Prepare the complete replacement before publishing its directory."""
         entries = [(normalize_path(path, allow_root=False), content) for path, content in files.items()]
-        file_namespace(path for path, _ in entries)
+        directories = tuple(normalize_path(path, allow_root=False) for path in directories)
+        file_namespace((path for path, _ in entries), directories=directories)
         parent = os.path.dirname(self.root_dir)
         os.makedirs(parent, exist_ok=True)
         staging = tempfile.mkdtemp(prefix=f".{self.lib_id}-stage-", dir=parent)
@@ -398,6 +403,8 @@ class DocumentLibrary:
                 storage_dir=staging,
             )
             staged._suppress_notifications = True
+            for path in sorted(directories):
+                os.makedirs(staged._resolve_path(path), exist_ok=True)
             for path, content in entries:
                 staged.write_file(path, content)
             gate = self._resource_gate if guarded else None

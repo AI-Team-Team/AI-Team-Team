@@ -15,6 +15,28 @@ from .values import Session, capture, identifier
 _ADDRESSED_INFORMATION = "New addressed information (presentation is not reading, voting, or consent):"
 
 
+def _archive_notice_lines(event):
+    payload = event.payload
+    archived_team = payload.get("archived_team_id")
+    if (event.event_type, payload.get("reason")) not in (
+            ("permission_changed", "library_archived"), ("membership_changed", "team_dissolved"),
+    ) or not isinstance(archived_team, str):
+        return []
+    lines = [f"AgentTeam {archived_team} dissolved and its DocLibs are now read-only archives."]
+    if payload.get("personal_archive_available") is True:
+        lines.append("Use list_personal_file_archives to see your archive entries.")
+    access = payload.get("external_library_access")
+    if isinstance(access, dict):
+        grants = []
+        for team_id, library_ids in sorted(access.items()):
+            if isinstance(library_ids, list) and library_ids and all(isinstance(identity, str) for identity in library_ids):
+                grants.append(f"AgentTeam {team_id} retained its read grants for archived DocLibs {', '.join(library_ids)}.")
+        if grants:
+            lines.extend(grants)
+            lines.append("Use the receiving AgentTeam's scope to exercise its current read grants.")
+    return lines
+
+
 class NotificationMixin:
     async def reconcile_mail(self, agent_id):
         """Complete a synchronous creation's addressed-source outbox before inference."""
@@ -527,11 +549,13 @@ class NotificationMixin:
                             "Use task inspection and result tools deliberately; presentation is not acknowledgement.")
                     elif item["source_kind"] == "system_event":
                         event = self.manager._memory.events.get(item["source_id"])
-                        if event is not None and event.event_type == "notification_summary":
+                        if event is None:
+                            continue
+                        if event.event_type == "notification_summary":
                             notice = self.manager._records.index[("agent_notifications", (item["notification_id"],))]
                             for group in self.summary_counts(notice):
                                 lines.append(f"{group['source_kind']} {group['source_id'] or ''}: {group['count']} unread items; summary only.")
-                        if event is not None and event.event_type == "health_incident":
+                        elif event.event_type == "health_incident":
                             lines.append(f"Technical health incident {event.payload['incident_id']} requires explicit handling. "
                                 "Use inspect_health_incident, then claim and acknowledge the exact generation if authorized. "
                                 "Reading, ordinary output, and activity termination never acknowledge it.")
@@ -539,6 +563,8 @@ class NotificationMixin:
                             if handler is not None and handler["kind"] == "agent_team":
                                 lines.append(f"The designated handling AgentTeam is {handler['principal_id']}. "
                                     "Select that current-member team scope before exercising its incident authority; personal mail itself grants no team authority.")
+                        else:
+                            lines.extend(_archive_notice_lines(event))
                 if len(lines) > 1:
                     self.append(session, {"role": "user", "content": "\n".join(lines)})
             summaries, chat_references = self.manager._messaging.frame_summaries(agent, include_references=True)

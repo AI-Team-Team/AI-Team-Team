@@ -10,6 +10,9 @@ from contextlib import contextmanager
 from ..exceptions import RuntimeAdmissionClosedError, StateRestoreError, ToolPermissionError
 
 
+WRITE_METHODS = {"write_file", "write_file_atomic", "delete_file", "move_file", "replace_all_files"}
+
+
 @dataclass
 class ExecutionAuthority:
     """A revocable local capability, shared by inherited executor contexts."""
@@ -37,6 +40,27 @@ class ResourceGate:
         self._closed = False
         self._authority = contextvars.ContextVar(f"att_execution_authority_{id(self)}", default=None)
         self._operations = contextvars.ContextVar(f"att_resource_operations_{id(self)}", default=())
+        self.archiving_teams = set()
+        self._archive_reader = contextvars.ContextVar(f"att_archive_reader_{id(self)}", default=None)
+
+    @contextmanager
+    def archive_team_libraries(self, team_id):
+        with self._lock:
+            self._check_mutation()
+            self.archiving_teams.add(team_id)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self.archiving_teams.remove(team_id)
+
+    @contextmanager
+    def archive_reader(self, actor):
+        token = self._archive_reader.set(actor)
+        try:
+            yield
+        finally:
+            self._archive_reader.reset(token)
 
     def check_authority(self):
         """Reject newly initiated operations from an ended or cancelled executor."""
@@ -132,9 +156,15 @@ class ResourceGate:
             self._authorize(library, method, paths)
 
     def _authorize(self, library, method, paths):
+        write = method in WRITE_METHODS
+        if write and (library.lifecycle_state == "archived" or library.owner_team_id in self.archiving_teams):
+            raise PermissionError("The DocLib is archived or is being archived.")
         actor = self.manager._active_tool_agent.get()
         if actor is None:
             return  # The host process remains the trusted administrator.
+        if not write and self._archive_reader.get() is actor:
+            self.manager._library_service.require_archive_library(actor, library.lib_id)
+            return
         if library.library_kind == "agent_private":
             if library.owner_agent_id != actor.agent_id:
                 raise PermissionError("A private library requires its live owner.")
@@ -142,7 +172,7 @@ class ResourceGate:
         team = self.manager._active_team.get()
         if team is None or self.manager.teams.get(team.team_id) is not team or actor not in team.members:
             raise PermissionError("Managed team resources require the captured current membership.")
-        permission = "WRITE" if method in {"write_file", "write_file_atomic", "delete_file", "move_file", "replace_all_files"} else "READ"
+        permission = "WRITE" if write else "READ"
         for path in paths:
             if not self.manager.check_library_access(team.team_id, library.lib_id, path, permission):
                 raise PermissionError("The current document-library ACL no longer permits this operation.")

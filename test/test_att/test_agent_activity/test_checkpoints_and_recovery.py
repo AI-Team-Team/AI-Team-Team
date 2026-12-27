@@ -129,6 +129,7 @@ class CheckpointAndRecoveryTests(ActivityTestCase):
 
     async def test_sleep_export_samples_remainder_and_restore_does_not_spend_offline_time(self):
         await self.durable()
+        self.manager.config.activity.sleep_downtime = "exclude"
         self.manager.register_runtime_clock(self.clock)
         self.steps(
             call("set_activity_intent", {"intent": {"kind": "sleep", "countdown": {"minutes": 5}}})

@@ -286,6 +286,10 @@ The restrictive Host setting instead rechecks the original source authority when
 
 It uses the execution's original scope and provenance, so a new membership cannot be borrowed to reinterpret an old access.
 
+For a directory listing, retained provenance includes its requested directory and the managed links that supplied visible entries.
+
+A real directory entry depends on the directory itself, so links beneath it do not become sources of that entry.
+
 `read_background_task_result()` references the execution it reads and applies the same retention policy when ATT commits the observation for the model.
 
 In restrictive mode, a revocation that commits before that observation is accepted prevents its delivery.

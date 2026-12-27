@@ -70,7 +70,9 @@ Counts are recomputed under the remaining preferences and live or historical acc
 
 ### Remaining Duration Across an Outage
 
-If a sleep checkpoint records two hours remaining and ATT is offline for six hours, successful restoration resumes the saved two-hour remainder from restoration start.
+If a running sleep checkpoint records two hours remaining and ATT is offline for six hours, successful restoration makes the sleep immediately eligible for expiry.
+
+Selecting `activity.sleep_downtime="exclude"` resumes the saved two-hour remainder from restoration start.
 
 If staging then takes several minutes, those minutes count toward the resumed remainder even though no model activity is dispatched before publication.
 
@@ -80,7 +82,7 @@ The sampled remainder has the configured checkpoint interval and scheduling/comm
 
 It represents the latest accepted timer fact rather than an invented exact reading at the instant of an unexpected crash.
 
-Cooldowns use their separately configured downtime policy because their purpose is limiting repeated operations, while voluntary countdowns preserve the person's admitted waiting plan.
+Sleep, timed suppression, and tool cooldowns have separate settings for retirement and offline time.
 
 ## Clock Binding and Offline-Time Accounting
 
@@ -90,7 +92,9 @@ The binding implements synchronous `monotonic() -> float`, synchronous `wall_tim
 
 Monotonic readings order live deadlines; wall-time readings supply persisted timestamps and the configured downtime-inclusive cooldown accounting.
 
-Sleep and timed suppression persist sampled remaining durations and exclude offline time, while migration and tool cooldowns count downtime by default unless their Host policy selects exclusion.
+Monotonic readings govern running timers, and the elapsed wall time from the saved sample to restoration start supplies the default offline deduction.
+
+An earlier restore wall reading contributes zero elapsed offline time.
 
 Registration freezes after durable or pending institutional anchors exist, including audit deadlines, resource attempts, health observation windows, and position cooldowns.
 
@@ -146,9 +150,11 @@ The death of one member supplies no decision about other members' work or lifecy
 
 Retain/archive retirement provides an explicit reversible lifecycle path with stable-alias reactivation.
 
-The retirement receipt samples each finite sleep or notification-suppression countdown at acceptance and commits the remaining duration in the same transaction as the lifecycle change.
+The retirement receipt freezes eligible sleep, timed suppression, and tool cooldowns at acceptance in the same transaction as the lifecycle change.
 
 Recovery preserves frozen durations for inactive owners, and reactivation establishes fresh monotonic deadlines from those durations.
+
+If a timer is configured to continue during retirement, it accrues elapsed time and its due activity is considered after explicit reactivation.
 
 The countdowns accrue elapsed time from accepted reactivation even when a pending death transition delays wake or suppression-expiry scheduling.
 

@@ -64,6 +64,18 @@ class PublicationJournal:
     def owns_intent(self):
         return self.lease is not None and not self.lease.closed and self._intent_written
 
+    @property
+    def restore_staging_root(self):
+        return self.root / f".att-restore-{self.publication_id}"
+
+    def discard_restore_staging(self):
+        staging = self.restore_staging_root
+        if staging.is_symlink():
+            raise StateRestoreError("Restore staging cannot be a symbolic link.")
+        if staging.exists():
+            shutil.rmtree(staging)
+            sync_directory(self.root)
+
     def _require_intent(self):
         if not self.owns_intent:
             raise StateRestoreError("Changing a publication requires its journal and namespace lease.")

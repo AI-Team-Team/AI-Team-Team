@@ -24,7 +24,7 @@ Provider-neutral request and tool contracts keep the common personal runtime ind
 
 ```text
 Personal admission -> one continuing Agent -> bounded provider request
-                  -> Text Action or Native ToolCall
+                  -> Text JSON reply or Native ToolCall
                   -> common validation, authorization and ToolExecutor
                   -> committed observation and checkpoint
                   -> continue, explicit idle or finite sleep
@@ -32,8 +32,8 @@ Personal admission -> one continuing Agent -> bounded provider request
 
 The system supports two core execution modes:
 
-1. **Text ReAct Mode (`"text_react"`)**: A bounded step-by-step loop alternating between Thought, Action, and Observation.
-   A balanced character scanner recognizes nested delimiters, quotes, triple quotes, escapes, multiline values, Markdown fences, and Unicode before the literal-only AST parser validates arguments.
+1. **Text ReAct Mode (`"text_react"`)** expects one complete JSON object per model response.
+   A `tool_call` provides a name and named arguments, and an `answer` provides the content of an ordinary response.
 2. **Native Tool Calling Mode (`"native"`)**: Executes structured tool invocations directly using LLM function calling schemas, running multiple tool calls concurrently in parallel.
 
 ## 2. One Runtime with Two Provider Protocols
@@ -44,7 +44,17 @@ Every ordinary request composes the person's own instructions, factual selected 
 
 Native adapters receive `Optional[List[Tool]]`, normalize responses to `LLMResponse`, and translate Tool schemas into the provider's wire format.
 
-Text mode uses the balanced Action scanner and literal-only parser before the same executor.
+Text mode validates the complete response before giving a tool call to the same executor.
+
+For a tool call, the model replies with an object such as `{"type":"tool_call","name":"set_activity_intent","arguments":{"intent":{"kind":"idle"}}}`.
+
+For an answer, it replies with `{"type":"answer","content":"The evidence is ready for review."}`.
+
+The answer's content is literal text and may contain tool syntax, Markdown fences, or JSON examples.
+
+An invalid envelope is a model protocol failure, and invalid input to a named tool follows that tool's argument-correction path.
+
+Extra fields, duplicate keys, fenced replies, trailing responses, and nonfinite JSON numbers fail envelope validation.
 
 A model answer alone is not a publication, ballot, completion declaration, or stop request.
 
@@ -147,7 +157,7 @@ A Native batch can contain several calls, but each keeps its original call ID an
 
 Fast results and background handles can close the same exchange, while a later detached outcome uses its own task record and owner notice.
 
-In Text mode the parsed Action reaches the same execution service, so a different wire format supplies no alternate authorization or retry path.
+In Text mode a validated JSON `tool_call` reaches the same execution service for authorization and retry handling.
 
 Schema validation reports invalid arguments before executor dispatch.
 

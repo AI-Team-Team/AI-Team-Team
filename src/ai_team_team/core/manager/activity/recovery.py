@@ -55,8 +55,13 @@ class ActivityRecoveryMixin:
         if previous["countdown_sampler"] is not None:
             previous["countdown_sampler"].cancel()
 
-    async def after_restore(self, *, restoration_start):
+    async def after_restore(self, *, restoration_start, restoration_wall=None):
         from ai_team_team.core.exceptions import StateRestoreError
+        from .countdown_state import restored_remaining
+
+        if restoration_wall is None:
+            restoration_wall = self.clock.wall_time()
+        policy = self.manager.config.activity
 
         self.recovery_required = True
         for waiters in self.unadmitted_interactions.values():
@@ -84,12 +89,12 @@ class ActivityRecoveryMixin:
         self.checkpoints.clear()
         self.cooldown_deadlines.clear()
         self._restored_actions = []
-        self.restore_suppression_deadlines(restoration_start)
+        self.restore_suppression_deadlines(restoration_start, restoration_wall)
         records = self.manager._records.snapshot()
         for row in records:
-            if row.table_name == "tool_cooldowns" and row.values["accounting_mode"] == "remaining":
+            if row.table_name == "tool_cooldowns" and self.countdown_running(row):
                 self.cooldown_deadlines[(row.values["agent_id"], row.values["tool_name"])] = (
-                    restoration_start + row.values["remaining_seconds"]
+                    restoration_start + restored_remaining(row, policy, restoration_wall)
                 )
         tracked = {
             row.values["agent_id"] for row in records if row.table_name in {"agent_activities", "model_requests", "activity_invocations", "activity_admissions"}
@@ -212,8 +217,8 @@ class ActivityRecoveryMixin:
             )
             if sleep is not None:
                 session.sleep_id = sleep.values["sleep_id"]
-                if agent.lifecycle_state == "active":
-                    session.sleep_deadline = restoration_start + sleep.values["remaining_seconds"]
+                if self.countdown_running(sleep):
+                    session.sleep_deadline = restoration_start + restored_remaining(sleep, policy, restoration_wall)
             if agent.lifecycle_state == "active":
                 self._restored_actions.append((session, owner in affected))
         self.recovery_required = False

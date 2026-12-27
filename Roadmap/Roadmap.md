@@ -72,11 +72,9 @@ Define exact operation identity, waiting and cancellation behavior, scope revali
 
 Existing asynchronous auditor support is infrastructure rather than a completed interactive human-approval workflow.
 
-### 8. Structured JSON Actions for Text Mode
+### 8. Structured JSON Actions for Text Mode — Implemented
 
-Evaluate a provider-neutral JSON Action protocol that can replace or take precedence over Python-call and XML text syntax.
-
-Preserve strict nested validation, typed observations, argument-correction feedback, invocation scope, and Native/Text semantic parity.
+Text ReAct accepts one validated JSON tool call or answer per model response and uses the shared executor for authorized operations. [Tool System](../docs/Tool_System.md#2-one-runtime-with-two-provider-protocols)
 
 ### 9. Topics, Channels, and Threads
 

@@ -30,10 +30,12 @@ from ai_team_team.database.persistence import (
 )
 from ai_team_team.tool import get_default_tools
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class EchoClient:
     async def generate(self, prompt, system_instruction=None, **kwargs):
-        return "Final Answer: complete"
+        return answer_reply('complete')
 
 
 def _write_and_hold(db_path, workspace, ready, release):
@@ -331,7 +333,7 @@ class TestHighHardening(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(team, "discussion_lock"))
 
         async def idle_provider(**kwargs):
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         self.client.generate = idle_provider
         admission = await manager.activate_agent(team.members[0].agent_id)

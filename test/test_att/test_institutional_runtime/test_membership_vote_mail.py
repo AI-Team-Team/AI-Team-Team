@@ -8,13 +8,13 @@ from ai_team_team.core.activity.contracts import AgentTeamScope
 from ai_team_team.core.membership import MEMBERSHIP_VOTE_MAIL
 from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle
 from test.test_att.test_runtime_contracts._fixtures import ModelStep, ScriptedModelClient
+from test.text_replies import tool_reply
 
 
 def action(native, name, **arguments):
     if native:
         return call(name, arguments, call_id=name)
-    values = ", ".join(f"{key}={value!r}" for key, value in arguments.items())
-    return LLMResponse(text=f"Action: {name}({values})")
+    return LLMResponse(text=tool_reply(name, **arguments))
 
 
 class MembershipVoteMailTests(ActivityTestCase):

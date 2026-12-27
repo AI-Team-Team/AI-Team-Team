@@ -5,6 +5,7 @@ import re
 import asyncio
 
 from ai_team_team import LLMResponse, ToolCall
+from test.text_replies import answer_reply, tool_reply
 from test.async_waits import DEFAULT_RUNTIME_TIMEOUT, runtime_watchdog
 
 
@@ -86,13 +87,7 @@ def governance_action(prompt, *, approved=True, model_alias=None, native=False):
         return LLMResponse(
             tool_calls=[ToolCall(call_id=f"test-{name}", name=name, arguments=arguments)]
         )
-    return (
-        "Action: "
-        + name
-        + "("
-        + ", ".join(f"{key}={value!r}" for key, value in arguments.items())
-        + ")"
-    )
+    return tool_reply(name, **arguments)
 
 
 class PersonalGovernanceClient:
@@ -115,9 +110,9 @@ class PersonalGovernanceClient:
                 return action
         if "Activity continues by default." in (system_instruction or ""):
             return (LLMResponse(tool_calls=[ToolCall("choose-idle", "set_activity_intent", {"intent": {"kind": "idle"}})])
-                    if self.native else "Action: set_activity_intent(intent={'kind': 'idle'})")
+                    if self.native else tool_reply("set_activity_intent", intent={"kind": "idle"}))
         return (
-            LLMResponse(text="Discussion complete.") if self.native else "Final Answer: discussed"
+            LLMResponse(text="Discussion complete.") if self.native else answer_reply("discussed")
         )
 
     def supports_native_tool_calling(self):

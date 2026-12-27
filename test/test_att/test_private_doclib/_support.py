@@ -10,12 +10,14 @@ import unittest
 from ai_team_team import Agent, ATTConfig, ATTManager
 from ai_team_team.core import StateRestoreError
 
+from test.text_replies import tool_reply
+
 
 class DummyClient:
     """Minimal client for Private Agent DocLib tests."""
 
     async def generate(self, prompt, **kwargs):
-        return "Action: set_activity_intent(intent={'kind': 'idle'})"
+        return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
 
 class SequenceClient:
@@ -27,7 +29,7 @@ class SequenceClient:
 
     async def generate(self, prompt, **kwargs):
         self.prompt_snapshots.append(repr(prompt))
-        return self.responses.pop(0) if self.responses else "Action: set_activity_intent(intent={'kind': 'idle'})"
+        return self.responses.pop(0) if self.responses else tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
 
 class PrivateAgentDocLibTestCase(unittest.IsolatedAsyncioTestCase):

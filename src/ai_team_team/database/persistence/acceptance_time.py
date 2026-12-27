@@ -16,6 +16,7 @@ class AcceptanceTimeBinding:
     template: "PreparedAcceptanceTime | PreparedResourceApplication"
     migration_request_id: str | None = None
     retired_agent_id: str | None = None
+    reactivated_agent_id: str | None = None
     minimum_wall_time: float | None = None
 
 
@@ -128,26 +129,43 @@ class PreparedAcceptanceTime:
             if row.identity not in deadlines:
                 continue
             deadline = deadlines[row.identity]
-            if (row.table_name not in {"sleep_plans", "notification_suppression"}
-                    or row.values["agent_id"] != owner or row.values["status"] != "active"
-                    or row.values["remaining_seconds"] is None or not math.isfinite(deadline)):
+            if (row.table_name not in {"sleep_plans", "notification_suppression", "tool_cooldowns"}
+                    or row.values["agent_id"] != owner or row.values.get("status", "active") != "active"
+                    or row.values["paused_remaining_seconds"] is None or not math.isfinite(deadline)):
                 raise ValueError("Only a retiring Agent's active finite countdown may be frozen.")
+            remaining = _CountdownRemainder(deadline, row.values["paused_remaining_seconds"])
             adjustments[row.identity] = {
-                "remaining_seconds": _CountdownRemainder(deadline, row.values["remaining_seconds"]),
+                "paused_remaining_seconds": remaining,
                 "sampled_at": 0.0,
             }
+            if row.values["remaining_seconds"] is not None:
+                adjustments[row.identity]["remaining_seconds"] = remaining
         if adjustments.keys() != deadlines.keys():
             raise ValueError("A retirement countdown has no prepared record.")
+        return cls._prepare(records, adjustments)
+
+    @classmethod
+    def prepare_countdown_resume(cls, records, owner, durations):
+        adjustments = {}
+        for row in records:
+            if row.identity not in durations:
+                continue
+            if (row.table_name not in {"sleep_plans", "notification_suppression", "tool_cooldowns"}
+                    or row.values["agent_id"] != owner or row.values["paused_remaining_seconds"] is not None
+                    or row.values.get("status", "active") != "active"):
+                raise ValueError("Only the reactivating Agent's countdowns may resume.")
+            adjustments[row.identity] = {"sampled_at": 0.0}
+            if row.table_name == "tool_cooldowns" and row.values["accounting_mode"] == "wall_time":
+                adjustments[row.identity]["deadline"] = durations[row.identity]
+        if adjustments.keys() != durations.keys():
+            raise ValueError("A resumed countdown has no prepared record.")
         return cls._prepare(records, adjustments)
 
     @classmethod
     def _prepare(cls, records, adjustments):
         prefix = f"ATT_ACCEPTANCE_TIME_{uuid.uuid4().hex}_"
         values, fields, offsets = [], [], []
-        bodies = [(row, thaw(row.values)) for row in records]
-        # Countdown records sort by stable identity before any re-bound field.
-        # Match record_digest even when the receipt includes other rows of one table.
-        bodies.sort(key=lambda pair: (pair[0].table_name, json.dumps(pair[1], sort_keys=True)))
+        bodies = [(row, thaw(row.values)) for row in sorted(records, key=lambda row: row.identity)]
         for row, body in bodies:
             row_fields = {}
             for name, offset in adjustments.get(row.identity, {}).items():

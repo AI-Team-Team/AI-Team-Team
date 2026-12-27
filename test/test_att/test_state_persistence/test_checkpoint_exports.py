@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_team_team import DatabaseOwnershipError
+from ai_team_team import Agent, ATTConfig, ATTManager, DatabaseOwnershipError
 from ai_team_team.database.persistence.lease import WriterLease
 from ai_team_team.database.persistence.store import DatabaseStore
 from test.test_att.test_state_integrity._support import make_manager
@@ -106,6 +106,121 @@ class CheckpointExportTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(DatabaseOwnershipError):
             WriterLease(self.destination)
         self.assertEqual(self.manager.db_path, self.destination)
+
+    async def test_switch_releases_former_writer_and_keeps_two_workspaces_independent(self):
+        await self.manager.save_state(self.destination)
+        await self.manager.load_state(self.destination)
+        with WriterLease(self.path):
+            self.assertNotIn(str(Path(self.path).resolve()), self.manager._persistence._stores)
+        workspace = str(Path(self.path).parent / "handoff")
+        client = self.manager.root_ai.llm_client
+        async with ATTManager(Agent("Restoring", "Fixture", client), ATTConfig(workspace_root=workspace),
+                              persistence_mode="volatile") as other:
+            other.register_llm_client("fixture", client)
+            await other.load_state(self.path, workspace_root=workspace)
+            other.libraries[self.library.lib_id].write_file("Draft.md", "former primary")
+            self.manager.libraries[self.library.lib_id].write_file("Draft.md", "current primary")
+            await asyncio.gather(other.flush_state(), self.manager.flush_state())
+            self.assertEqual(other.config.workspace_root, workspace)
+            self.assertEqual(self.saved_draft(self.path), "former primary")
+            self.assertEqual(self.saved_draft(self.destination), "current primary")
+            self.assertEqual(self.manager.libraries[self.library.lib_id].read_text("Draft.md"), "current primary")
+        async with ATTManager(Agent("Restart", "Fixture", client), persistence_mode="volatile",
+                              config=ATTConfig(workspace_root=workspace)) as restored:
+            restored.register_llm_client("fixture", client)
+            await restored.load_state(self.path)
+            self.assertEqual(restored.config.workspace_root, workspace)
+            self.assertEqual(restored.libraries[self.library.lib_id].read_text("Draft.md"), "former primary")
+
+    async def test_cancelled_switch_settles_lease_disposal_after_publication(self):
+        await self.manager.save_state(self.destination)
+        entered, release = threading.Event(), threading.Event()
+        close = DatabaseStore.close
+
+        def pause_close(store):
+            if Path(store.db_path) == Path(self.path).resolve():
+                entered.set()
+                if not release.wait(10):
+                    raise TimeoutError("The former primary engine was not released.")
+            close(store)
+
+        with patch.object(DatabaseStore, "close", pause_close):
+            task = asyncio.create_task(self.manager.load_state(self.destination))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                self.assertEqual(self.manager.db_path, self.destination)
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                with self.assertRaises(DatabaseOwnershipError):
+                    WriterLease(self.path)
+            finally:
+                release.set()
+                outcome, = await asyncio.gather(task, return_exceptions=True)
+        self.assertIsInstance(outcome, asyncio.CancelledError)
+        with WriterLease(self.path):
+            pass
+        with self.assertRaises(DatabaseOwnershipError):
+            WriterLease(self.destination)
+
+    async def test_restoring_the_same_checkpoint_retains_its_writer(self):
+        await self.manager.load_state(str(Path(self.path).parent) + "/./" + Path(self.path).name)
+        with self.assertRaises(DatabaseOwnershipError):
+            WriterLease(self.path)
+
+    async def test_old_store_close_failure_reports_diagnostic_and_resumes_the_accepted_checkpoint(self):
+        await self.manager.save_state(self.destination)
+        close = DatabaseStore.close
+        events = []
+        self.manager.on_system_event = lambda name, details: events.append((name, details))
+
+        def fail_old_disposal(store):
+            close(store)
+            if Path(store.db_path) == Path(self.path).resolve():
+                raise OSError("Injected former store disposal failure.")
+
+        with (patch.object(DatabaseStore, "close", fail_old_disposal),
+              patch.object(self.manager._activity, "resume_after_restore",
+                           wraps=self.manager._activity.resume_after_restore) as resume,
+              self.assertLogs(self.manager.logger, level="WARNING")):
+            await self.manager.load_state(self.destination)
+            resume.assert_called_once_with()
+
+        self.assertEqual(self.manager.db_path, self.destination)
+        self.assertEqual(self.manager.libraries[self.library.lib_id].read_text("Draft.md"), "original")
+        with WriterLease(self.path):
+            pass
+        with self.assertRaises(DatabaseOwnershipError):
+            WriterLease(self.destination)
+        await self.manager.flush_callbacks()
+        self.assertIn(("checkpoint_release_failed", {"checkpoint_role": "former_primary", "error_type": "OSError"}), events)
+
+    async def test_switch_drains_an_accepted_old_primary_write_before_handoff(self):
+        await self.manager.save_state(self.destination)
+        entered, release = threading.Event(), threading.Event()
+        write = DatabaseStore.write
+
+        def pause_old_write(store, snapshot, **kwargs):
+            if Path(store.db_path) == Path(self.path).resolve():
+                entered.set()
+                if not release.wait(10):
+                    raise TimeoutError("The old primary write was not released.")
+            return write(store, snapshot, **kwargs)
+
+        with patch.object(DatabaseStore, "write", pause_old_write):
+            self.library.write_file("Draft.md", "accepted before switching")
+            switch = asyncio.create_task(self.manager.load_state(self.destination))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                self.assertFalse(switch.done())
+                with self.assertRaises(DatabaseOwnershipError):
+                    WriterLease(self.path)
+            finally:
+                release.set()
+                await switch
+        with WriterLease(self.path):
+            self.assertEqual(self.saved_draft(self.path), "accepted before switching")
+        self.assertEqual(self.saved_draft(self.destination), "original")
 
     async def test_export_cannot_transfer_a_store_with_a_live_reader(self):
         await self.manager.save_state(self.destination)

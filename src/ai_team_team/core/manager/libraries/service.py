@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from ...exceptions import ResourceNotFoundError, RuntimeAdmissionClosedError, ToolPermissionError
 from .access import LibraryAccessMixin
+from .archives import ArchivedFileMixin
 from .factory import LibraryFactoryMixin
 from .model_reads import ModelReadMixin
 from .private_files import PrivateFileMixin
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 
 class LibraryService(
     LibraryPermissionMixin,
+    ArchivedFileMixin,
     LibraryAccessMixin,
     ModelReadMixin,
     TeamFileMixin,

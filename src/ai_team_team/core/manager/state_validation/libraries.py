@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, Set, Tuple
 
-from ai_team_team.library_paths import file_namespace
+from ai_team_team.library_paths import file_namespace, valid_library_component
 
 from ...exceptions import StateRestoreError
 from .payload import StateValidationPayload
@@ -56,13 +56,7 @@ def validate_libraries(
 
 
 def _validate_library_id(lib_id: object) -> None:
-    if (
-        not isinstance(lib_id, str)
-        or lib_id in {"", ".", ".."}
-        or "/" in lib_id
-        or "\\" in lib_id
-        or "\x00" in lib_id
-    ):
+    if not isinstance(lib_id, str) or lib_id.startswith(".") or not valid_library_component(lib_id):
         raise StateRestoreError(f"Invalid DocLib identifier {lib_id!r}.")
 
 
@@ -70,8 +64,27 @@ def _validate_team_library(row: dict, team_id_set: Set[str]) -> None:
     lib_id = row["lib_id"]
     if row.get("owner_team_id") not in team_id_set or row.get("owner_agent_id") is not None:
         raise StateRestoreError(f"Team DocLib {lib_id!r} has invalid ownership.")
-    if row.get("lifecycle_state") != "active":
-        raise StateRestoreError(f"Team DocLib {lib_id!r} must be active.")
+    if row.get("lifecycle_state") not in {"active", "archived"}:
+        raise StateRestoreError(f"Invalid team DocLib {lib_id!r} lifecycle.")
+
+
+def validate_archive_namespaces(state, files_by_library):
+    archived = {row["lib_id"] for row in state["libraries"] if row["lifecycle_state"] == "archived"
+                and row["library_kind"] == "team"}
+    for lib_id in archived:
+        if any(permission != "READ" for grants in state.get("permissions", {}).get(lib_id, {}).values()
+               for permission in grants.values()):
+            raise StateRestoreError("An archived team DocLib must have read-only ACLs.")
+    for event in state.get("records", ()):
+        archive = event.values["doclib_archive"] if event.table_name == "chat_events" else None
+        if archive is None:
+            continue
+        for lib_id, directories in archive["directories"].items():
+            try:
+                file_namespace((*files_by_library[lib_id], *state.get("links", {}).get(lib_id, {})),
+                               directories=directories)
+            except ValueError as exc:
+                raise StateRestoreError(f"Invalid DocLib archive namespace for {lib_id!r}.") from exc
 
 
 def _validate_private_library(

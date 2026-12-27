@@ -19,7 +19,7 @@ ALLOWED = {
     "notification_claims", "agent_notifications", "agent_activities", "executions",
     "memory_index_requests", "audit_runs", "audit_evidence", "audit_model_requests",
     "audit_execution_evidence", "health_incidents", "health_incident_events", "resource_decisions",
-    "recovery_incidents", "sleep_plans", "notification_suppression", "notification_summary_items",
+    "recovery_incidents", "sleep_plans", "notification_suppression", "notification_summary_items", "manager_config",
 } | {
     table for table, _key in SECTIONS.values()
 }
@@ -39,6 +39,8 @@ def validate_images(images):
             raise StateRestoreError("A recovery before-image requires an exact primary key.")
         if any(type(value) is not str or not value for value in item["key"].values()):
             raise StateRestoreError("Invalid recovery before-image identity.")
+        if item["table"] == "manager_config" and item["key"] != {"config_key": "att_config"}:
+            raise StateRestoreError("Publication may only restore the bound workspace configuration.")
         identity = item["table"], tuple(sorted(item["key"].items()))
         if identity in seen:
             raise StateRestoreError("Duplicate recovery before-image identity.")
@@ -51,6 +53,8 @@ def validate_images(images):
 
 def capture_images(store, delta):
     keys = {}
+    if "att_config" in delta.get("configs", {}):
+        keys["manager_config", "att_config"] = "manager_config", {"config_key": "att_config"}
     for record in delta.get("records", ()):
         table = ACTIVITY_TABLES[record.table_name]
         key = {column.name: record.values[column.name] for column in table.primary_key}

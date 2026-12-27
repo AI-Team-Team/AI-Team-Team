@@ -9,6 +9,8 @@ from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier
 from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle
 from ._support import ChatTestCase
 
+from test.text_replies import tool_reply
+
 
 class HostReadDeliveryTests(ChatTestCase):
     async def test_restore_cannot_cross_an_unfinished_host_read_delivery(self):
@@ -87,7 +89,7 @@ class RuntimeReadDeliveryTests(ActivityTestCase):
                 with patch.object(self.manager._activity, "schedule_notice"):
                     source = await self.manager.send_direct_message(self.root.agent_id, "Delivered through a checkpoint", actor=peer)
                 reading = call("read_chat_message", {"message_id": source.message_id}) if native else LLMResponse(
-                    text=f"Action: read_chat_message(message_id={source.message_id!r})")
+                    text=tool_reply('read_chat_message', message_id=source.message_id))
                 self.steps(reading, idle(native=native))
                 admission = await self.manager.activate_agent(self.root.agent_id)
                 await self.wait(admission)

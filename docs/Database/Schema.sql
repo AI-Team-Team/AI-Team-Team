@@ -1,4 +1,4 @@
--- ATT schema 17: declared relational tables and indexes.
+-- ATT schema 18: declared relational tables and indexes.
 -- Inspect this reference alongside Relational_Constraints.md and Request_and_Token_States.md.
 -- ATT initializes new stores under its writer lease and schema preflight.
 -- Application/ORM defaults and derived optional FTS5 structures are not SQLite server defaults.
@@ -950,6 +950,7 @@ CREATE TABLE notification_suppression (
 	permanent INTEGER NOT NULL CHECK (permanent IN (0, 1)), 
 	remaining_seconds FLOAT, 
 	sampled_at FLOAT NOT NULL, 
+	paused_remaining_seconds FLOAT,
 	status VARCHAR NOT NULL CHECK (status IN ('active', 'expired', 'removed')), 
 	duration_seconds FLOAT, 
 	minimum_seconds FLOAT, 
@@ -959,6 +960,7 @@ CREATE TABLE notification_suppression (
 	CHECK ((scope = 'all' AND source_agent_id IS NULL AND source_team_id IS NULL) OR (scope = 'agent' AND source_agent_id IS NOT NULL AND source_team_id IS NULL) OR (scope = 'agent_team' AND source_team_id IS NOT NULL AND source_agent_id IS NULL)), 
 	CHECK ((permanent = 1 AND remaining_seconds IS NULL AND duration_seconds IS NULL AND minimum_seconds IS NULL AND maximum_seconds IS NULL) OR (permanent = 0 AND remaining_seconds IS NOT NULL AND remaining_seconds >= 0 AND duration_seconds IS NOT NULL AND minimum_seconds IS NOT NULL AND maximum_seconds IS NOT NULL AND duration_seconds BETWEEN minimum_seconds AND maximum_seconds AND minimum_seconds > 0 AND maximum_seconds >= minimum_seconds AND remaining_seconds <= duration_seconds)), 
 	CHECK (permanent = 0 OR status <> 'expired'), 
+	CHECK (paused_remaining_seconds IS NULL OR (status = 'active' AND permanent = 0 AND paused_remaining_seconds BETWEEN 0 AND duration_seconds)),
 	CHECK (state_version > 0), 
 	FOREIGN KEY(agent_id) REFERENCES agents (agent_id) ON DELETE RESTRICT, 
 	FOREIGN KEY(source_agent_id) REFERENCES agents (agent_id) ON DELETE RESTRICT, 
@@ -970,6 +972,7 @@ CREATE TABLE notification_suppression (
 	CHECK (source_team_id IS NULL OR length(trim(source_team_id)) > 0), 
 	CHECK (remaining_seconds IS NULL OR remaining_seconds BETWEEN -1.0e308 AND 1.0e308), 
 	CHECK (sampled_at IS NULL OR sampled_at BETWEEN -1.0e308 AND 1.0e308), 
+	CHECK (paused_remaining_seconds IS NULL OR paused_remaining_seconds BETWEEN -1.0e308 AND 1.0e308),
 	CHECK (status IS NULL OR length(trim(status)) > 0), 
 	CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN -1.0e308 AND 1.0e308), 
 	CHECK (minimum_seconds IS NULL OR minimum_seconds BETWEEN -1.0e308 AND 1.0e308), 
@@ -998,6 +1001,7 @@ CREATE TABLE sleep_plans (
 	latest_wake_seconds FLOAT NOT NULL, 
 	remaining_seconds FLOAT NOT NULL, 
 	sampled_at FLOAT NOT NULL, 
+	paused_remaining_seconds FLOAT,
 	minimum_seconds FLOAT NOT NULL, 
 	maximum_seconds FLOAT NOT NULL, 
 	status VARCHAR NOT NULL CHECK (status IN ('active', 'expired', 'cancelled')), 
@@ -1009,6 +1013,7 @@ CREATE TABLE sleep_plans (
 	CHECK (maximum_seconds >= minimum_seconds), 
 	CHECK (latest_wake_seconds BETWEEN minimum_seconds AND maximum_seconds), 
 	CHECK (remaining_seconds <= latest_wake_seconds), 
+	CHECK (paused_remaining_seconds IS NULL OR (status = 'active' AND paused_remaining_seconds BETWEEN 0 AND latest_wake_seconds)),
 	CHECK (state_version > 0), 
 	FOREIGN KEY(agent_id) REFERENCES agents (agent_id) ON DELETE RESTRICT, 
 	CHECK (sleep_id IS NULL OR length(trim(sleep_id)) > 0), 
@@ -1016,6 +1021,7 @@ CREATE TABLE sleep_plans (
 	CHECK (latest_wake_seconds IS NULL OR latest_wake_seconds BETWEEN -1.0e308 AND 1.0e308), 
 	CHECK (remaining_seconds IS NULL OR remaining_seconds BETWEEN -1.0e308 AND 1.0e308), 
 	CHECK (sampled_at IS NULL OR sampled_at BETWEEN -1.0e308 AND 1.0e308), 
+	CHECK (paused_remaining_seconds IS NULL OR paused_remaining_seconds BETWEEN -1.0e308 AND 1.0e308),
 	CHECK (minimum_seconds IS NULL OR minimum_seconds BETWEEN -1.0e308 AND 1.0e308), 
 	CHECK (maximum_seconds IS NULL OR maximum_seconds BETWEEN -1.0e308 AND 1.0e308), 
 	CHECK (status IS NULL OR length(trim(status)) > 0)
@@ -1165,6 +1171,7 @@ CREATE TABLE chat_events (
 	event_kind VARCHAR NOT NULL CHECK (event_kind IN ('join', 'leave', 'send', 'edit', 'withdraw', 'dissolve')), 
 	actor_agent_id VARCHAR, 
 	created_at FLOAT NOT NULL, 
+	doclib_archive JSON,
 	created_version INTEGER NOT NULL, 
 	PRIMARY KEY (event_id), 
 	UNIQUE (stream_id, sequence), 
@@ -1486,9 +1493,11 @@ CREATE TABLE tool_cooldowns (
 	remaining_seconds FLOAT, 
 	deadline FLOAT, 
 	sampled_at FLOAT NOT NULL, 
+	paused_remaining_seconds FLOAT,
 	state_version INTEGER NOT NULL, 
 	PRIMARY KEY (agent_id, tool_name), 
 	CHECK ((accounting_mode = 'remaining' AND remaining_seconds IS NOT NULL AND remaining_seconds >= 0 AND deadline IS NULL) OR (accounting_mode = 'wall_time' AND deadline IS NOT NULL AND remaining_seconds IS NULL)), 
+	CHECK (paused_remaining_seconds IS NULL OR paused_remaining_seconds >= 0),
 	CHECK (state_version > 0), 
 	FOREIGN KEY(agent_id) REFERENCES agents (agent_id) ON DELETE RESTRICT, 
 	CHECK (agent_id IS NULL OR length(trim(agent_id)) > 0), 
@@ -1497,7 +1506,8 @@ CREATE TABLE tool_cooldowns (
 	CHECK (accounting_mode IS NULL OR length(trim(accounting_mode)) > 0), 
 	CHECK (remaining_seconds IS NULL OR remaining_seconds BETWEEN -1.0e308 AND 1.0e308), 
 	CHECK (deadline IS NULL OR deadline BETWEEN -1.0e308 AND 1.0e308), 
-	CHECK (sampled_at IS NULL OR sampled_at BETWEEN -1.0e308 AND 1.0e308)
+	CHECK (sampled_at IS NULL OR sampled_at BETWEEN -1.0e308 AND 1.0e308),
+	CHECK (paused_remaining_seconds IS NULL OR paused_remaining_seconds BETWEEN -1.0e308 AND 1.0e308)
 );
 
 -- health_incidents

@@ -61,6 +61,7 @@ class Job:
     awaiting_thread_result: bool = False
     outcome_task: Any = None
     attempts: int = 0
+    directory_source_indices: tuple[int, ...] | None = None
 
 
 class CallableExecutor:

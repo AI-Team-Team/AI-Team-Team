@@ -31,6 +31,8 @@ from test.test_att.test_episodic_memory._support import (
     ScriptedMemoryClient,
 )
 
+from test.text_replies import answer_reply, tool_reply
+
 
 
 
@@ -42,8 +44,8 @@ class TestCatalogAndRecall(EpisodicMemoryTestCase):
         self.assertEqual(card.invocation_id, first.invocation_id)
 
         self.client.responses = [
-            f"Action: recall_memory(memory_id={card.memory_id!r})",
-            "Final Answer: I used the historical reference.",
+            tool_reply('recall_memory', memory_id=card.memory_id),
+            answer_reply('I used the historical reference.'),
         ]
         await interact_and_idle(self.manager, self.agent, "Recall the earlier work.", team=self.team)
         self.assertFalse(
@@ -109,8 +111,8 @@ class TestCatalogAndRecall(EpisodicMemoryTestCase):
         self.assertEqual(manager.count_tokens(character, "memory-model"), 3)
 
         self.client.responses = [
-            f"Action: recall_memory(memory_id={card.memory_id!r}, start_line={line}, start_character={column}, character_count=1)",
-            "Action: set_activity_intent(intent={'kind': 'idle'})",
+            tool_reply('recall_memory', memory_id=card.memory_id, start_line=line, start_character=column, character_count=1),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'}),
         ]
         await interact_and_idle(manager, self.agent, "Recall only the character.", team=self.team)
         rows = manager._records.snapshot()
@@ -244,7 +246,7 @@ class TestCatalogAndRecall(EpisodicMemoryTestCase):
 
         await probe_in_activity(self.manager, self.agent, retain)
 
-        self.client.responses = ["Final Answer: reused"]
+        self.client.responses = [answer_reply('reused')]
         await interact_and_idle(self.manager, self.agent, "Continue the work.", team=self.team)
         business_calls = [call for call in self.client.calls if not call["require_json"]]
         self.assertIn(card.memory_id, business_calls[-1]["system_instruction"])
@@ -257,9 +259,9 @@ class TestCatalogAndRecall(EpisodicMemoryTestCase):
         card = next(iter(self.manager._memory.cards.values()))
         self.manager.config.activity.model_requests_per_invocation = 1
         self.client.responses = [
-            f"Action: recall_memory(memory_id={card.memory_id!r})",
-            f"Action: keep_memory_in_context(memory_id={card.memory_id!r}, note='Review the source.')",
-            "Action: set_activity_intent(intent={'kind': 'idle'})",
+            tool_reply('recall_memory', memory_id=card.memory_id),
+            tool_reply('keep_memory_in_context', memory_id=card.memory_id, note='Review the source.'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'}),
         ]
         start = len(self.client.calls)
         admission = await self.manager.activate_agent(self.agent.agent_id)

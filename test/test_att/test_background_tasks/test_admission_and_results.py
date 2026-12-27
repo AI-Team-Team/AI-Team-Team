@@ -138,7 +138,7 @@ class AdmissionTests(BackgroundTestCase):
         self.assertFalse(self.records("chat_messages"))
         self.assertNotIn("SENSITIVE_BODY", str(self.root.message_history))
 
-    async def test_cooldown_overflow_keeps_background_admission_rejected(self):
+    async def test_live_cooldown_remains_closed_across_a_large_wall_clock_rollback(self):
         from ai_team_team import RetryableToolError, ToolBusinessError
 
         self.manager.register_runtime_clock(self.clock)
@@ -155,7 +155,8 @@ class AdmissionTests(BackgroundTestCase):
         self.assertEqual(cooldowns[0].values["deadline"], 1e308)
 
         with patch.object(self.clock, "wall_time", return_value=-1e308):
-            with self.assertRaisesRegex(ToolBusinessError, "too large to display") as rejected:
+            self.assertEqual(self.manager._activity.cooldown_remaining(cooldowns[0]), 1e308)
+            with self.assertRaisesRegex(ToolBusinessError, "cooling down") as rejected:
                 await self.start("operation")
 
         self.assertEqual(rejected.exception.error_kind, "tool_cooldown")

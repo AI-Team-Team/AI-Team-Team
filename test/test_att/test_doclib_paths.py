@@ -140,7 +140,7 @@ class DocLibPathTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((set(self.manager.teams), set(self.manager.agents), set(managed_root.iterdir())), before)
 
     async def test_initial_document_path_keeps_its_spelling_across_save_and_restore(self):
-        name = "\u2003Draft.md"
+        name = "café Draft.md"
         content = "initial draft"
         team = self.make_team(initial_docs={f"/./{name}": content})
         library = team.doc_library
@@ -161,6 +161,14 @@ class DocLibPathTests(unittest.IsolatedAsyncioTestCase):
         restored = self.manager.teams[team.team_id].doc_library
         self.assertEqual(os.listdir(restored.root_dir), [name])
         self.assertEqual(restored.read_text(name), content)
+
+    async def test_portable_names_allow_internal_ascii_spaces_and_reject_other_whitespace(self):
+        for name in ("COM².txt", "con.md", "NUL", "bad:name", "trailing.", "trailing ",
+                     " leading", "\u2003Draft.md", "team\u00a0draft.md"):
+            with self.subTest(name=name):
+                with self.assertRaises(PermissionError):
+                    self.manager.normalize_library_path(f"/{name}/Notes.md")
+        self.assertEqual(self.manager.normalize_library_path("Café draft.md"), "/Café draft.md")
 
     async def test_rejected_file_mutations_restore_the_previous_namespace(self):
         original = {"Review/Draft.md": "draft", "Review/Notes.md": "notes"}

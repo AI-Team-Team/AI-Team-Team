@@ -11,6 +11,8 @@ from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelSt
 
 from ._support import ActivityTestCase, call, idle
 
+from test.text_replies import tool_reply
+
 
 class NotificationAndToolTests(ActivityTestCase):
     async def test_invalid_background_target_is_a_redacted_correctable_call_in_both_modes(self):
@@ -23,7 +25,7 @@ class NotificationAndToolTests(ActivityTestCase):
                 if native:
                     action = call("start_background_task", {"tool_name": target, "arguments": arguments})
                 else:
-                    action = LLMResponse(text=f"Action: start_background_task(tool_name={target!r}, arguments={arguments!r})")
+                    action = LLMResponse(text=tool_reply('start_background_task', tool_name=target, arguments=arguments))
                 self.steps(action, idle(native=native))
                 admission = await self.manager.activate_agent(self.root.agent_id)
                 await self.wait(admission)
@@ -36,8 +38,10 @@ class NotificationAndToolTests(ActivityTestCase):
     async def test_ambiguous_text_task_target_never_persists_private_input(self):
         self.manager.config.tool_calling_mode = "react"
         secret = "REJECTED_PRIVATE_WRITE_BODY"
-        self.steps(LLMResponse(text='Action: start_background_task("write_private_file", '
-            f'tool_name="list_public_libraries", arguments={{"path":"note.txt","content":"{secret}"}})'), idle(native=False))
+        duplicate_target = ('{"type":"tool_call","name":"start_background_task","arguments":{'
+                            '"tool_name":"write_private_file","tool_name":"list_public_libraries",'
+                            f'"arguments":{{"path":"note.txt","content":"{secret}"}}' + "}}")
+        self.steps(LLMResponse(text=duplicate_target), idle(native=False))
         admission = await self.manager.activate_agent(self.root.agent_id)
         await self.wait(admission)
         await self.settle()
@@ -65,7 +69,7 @@ class NotificationAndToolTests(ActivityTestCase):
             responses = [call("denied"), call("missing"), call("absent"), idle()]
             if not native:
                 responses = [
-                    LLMResponse(text=f"Action: {name}()")
+                    LLMResponse(text=tool_reply(name))
                     for name in ("denied", "missing", "absent")
                 ] + [idle(native=False)]
             start = len(self.client.requests)
@@ -238,7 +242,7 @@ class NotificationAndToolTests(ActivityTestCase):
 
         async def invoke(*, native):
             self.manager.config.tool_calling_mode = "native" if native else "text_react"
-            action = call("flaky") if native else LLMResponse(text="Action: flaky()")
+            action = call("flaky") if native else LLMResponse(text=tool_reply('flaky'))
             self.steps(action, idle(native=native))
             admission = await self.manager.activate_agent(self.root.agent_id)
             await self.wait(admission)
@@ -257,7 +261,9 @@ class NotificationAndToolTests(ActivityTestCase):
                 prefix = "[business_error]" if native else "Observation [business_error]:"
                 observations = [message["content"] for message in prompt if message["role"] == role]
                 self.assertIn(f"{prefix} The tool is cooling down with {seconds} s remaining.", observations)
-                self.assertEqual(self.records("tool_cooldowns"), original_cooldowns)
+                current, = self.records("tool_cooldowns")
+                self.assertEqual((current.values["fault_id"], current.values["deadline"]),
+                                 (original_cooldowns[0].values["fault_id"], original_cooldowns[0].values["deadline"]))
                 self.assertEqual(calls, 1)
 
         self.clock.advance(0.25)

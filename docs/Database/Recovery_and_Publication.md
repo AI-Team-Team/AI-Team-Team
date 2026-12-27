@@ -81,6 +81,10 @@ Several directory renames and a SQLite transaction can fail at different moments
 
 The journal and manifest let a later startup reconcile a process exit between these steps before granting managed mutation authority.
 
+For a restore into a different workspace, SQLite records the destination and publication ID before staging begins.
+
+A later start can find and settle that destination using only the checkpoint path, even if the saved workspace still points to the original location.
+
 An accepted publication decision supplies evidence for choosing the complete generation instead of guessing from whichever directories happen to exist.
 
 Permanent Agent deletion checks retained references and journals the intended private directory removal.
@@ -120,6 +124,8 @@ A rollback timestamp is at least as late as preparation and any previous durable
 A later startup reconciles prepared, published, and rollback decisions before allowing new managed mutation.
 
 Cleanup or callback failure after committed publication is observational and does not undo the accepted generation.
+
+The manager reports a former checkpoint's release failure through a system event and the log, and continues the accepted generation's recovery handoffs.
 
 A post-publication scheduling failure leaves pending notices against the new generation instead of claiming rollback or falsely recording activation.
 
@@ -205,13 +211,17 @@ A cancellation request with no stop acknowledgement cannot be promoted into conf
 
 ## Timers, Context, and History
 
-Sleep and timed suppression resume from their latest persisted remaining duration anchored at restoration start, excluding offline time.
+Running sleep and timed suppression resume at restoration start after deducting elapsed offline time by default.
 
 If staging consumes that remainder, wake dispatch waits until publication succeeds.
 
 Protected interruption findings may independently require earlier owner activation.
 
 Tool and migration cooldowns use their captured offline-time accounting policy, which counts downtime by default.
+
+An Agent's accepted retirement normally persists a frozen remaining duration for each personal countdown.
+
+Those durations survive offline time, and the corresponding clocks restart at the accepted reactivation.
 
 Persisted countdown precision includes checkpoint interval, event-loop scheduling, and commit delay rather than an exact final instant before a crash.
 

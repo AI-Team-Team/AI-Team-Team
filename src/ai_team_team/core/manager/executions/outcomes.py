@@ -22,6 +22,7 @@ class OutcomeMixin:
     async def accept_result(self, job, result):
         """Apply the same final authority check to normal and late outcomes."""
         result._execution_id = job.execution_id
+        result._directory_source_indices = job.directory_source_indices
         try:
             accepted = await self.complete(job, result)
         except PermissionError:
@@ -141,10 +142,11 @@ class OutcomeMixin:
         if result.status in {ToolResultStatus.TRANSIENT_ERROR, ToolResultStatus.INTERNAL_ERROR} and result.error_kind != "auditor_failure":
             seconds = self.manager.config.activity.tool_cooldown_seconds
             include = self.manager.config.activity.cooldown_downtime == "include"
+            sampled_at = self.clock.wall_time()
             cooldown = capture(self.manager, "tool_cooldowns", agent_id=job.context.agent_id,
                 tool_name=job.tool.name, fault_id=job.execution_id, accounting_mode="wall_time" if include else "remaining",
-                remaining_seconds=None if include else seconds, deadline=self.clock.wall_time() + seconds if include else None,
-                sampled_at=self.clock.wall_time())
+                remaining_seconds=None if include else seconds, deadline=sampled_at + seconds if include else None,
+                sampled_at=sampled_at, paused_remaining_seconds=None)
             records.append(cooldown)
             cooldown_deadline = self.clock.monotonic() + seconds
         notices, ids = self.notice_records(previous, "terminal", created_at=finished_at)
@@ -160,7 +162,5 @@ class OutcomeMixin:
         finally:
             if cooldown is not None and self.manager._records.index.get(cooldown.identity) == cooldown:
                 key = job.context.agent_id, job.tool.name
-                if cooldown.values["accounting_mode"] == "remaining":
-                    self.manager._activity.cooldown_deadlines[key] = cooldown_deadline
-                else:
-                    self.manager._activity.cooldown_deadlines.pop(key, None)
+                self.manager._activity.cooldown_deadlines[key] = cooldown_deadline
+                self.manager._activity.ensure_countdown_sampler()

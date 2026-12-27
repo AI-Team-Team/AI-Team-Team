@@ -139,18 +139,28 @@ class PersonalActivityService(
         agent = self.manager._agents_by_id.get(owner)
         return agent is not None and agent.lifecycle_state == "active"
 
+    def countdown_running(self, row):
+        agent = self.manager._agents_by_id.get(row.values["agent_id"])
+        return agent is not None and agent.lifecycle_state != "dead" and row.values["paused_remaining_seconds"] is None
+
     def suspend_inactive_timers(self, owner):
         timer = self.timers.pop(owner, None)
         if timer is not None:
             timer.cancel()
         session = self.sessions.get(owner)
-        if session is not None:
+        sleep = self.active_sleep_plan(session)
+        if session is not None and (sleep is None or not self.countdown_running(sleep)):
             session.sleep_deadline = None
         for row in self.manager._records.snapshot():
-            if row.table_name == "notification_suppression" and row.values["agent_id"] == owner:
+            if row.values.get("agent_id") != owner:
+                continue
+            if row.table_name == "notification_suppression":
                 preference_id = row.values["preference_id"]
                 self.cancel_suppression_timer(preference_id)
-                self.suppression_deadlines.pop(preference_id, None)
+                if not self.countdown_running(row):
+                    self.suppression_deadlines.pop(preference_id, None)
+            elif row.table_name == "tool_cooldowns" and not self.countdown_running(row):
+                self.cooldown_deadlines.pop((owner, row.values["tool_name"]), None)
 
     def resume_owner_activity(self, owner):
         if not self.countdown_owner_active(owner):

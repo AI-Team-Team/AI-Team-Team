@@ -4,7 +4,7 @@ import os
 import re
 import unicodedata
 from collections.abc import Iterable
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import PurePosixPath
 
 
 _ASCII_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
@@ -34,22 +34,22 @@ def normalize_path(path: str, allow_root: bool) -> str:
     parts = PurePosixPath(candidate.lstrip("/")).parts
     if not parts or ".." in parts:
         raise PermissionError("Access denied: Path traversal attempted.")
-    if any(not part.strip() for part in parts):
-        raise PermissionError("Access denied: Blank library path components are not allowed.")
-    if os.name == "nt":
-        for part in parts:
-            if _reserved_windows_name(part):
-                raise PermissionError("Access denied: Invalid Windows library path component.")
+    if any(not valid_library_component(part) for part in parts):
+        raise PermissionError("Access denied: Invalid portable library path component.")
     return "/".join(parts)
 
 
-def _reserved_windows_name(name: str) -> bool:
-    # Use the platform's full check where available, including on newer Python.
-    isreserved = getattr(os.path, "isreserved", None)
-    if isreserved is not None:
-        return isreserved(name)
-    return (name.endswith((".", " ")) or any(ord(char) < 32 or char in '<>:"|?*' for char in name)
-            or PureWindowsPath(name).is_reserved())
+_WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
+
+
+def valid_library_component(name: str) -> bool:
+    """Apply the same portable spelling rule on every host."""
+    return (bool(name) and name == name.strip() and name not in {".", ".."}
+            and not name.endswith(".") and not contains_ascii_control_characters(name)
+            and not any(char in '<>:"/\\|?*' or (char != " " and char.isspace()) for char in name)
+            and name.partition(".")[0].rstrip(" ").upper() not in _WINDOWS_DEVICES)
 
 
 def collision_key(path: str) -> str:
@@ -63,12 +63,15 @@ def _path_entries(path: str):
         path, _, _ = path.rpartition("/")
 
 
-def file_namespace(paths: Iterable[str]) -> dict[str, tuple[str, bool]]:
-    """Index normalized file-like entries and their implicit directories."""
+def file_namespace(paths: Iterable[str], *, directories: Iterable[str] = ()) -> dict[str, tuple[str, bool]]:
+    """Index normalized leaves and real or implied directories."""
     entries: dict[str, tuple[str, bool]] = {}
     for leaf in paths:
         for path in _path_entries(leaf):
             add_namespace_entry(entries, path, directory=path != leaf)
+    for directory in directories:
+        for path in _path_entries(directory):
+            add_namespace_entry(entries, path, directory=True)
     return entries
 
 

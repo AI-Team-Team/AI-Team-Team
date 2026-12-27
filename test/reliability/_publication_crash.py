@@ -85,10 +85,36 @@ async def before_first_deletion_receipt(path, workspace, phase):
     raise AssertionError("The deletion exit did not occur.")
 
 
+async def during_relocation(path, workspace, destination, phase):
+    client = UnusedClient()
+    manager = ATTManager(Agent("RecoveryHost", "Architect", client),
+        ATTConfig(workspace_root=workspace), persistence_mode="volatile")
+    manager.register_llm_client("fixture", client)
+    target, method = {
+        "before_journal": (PublicationJournal, "prepare"),
+        "after_journal": (PublicationJournal, "prepare"),
+        "after_publish": (manager, "_publish_staged_libraries"),
+        "after_commit": (manager, "_discard_library_backups"),
+        "after_cleanup": (manager, "_discard_library_backups"),
+    }[phase]
+    original = getattr(target, method)
+
+    def interrupt(*args, **kwargs):
+        if phase in {"after_journal", "after_publish", "after_cleanup"}:
+            original(*args, **kwargs)
+        os._exit(73)
+
+    with patch.object(target, method, interrupt):
+        await manager.load_state(path, workspace_root=destination)
+    raise AssertionError("The relocation exit did not occur.")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "files":
         partial_files(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
     elif sys.argv[1] == "delete-agent":
         asyncio.run(before_first_deletion_receipt(sys.argv[2], sys.argv[3], sys.argv[4]))
+    elif sys.argv[1] == "relocate":
+        asyncio.run(during_relocation(*sys.argv[2:]))
     else:
         asyncio.run(before_notice(sys.argv[2], sys.argv[3]))

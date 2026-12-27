@@ -10,9 +10,9 @@ def changed_rows(before, after, key):
     return [row for row in after if original.get(key(row)) != row]
 
 
-async def prepare_domain_recovery(manager, staged, state, annotations, events, *, restoration_start):
+async def prepare_domain_recovery(manager, staged, state, annotations, events, *, restoration_start, restoration_wall):
     staged._activity.clock = manager._activity.clock
-    await staged._activity.after_restore(restoration_start=restoration_start)
+    await staged._activity.after_restore(restoration_start=restoration_start, restoration_wall=restoration_wall)
     staged._migration.cooldown_deadlines = {
         row.values["team_id"]: restoration_start + row.values["remaining_seconds"]
         for row in staged._records.snapshot()

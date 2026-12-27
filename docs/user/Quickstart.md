@@ -82,12 +82,13 @@ class DemoClient:
         if require_json:
             raise ValueError("This demo does not provide optional memory-indexing responses.")
         if self.answer and self.calls == 1:
-            return LLMResponse(text="Final Answer: The demo received its instruction.")
+            return LLMResponse(text=json.dumps({"type": "answer", "content": "The demo received its instruction."}))
         if self.native:
             return LLMResponse(tool_calls=[
                 ToolCall(f"idle-{self.calls}", "set_activity_intent", {"intent": {"kind": "idle"}})
             ])
-        return LLMResponse(text="Action: set_activity_intent(intent={'kind': 'idle'})")
+        return LLMResponse(text=json.dumps({"type": "tool_call", "name": "set_activity_intent",
+                                            "arguments": {"intent": {"kind": "idle"}}}))
 
 
 async def run_demo(workspace: Path, *, native: bool = True) -> dict[str, Any]:
@@ -271,7 +272,7 @@ async def my_generator_handler(
     require_json: bool = False
 ) -> str:
     # Perform actual SDK completion call here
-    return "Action: set_activity_intent(intent={'kind': 'idle'})"
+    return '{"type":"tool_call","name":"set_activity_intent","arguments":{"intent":{"kind":"idle"}}}'
 
 manager.register_generator_handler(my_generator_handler)
 
@@ -295,12 +296,16 @@ manager.register_tool(search_knowledge_base)
 
 ATT derives and validates each tool's parameter schema from its callable, while the description should still explain the operation's purpose and any important domain constraints.
 
-Text ReAct actions use safe Python literal and keyword syntax:
+Each Text ReAct model reply is a single JSON object.
 
-- `Action: search_knowledge_base(query="Iris character profile", limit=3)`
-- `Action: query_db(sql_command="SELECT * FROM characters")`
+A tool call uses `type: "tool_call"` and names its arguments in a JSON object.
 
-Malformed, truncated, ambiguous, or schema-invalid arguments are rejected without executing the tool.
+- `{"type": "tool_call", "name": "search_knowledge_base", "arguments": {"query": "Iris character profile", "limit": 3}}`
+- `{"type": "tool_call", "name": "query_db", "arguments": {"sql_command": "SELECT * FROM characters"}}`
+
+An ordinary answer uses `{"type": "answer", "content": "I found Iris's character profile."}`.
+
+ATT executes only a valid `tool_call` whose arguments match the tool schema and whose caller has the required permissions.
 
 ### Tool Interception Auditing
 
@@ -442,10 +447,10 @@ Independent-to-independent communication is permissive without a Request or Agre
 
 The invoking Agent must be an active member of its current invocation-scoped AgentTeam, and communication tools never accept overrides for the sender, policy, direction, or approval principals.
 
-- **Request a governed channel**: `Action: request_peer_communication(team_id="AT-xyz789", rationale="Coordinate the audit")`
-- **Send a peer message**: `Action: send_peer_message(team_id="AT-xyz789", message="Verify the status of Iris")`
-- **Revoke a channel**: `Action: revoke_peer_agreement(agreement_id="CA-123", reason="Coordination complete")`
-- **Escalate to the parent**: `Action: delegate_escalation(objective="Failed to verify rule consistency", rationale="Depth limit reached")`
+- **Request a governed channel**: `{"type": "tool_call", "name": "request_peer_communication", "arguments": {"team_id": "AT-xyz789", "rationale": "Coordinate the audit"}}`
+- **Send a peer message**: `{"type": "tool_call", "name": "send_peer_message", "arguments": {"team_id": "AT-xyz789", "message": "Verify the status of Iris"}}`
+- **Revoke a channel**: `{"type": "tool_call", "name": "revoke_peer_agreement", "arguments": {"agreement_id": "CA-123", "reason": "Coordination complete"}}`
+- **Escalate to the parent**: `{"type": "tool_call", "name": "delegate_escalation", "arguments": {"objective": "Failed to verify rule consistency", "rationale": "Depth limit reached"}}`
 
 Under an approval policy, `send_peer_message` requires an active Agreement; under the permissive policy, it delivers directly without creating an implicit Agreement.
 
@@ -475,7 +480,7 @@ manager.register_model("handler-native", {
 
 Force Native mode only after the selected adapter or handler converts its SDK response into actual `ToolCall` objects.
 
-An `Action: ...` string is Text ReAct output and is not a Native tool call.
+Text ReAct encodes a tool request or answer in a single JSON object.
 
 The complete offline example exercises both formats with matching capability declarations.
 
@@ -549,29 +554,32 @@ team = manager.create_agent_team(
 
 ReAct agents can dynamically specify different models when spawning child subagent teams via the `dispatch_subagent` tool:
 
-```plaintext
-Thought: I need a strong planner and a fast writer. I will spawn a child team of 3 agents.
-Action: dispatch_subagent(
-    task="Write the report",
-    team_purpose="Reporting",
-    member_configs={
-        "Planner": {
-            "model": "handler-analysis",
-            "role_description": "Designs outline and schedules work",
-            "system_instructions": "Focus on clarity and conciseness"
-        },
-        "Writer": {
-            "model": "handler-writing",
-            "role_description": "Drafts the report sections",
-            "system_instructions": "Use rich descriptors and clean prose"
-        },
-        "Reviewer": {
-            "model": "handler-writing",
-            "role_description": "Checks logic and style consistency",
-            "system_instructions": "Be strict on formatting rules"
-        }
+```json
+{
+  "type": "tool_call",
+  "name": "dispatch_subagent",
+  "arguments": {
+    "task": "Write the report",
+    "team_purpose": "Reporting",
+    "member_configs": {
+      "Planner": {
+        "model": "handler-analysis",
+        "role_description": "Designs outline and schedules work",
+        "system_instructions": "Focus on clarity and conciseness"
+      },
+      "Writer": {
+        "model": "handler-writing",
+        "role_description": "Drafts the report sections",
+        "system_instructions": "Use rich descriptors and clean prose"
+      },
+      "Reviewer": {
+        "model": "handler-writing",
+        "role_description": "Checks logic and style consistency",
+        "system_instructions": "Be strict on formatting rules"
+      }
     }
-)
+  }
+}
 ```
 
 ### Reusing an Existing Agent
@@ -627,15 +635,18 @@ Every Agent Team features a built-in document library (`DocLib`) to store docume
 
 To bridge the context gap when spawning a child team, you can pass initial files directly into the child's default DocLib during `dispatch_subagent`:
 
-```plaintext
-Thought: I need a subagent team to write a report. I will pass the design outline directly to their library.
-Action: dispatch_subagent(
-    task="Draft the report using design_outline.md as reference.",
-    team_purpose="Report Draft",
-    initial_documents={
-        "design_outline.md": "# Design Outline\n1. Intro\n2. Design Specs\n3. Conclusion"
+```json
+{
+  "type": "tool_call",
+  "name": "dispatch_subagent",
+  "arguments": {
+    "task": "Draft the report using design_outline.md as reference.",
+    "team_purpose": "Report Draft",
+    "initial_documents": {
+      "design_outline.md": "# Design Outline\n1. Intro\n2. Design Specs\n3. Conclusion"
     }
-)
+  }
+}
 ```
 
 ### Library Discovery & Metadata
@@ -653,30 +664,30 @@ team = manager.create_agent_team(
 
 Other teams can search for discoverable libraries at runtime:
 
-- `Action: list_public_libraries()`
+- `{"type": "tool_call", "name": "list_public_libraries", "arguments": {}}`
 
 ### Granting and Requesting Access (ACL)
 
 By default, a team's DocLib is private and only accessible by its own members.
 To share a document or folder, the owner team can grant permissions:
 
-- **Grant access**: `Action: grant_library_permission(lib_id="DL-AT-abc123", path="/specs", target_team_id="AT-xyz789", permission="READ")`
-- **Revoke access**: `Action: revoke_library_permission(lib_id="DL-AT-abc123", path="/specs", target_team_id="AT-xyz789")`
+- **Grant access**: `{"type": "tool_call", "name": "grant_library_permission", "arguments": {"lib_id": "DL-AT-abc123", "path": "/specs", "target_team_id": "AT-xyz789", "permission": "READ"}}`
+- **Revoke access**: `{"type": "tool_call", "name": "revoke_library_permission", "arguments": {"lib_id": "DL-AT-abc123", "path": "/specs", "target_team_id": "AT-xyz789"}}`
 
 Agent teams can request access by sending a peer message to the owner team:
 
-- `Action: send_peer_message(team_id="AT-abc123", message="Please grant READ permission to team AT-xyz789 for library DL-AT-abc123 path /specs.")`
+- `{"type": "tool_call", "name": "send_peer_message", "arguments": {"team_id": "AT-abc123", "message": "Please grant READ permission to team AT-xyz789 for library DL-AT-abc123 path /specs."}}`
 
 ### File Operations (Token-Based Context Protection)
 
 Agent teams can use standard file operations:
 
-- **Write file**: `Action: write_library_file(lib_id="DL-AT-abc123", path="/specs/guide.txt", content="New guide text")`
-- **Read file by lines**: `Action: read_library_file(lib_id="DL-AT-abc123", path="/specs/guide.txt", start_line=1, end_line=50)`
-- **Read a long line by characters**: `Action: read_library_file(lib_id="DL-AT-abc123", path="/data/minified.json", start_line=1, start_character=1, character_count=20000)`
-- **List files**: `Action: list_library_files(lib_id="DL-AT-abc123", path="/")`
-- **Delete file**: `Action: delete_library_file(lib_id="DL-AT-abc123", path="/specs/guide.txt")`
-- **Create managed file link**: `Action: create_library_link(source_lib_id="DL-AT-xyz789", source_path="/references/guide.txt", target_lib_id="DL-AT-abc123", target_path="/specs/guide.txt")`
+- **Write file**: `{"type": "tool_call", "name": "write_library_file", "arguments": {"lib_id": "DL-AT-abc123", "path": "/specs/guide.txt", "content": "New guide text"}}`
+- **Read file by lines**: `{"type": "tool_call", "name": "read_library_file", "arguments": {"lib_id": "DL-AT-abc123", "path": "/specs/guide.txt", "start_line": 1, "end_line": 50}}`
+- **Read a long line by characters**: `{"type": "tool_call", "name": "read_library_file", "arguments": {"lib_id": "DL-AT-abc123", "path": "/data/minified.json", "start_line": 1, "start_character": 1, "character_count": 20000}}`
+- **List files**: `{"type": "tool_call", "name": "list_library_files", "arguments": {"lib_id": "DL-AT-abc123", "path": "/"}}`
+- **Delete file**: `{"type": "tool_call", "name": "delete_library_file", "arguments": {"lib_id": "DL-AT-abc123", "path": "/specs/guide.txt"}}`
+- **Create managed file link**: `{"type": "tool_call", "name": "create_library_link", "arguments": {"source_lib_id": "DL-AT-xyz789", "source_path": "/references/guide.txt", "target_lib_id": "DL-AT-abc123", "target_path": "/specs/guide.txt"}}`
 
 All `read_library_file` operations limit returned decoded content to `ATTConfig.file_read.max_read_tokens`, regardless of file size, line count, or requested range.
 A partial result supplies `next_line`, `next_character`, and `file_version`; pass those coordinates and the version as `expected_file_version` to continue without gaps.
@@ -697,12 +708,12 @@ Private files are not automatically included in model prompts or shared conversa
 
 The current AI can deliberately use:
 
-- `Action: write_private_file(path="notes/hypothesis.md", content="...")`
-- `Action: read_private_file(path="notes/hypothesis.md", start_line=1, end_line=50)`
-- `Action: list_private_files(path="/")`
-- `Action: move_private_file(source_path="draft.md", target_path="final.md")`
-- `Action: delete_private_file(path="obsolete.md")`
-- `Action: publish_private_file(source_path="final.md", target_path="research/final.md")`
+- `{"type": "tool_call", "name": "write_private_file", "arguments": {"path": "notes/hypothesis.md", "content": "..."}}`
+- `{"type": "tool_call", "name": "read_private_file", "arguments": {"path": "notes/hypothesis.md", "start_line": 1, "end_line": 50}}`
+- `{"type": "tool_call", "name": "list_private_files", "arguments": {"path": "/"}}`
+- `{"type": "tool_call", "name": "move_private_file", "arguments": {"source_path": "draft.md", "target_path": "final.md"}}`
+- `{"type": "tool_call", "name": "delete_private_file", "arguments": {"path": "obsolete.md"}}`
+- `{"type": "tool_call", "name": "publish_private_file", "arguments": {"source_path": "final.md", "target_path": "research/final.md"}}`
 
 Publishing copies the file to the current team's built-in DocLib and keeps the private source.
 A collision is rejected unless `overwrite=True`, and the target path is always checked for current team `WRITE` permission.

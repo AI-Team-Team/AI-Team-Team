@@ -6,6 +6,8 @@ from ai_team_team import Agent, LLMResponse
 from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle
 from test.test_att.test_runtime_contracts._fixtures import ScriptedModelClient, ModelStep
 
+from test.text_replies import tool_reply
+
 
 class ChatRuntimeTests(ActivityTestCase):
     async def test_repeated_native_call_id_in_distinct_requests_is_not_a_replayed_message(self):
@@ -30,7 +32,7 @@ class ChatRuntimeTests(ActivityTestCase):
             peer = self.manager.register_agent(Agent(f"Peer-{native}", "Researcher", peer_client))
             self.manager.register_llm_client(f"peer-{native}", peer_client)
             publish = call("send_direct_message", {"agent_id": peer.agent_id, "markdown": "Explicitly public"}) if native else LLMResponse(
-                text=f"Action: send_direct_message(agent_id={peer.agent_id!r}, markdown='Explicitly public')")
+                text=tool_reply('send_direct_message', agent_id=peer.agent_id, markdown='Explicitly public'))
             self.steps(LLMResponse(text="A personal answer, not a chat publication"), publish, idle(native=native))
             admission = await self.manager.activate_agent(self.root.agent_id)
             await self.wait(admission)

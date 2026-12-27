@@ -447,6 +447,7 @@ class RuntimeRegistry:
                 "list_health_incidents", "inspect_health_incident", "claim_health_incident", "acknowledge_health_incident",
                 "inspect_team_formation", "respond_team_invitation",
                 "list_private_files", "read_private_file", "write_private_file",
+                "list_personal_file_archives", "list_archived_library_files", "read_archived_library_file",
                 "delete_private_file", "move_private_file", "search_memories",
                 "recall_memory", "keep_memory_in_context", "forget_memory", "list_public_libraries",
             }

@@ -207,7 +207,7 @@ Per-callback observation tasks isolate self-cancellation from the ordered dispat
     Arbitrates dynamic team reorganizations and updates parental references.
   * `await save_state(path: Optional[str] = None, full: bool = True)`
     Queues and waits for a full snapshot, or a configuration delta when `full=False`.
-  * `await load_state(path: str)`
+  * `await load_state(path: str, *, workspace_root: str | None = None)`
     Stages and validates every persisted reference, model binding, topology edge, DocLib file, ACL, and managed link before atomically publishing the restored runtime.
   * `await flush_state()`
     Waits for all queued incremental commits.
@@ -412,7 +412,7 @@ Communication is not a per-call strategy interface: its strict Pydantic configur
 
 ## Database Schema & ORM Models
 
-SQLAlchemy models and relational activity tables mapping schema 17 are grouped in the [`models`](../../src/ai_team_team/database/models/) package:
+SQLAlchemy models and relational activity tables mapping schema 18 are grouped in the [`models`](../../src/ai_team_team/database/models/) package:
 
 * **`ManagerConfigModel`**: Key-value stores for serialized configuration payloads and Root AI targets.
 * **`AgentModel`, `AgentMessageModel`, and `AgentInboxModel`**: Use immutable `agent_id` primary/foreign keys and persist lifecycle profiles, bounded Working Context, and identity-addressed notifications.

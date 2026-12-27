@@ -4,6 +4,8 @@ import asyncio
 
 from test.async_waits import wait_for_runtime
 
+from test.text_replies import tool_reply
+
 
 async def interact_and_idle(manager, agent, prompt="Continue.", *, team=None):
     """Observe an answer, then wait for the script's explicit idle decision."""
@@ -37,7 +39,7 @@ async def probe_in_activity(manager, agent, callback, *, team=None):
         return "Probe completed."
 
     manager.register_tool(name, "Run the explicitly requested test probe.", probe)
-    client.responses = [f"Action: {name}()", "Action: set_activity_intent(intent={'kind': 'idle'})"]
+    client.responses = [tool_reply(name), tool_reply('set_activity_intent', intent={'kind': 'idle'})]
     try:
         await interact_and_idle(manager, agent, team=team)
         return await completion

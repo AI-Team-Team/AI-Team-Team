@@ -134,8 +134,17 @@ Membership voting and episodic-memory tools appear only when their corresponding
 
 An Agent requests a subsequent scope explicitly:
 
-```text
-Action: set_operation_scope(scope={"kind": "agent_team", "team_id": "AT-example"})
+```json
+{
+  "type": "tool_call",
+  "name": "set_operation_scope",
+  "arguments": {
+    "scope": {
+      "kind": "agent_team",
+      "team_id": "AT-example"
+    }
+  }
+}
 ```
 
 The result is `PENDING_BOUNDARY`, and the requested scope takes effect after the complete batch's checkpoint commits with current authority.
@@ -164,14 +173,40 @@ Only after the complete exchange and accepted checkpoint can the requested next 
 
 Idle is an explicit personal choice:
 
-```text
-Action: set_activity_intent(intent={"kind": "idle"})
+```json
+{
+  "type": "tool_call",
+  "name": "set_activity_intent",
+  "arguments": {
+    "intent": {
+      "kind": "idle"
+    }
+  }
+}
 ```
 
 Sleep always has a finite safeguard, even when early wake conditions are supplied:
 
-```text
-Action: set_activity_intent(intent={"kind": "sleep", "countdown": {"hours": 1}, "early_conditions": [{"kind": "message", "source_kind": "agent", "source_id": "person-id"}]})
+```json
+{
+  "type": "tool_call",
+  "name": "set_activity_intent",
+  "arguments": {
+    "intent": {
+      "kind": "sleep",
+      "countdown": {
+        "hours": 1
+      },
+      "early_conditions": [
+        {
+          "kind": "message",
+          "source_kind": "agent",
+          "source_id": "person-id"
+        }
+      ]
+    }
+  }
+}
 ```
 
 Supplied day, hour, and minute components must be positive integers; omit unused units rather than supplying zero or null.
@@ -192,8 +227,19 @@ Scheduling policy still applies: a queue-mode health notice does not itself acti
 
 Permanent or timed do-not-disturb preferences suppress ordinary reminders rather than source delivery or deliberate inspection:
 
-```text
-Action: set_notification_suppression(preference={"scope": "all", "countdown": {"minutes": 30}})
+```json
+{
+  "type": "tool_call",
+  "name": "set_notification_suppression",
+  "arguments": {
+    "preference": {
+      "scope": "all",
+      "countdown": {
+        "minutes": 30
+      }
+    }
+  }
+}
 ```
 
 Omit `countdown` for a permanent preference, or select `scope="agent"` or `scope="agent_team"` with its `source_id`.
@@ -240,7 +286,9 @@ Durable sessions require an explicit database path; intentionally volatile recei
 
 Restoration validates detached state and managed files, commits required recovery facts, publishes the new runtime, and only then schedules eligible people and timers.
 
-For an active Agent, saved sleep and timed-suppression remainders resume from restoration start without consuming offline time.
+For an active Agent, offline time counts toward sleep, timed suppression, and tool cooling by default.
+
+After publication, due sleep enters wake scheduling, due suppression is settled and releases eligible reminders, and an elapsed tool cooldown permits subsequent admissions.
 
 An admitted timer handoff excludes restore through its local lock waits and receipt settlement, while dormant timers wait for publication or rollback.
 
@@ -254,9 +302,9 @@ Host-confirmed Agent death is terminal, retains personal history and private art
 
 `reactivate_agent()` applies only to retained or archived identities.
 
-Retiring an Agent with `retain` or `archive` freezes the remaining sleep and timed notification-suppression durations at the accepted retirement.
+Retiring an Agent with `retain` or `archive` freezes sleep, timed suppression, and tool cooldowns at the accepted retirement by default.
 
-Reactivation resumes those countdowns from their saved durations, including after a restart during retirement.
+Reactivation resumes frozen durations at acceptance, including after a restart during retirement.
 
 Advanced episodic memory remains optional and disabled by default; personal activity and voting do not depend on indexing.
 

@@ -195,7 +195,8 @@ from test.test_att.test_runtime_contracts._fixtures import ModelStep, ScriptedMo
 class TestFeature(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_idle_checkpoint(self):
         client = ScriptedModelClient(
-            ModelStep("Action: set_activity_intent(intent={'kind': 'idle'})"), native=False,
+            ModelStep('{"type":"tool_call","name":"set_activity_intent","arguments":{"intent":{"kind":"idle"}}}'),
+            native=False,
         )
         with tempfile.TemporaryDirectory(prefix="att-test-example-") as workspace:
             async with ATTManager(
@@ -269,7 +270,7 @@ Do **NOT** attempt to pass raw `MagicMock` or `AsyncMock` objects expecting the 
 ```python
         async def mock_generate(model_name, prompt, system_instruction=None, tools=None,
                                 max_output_tokens=None, temperature=0.3, require_json=False):
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return '{"type":"tool_call","name":"set_activity_intent","arguments":{"intent":{"kind":"idle"}}}'
 
         self.manager.register_generator_handler(mock_generate)
 ```
@@ -332,7 +333,7 @@ self.assertIn(
 )
 ```
 
-The current schema is 17, and databases using schema 16 or earlier must be rejected before DDL.
+The current schema is 18, and databases using schema 17 or earlier must be rejected before DDL.
 
 ### Reliability
 

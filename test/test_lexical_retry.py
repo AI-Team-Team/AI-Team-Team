@@ -1,7 +1,10 @@
+import json
 import os
 import sys
 import unittest
 from unittest.mock import MagicMock, AsyncMock
+
+from test.text_replies import answer_reply, tool_reply
 
 # Setup paths
 CURRENT_DIR = os.path.dirname(__file__)
@@ -60,9 +63,9 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
 
         # 1. Test keyword argument with comma
         self.mock_client.generate.side_effect = [
-            'Thought: Run tool.\nAction: query_db(sql="SELECT name, age FROM users", limit=5)',
-            'Final Answer: Done',
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db', sql='SELECT name, age FROM users', limit=5),
+            answer_reply('Done'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         agent = team.members[0]
         await interact_and_idle(self.manager, agent, "run", team=team)
@@ -71,9 +74,9 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
 
         # 2. Test nested dict argument with commas
         self.mock_client.generate.side_effect = [
-            'Thought: Run tool.\nAction: query_db(configs={"Planner": {"model": "default"}, "Writer": {"model": "default"}})',
-            'Final Answer: Done',
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db', configs={'Planner': {'model': 'default'}, 'Writer': {'model': 'default'}}),
+            answer_reply('Done'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         await interact_and_idle(self.manager, agent, "run", team=team)
         self.assertEqual(received_kwargs, {
@@ -92,7 +95,7 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
                 calls += 1
                 if calls == 1:
                     raise ConnectionError("Transient API error")
-                return "Final Answer: Worked after retry" if calls == 2 else "Action: set_activity_intent(intent={'kind': 'idle'})"
+                return answer_reply('Worked after retry') if calls == 2 else tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         client = FlakyClient()
         config = ATTConfig(workspace_root=self._test_tmpdir, tool_calling_mode="react")
@@ -131,7 +134,7 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
             for row in manager._records.snapshot()))
 
     async def test_robust_action_parser(self):
-        """Verify that XML-style actions, Markdown fences, and multiline parameter blocks are parsed correctly."""
+        """Verify compact, whitespace-padded, and multiline JSON tool replies."""
         received_args = []
         received_kwargs = {}
 
@@ -150,32 +153,32 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
         }
         agent = team.members[0]
 
-        # 1. XML-style Action tag
+        # Compact JSON
         received_args, received_kwargs = [], {}
         self.mock_client.generate.side_effect = [
-            '<action name="query_db">\nsql_command="SELECT * FROM characters", limit=10\n</action>',
-            'Final Answer: Done',
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db', sql_command='SELECT * FROM characters', limit=10),
+            answer_reply('Done'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         await interact_and_idle(self.manager, agent, "run", team=team)
         self.assertEqual(received_kwargs, {"sql_command": "SELECT * FROM characters", "limit": 10})
 
-        # 2. Markdown Code Block Fences
+        # Whitespace surrounding the JSON object
         received_args, received_kwargs = [], {}
         self.mock_client.generate.side_effect = [
-            'Action: ```python\nquery_db(sql_command="SELECT * FROM characters")\n```',
-            'Final Answer: Done',
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            "\n  " + tool_reply('query_db', sql_command='SELECT * FROM characters') + "\n",
+            answer_reply('Done'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         await interact_and_idle(self.manager, agent, "run", team=team)
         self.assertEqual(received_kwargs, {"sql_command": "SELECT * FROM characters"})
 
-        # 3. Multiline Argument Block
+        # Multiline JSON object
         received_args, received_kwargs = [], {}
         self.mock_client.generate.side_effect = [
-            'Action: query_db(\n  sql_command="SELECT * FROM characters",\n  limit=5\n)',
-            'Final Answer: Done',
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            json.dumps(json.loads(tool_reply('query_db', sql_command='SELECT * FROM characters', limit=5)), indent=2),
+            answer_reply('Done'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         await interact_and_idle(self.manager, agent, "run", team=team)
         self.assertEqual(received_kwargs, {"sql_command": "SELECT * FROM characters", "limit": 5})
@@ -204,9 +207,9 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
 
         # 1. Quoted keyword argument with comma
         self.mock_client.generate.side_effect = [
-            'Thought: Run tool.\nAction: query_db(sql_command="SELECT name, status FROM users", limit=10)',
-            'Final Answer: Done',
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db', sql_command='SELECT name, status FROM users', limit=10),
+            answer_reply('Done'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         await interact_and_idle(self.manager, agent, "run", team=team)
         self.assertEqual(received_kwargs, {"sql_command": "SELECT name, status FROM users", "limit": 10})
@@ -214,9 +217,9 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
         # 2. Quoted positional argument with comma
         received_args, received_kwargs = [], {}
         self.mock_client.generate.side_effect = [
-            'Thought: Run tool.\nAction: query_db("SELECT name, status FROM users", 5)',
-            'Final Answer: Done',
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db', sql_command='SELECT name, status FROM users', limit=5),
+            answer_reply('Done'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         await interact_and_idle(self.manager, agent, "run", team=team)
         self.assertEqual(received_args, ["SELECT name, status FROM users", 5])

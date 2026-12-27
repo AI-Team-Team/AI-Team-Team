@@ -10,6 +10,8 @@ from ai_team_team.core.utils import _count_request_input_tokens, generate_with_r
 from test.test_att.test_agent_activity._support import ActivityTestCase, idle
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
 
+from test.text_replies import tool_reply
+
 
 class TestCriticalPersonalBudgets(ActivityTestCase):
     async def test_concurrent_people_cannot_reserve_the_same_remaining_allowance(self):
@@ -72,7 +74,7 @@ class TestCriticalPersonalBudgets(ActivityTestCase):
 
         async def handler(model_name, prompt, max_tokens, system_instruction=None, temperature=0.3, require_json=False):
             observed.append((model_name, max_tokens))
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         client = HandlerClientAdapter("bounded", handler)
         self.manager.register_llm_client("bounded", client)

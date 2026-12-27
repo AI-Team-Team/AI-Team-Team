@@ -4,6 +4,8 @@ import unittest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock
 
+from test.text_replies import answer_reply, tool_reply
+
 # Setup paths
 CURRENT_DIR = os.path.dirname(__file__)
 ROOT_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", ".."))
@@ -49,9 +51,9 @@ class TestATTReactTools(unittest.IsolatedAsyncioTestCase):
         team = self.manager.create_agent_team(parent=self.root_ai, creator=self.root_ai, member_count=3)
         # Configure LLM Client side-effects
         self.mock_client.generate.side_effect = [
-            "Thought: Let's run query.\nAction: query_db('SELECT * FROM secrets')",
-            "Thought: Got output.\nFinal Answer: Done!",
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db', arg1='SELECT * FROM secrets'),
+            answer_reply('Done!'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
 
         agent = team.members[0]
@@ -67,9 +69,9 @@ class TestATTReactTools(unittest.IsolatedAsyncioTestCase):
         self.manager.register_tool_auditor("query_db", approve_auditor)
 
         self.mock_client.generate.side_effect = [
-            "Thought: Let's run query.\nAction: query_db('SELECT * FROM characters')",
-            "Thought: Got output.\nFinal Answer: Done!",
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db', arg1='SELECT * FROM characters'),
+            answer_reply('Done!'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
 
         final_answer = await interact_and_idle(self.manager, agent, "Query characters", team=team)
@@ -100,9 +102,9 @@ class TestATTReactTools(unittest.IsolatedAsyncioTestCase):
 
         # Test 1: Reject case
         self.mock_client.generate.side_effect = [
-            "Thought: Let's run query.\nAction: query_db_async('SELECT * FROM secrets')",
-            "Thought: Got output.\nFinal Answer: Done!",
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db_async', arg1='SELECT * FROM secrets'),
+            answer_reply('Done!'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         final_answer = await interact_and_idle(self.manager, agent, "Query secrets", team=team)
         self.assertFalse(dummy_tool_called)
@@ -111,9 +113,9 @@ class TestATTReactTools(unittest.IsolatedAsyncioTestCase):
         # Test 2: Approve case
         dummy_tool_called = False
         self.mock_client.generate.side_effect = [
-            "Thought: Let's run query.\nAction: query_db_async('SELECT * FROM characters')",
-            "Thought: Got output.\nFinal Answer: Done!",
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('query_db_async', arg1='SELECT * FROM characters'),
+            answer_reply('Done!'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         final_answer = await interact_and_idle(self.manager, agent, "Query characters", team=team)
         self.assertTrue(dummy_tool_called)
@@ -133,12 +135,11 @@ class TestATTReactTools(unittest.IsolatedAsyncioTestCase):
         }
         
         # Configure LLM Client side-effects for successive ReAct steps
-        # Step 1: LLM decides to call Action
-        # Step 2: LLM produces Final Answer
+        # The model requests a tool, returns an answer, and then chooses idle.
         self.mock_client.generate.side_effect = [
-            "Thought: Let's run the dummy tool first.\nAction: dummy_tool('hello_world')",
-            "Thought: I got the observation. We are done.\nFinal Answer: Success!",
-            "Action: set_activity_intent(intent={'kind': 'idle'})"
+            tool_reply('dummy_tool', arg1='hello_world'),
+            answer_reply('Success!'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'})
         ]
         
         agent = team.members[0]

@@ -12,6 +12,8 @@ from test.test_att.test_private_doclib._support import (
 )
 from test.personal_activity import interact_and_idle
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class TestPrivateAgentDocLib(PrivateAgentDocLibTestCase):
     async def test_archive_retain_reactivate_and_delete(self):
@@ -139,7 +141,7 @@ class TestPrivateAgentDocLib(PrivateAgentDocLibTestCase):
                 started.set()
                 await release.wait()
                 self.calls += 1
-                return "Final Answer: complete" if self.calls == 1 else "Action: set_activity_intent(intent={'kind': 'idle'})"
+                return answer_reply('complete') if self.calls == 1 else tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         blocking_client = BlockingClient()
         self.manager.register_llm_client("blocking", blocking_client)

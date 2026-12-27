@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, AsyncMock
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
+from test.text_replies import answer_reply, tool_reply
+
 # Setup paths
 CURRENT_DIR = os.path.dirname(__file__)
 ROOT_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", ".."))
@@ -173,8 +175,8 @@ class TestDualModeToolCalling(unittest.IsolatedAsyncioTestCase):
         native.supports_native_tool_calling = lambda: True
         text = MagicMock()
         text.generate = AsyncMock(side_effect=[
-            "Final Answer: Text ReAct Answer",
-            "Action: set_activity_intent(intent={'kind': 'idle'})",
+            answer_reply('Text ReAct Answer'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'}),
         ])
         text.supports_native_tool_calling = lambda: False
         manager = ATTManager(Agent("Root", "Architect", native),

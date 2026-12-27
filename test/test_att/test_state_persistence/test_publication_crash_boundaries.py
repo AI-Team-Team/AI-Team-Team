@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ai_team_team import ATTConfig, ATTManager, Agent
-from ai_team_team.database.persistence.constants import AGENT_DELETION_INTENT_KEY
+from ai_team_team.database.persistence.constants import AGENT_DELETION_INTENT_KEY, RESTORE_PUBLICATION_INTENT_KEY
 from ai_team_team.database.persistence.store import reconciliation
 from test.test_att.test_agent_activity._support import idle
 from test.test_att.test_runtime_contracts._fixtures import ModelStep
@@ -119,3 +119,51 @@ class PublicationCrashBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(client.requests), 1)
         self.assertEqual(client.unexpected_requests, 0)
         self.assertEqual(manager.root_ai.agent_id, owner.agent_id)
+
+    async def test_restart_recovers_a_relocation_without_an_explicit_workspace(self):
+        expected_status = {
+            "before_journal": None,
+            "after_journal": None,
+            "after_publish": "rolled_back",
+            "after_commit": "published",
+            "after_cleanup": "published",
+        }
+        for phase, expected in expected_status.items():
+            with self.subTest(phase=phase):
+                manager, path, client = make_manager(self)
+                workspace = Path(manager.config.workspace_root).resolve()
+                destination = workspace / "relocated"
+                managed_root = destination / ".att_doc_libs"
+                library = manager.libraries[manager.root_ai.private_doc_library_id]
+                library.write_file("note.txt", "saved checkpoint")
+                await manager.save_state()
+                await manager.close()
+
+                previous = managed_root / library.lib_id / "note.txt"
+                previous.parent.mkdir(parents=True)
+                previous.write_text("previous destination contents", encoding="utf-8")
+                await self.child("test.reliability._publication_crash", "relocate", path, workspace, destination, phase)
+                with closing(sqlite3.connect(path)) as database:
+                    data, = database.execute("SELECT config_value FROM manager_config WHERE config_key=?",
+                                             (RESTORE_PUBLICATION_INTENT_KEY,)).fetchone()
+                publication_id = json.loads(data)["publication_id"]
+
+                async with ATTManager(Agent("Successor", "Architect", client), ATTConfig(workspace_root=str(workspace)),
+                                      persistence_mode="volatile") as restarted:
+                    restarted.register_llm_client("fixture", client)
+                    await restarted.load_state(path)
+                    active_workspace = destination if expected == "published" else workspace
+                    self.assertEqual(Path(restarted.config.workspace_root).resolve(), active_workspace)
+                    self.assertEqual(restarted.libraries[library.lib_id].read_text("note.txt"), "saved checkpoint")
+
+                with closing(sqlite3.connect(path)) as database:
+                    self.assertIsNone(database.execute("SELECT 1 FROM manager_config WHERE config_key=?",
+                                                       (RESTORE_PUBLICATION_INTENT_KEY,)).fetchone())
+                    status = database.execute("SELECT status FROM publication_manifests WHERE publication_id=?",
+                                              (publication_id,)).fetchone()
+                    self.assertEqual(status, (expected,) if expected is not None else None)
+                self.assertFalse((managed_root / ".att-publication.json").exists())
+                self.assertEqual(list(managed_root.glob(".att-restore-*")), [])
+                self.assertEqual(list(managed_root.glob(".*-publication-*")), [])
+                expected_file = "saved checkpoint" if expected == "published" else "previous destination contents"
+                self.assertEqual(previous.read_text(encoding="utf-8"), expected_file)

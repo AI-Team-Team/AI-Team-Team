@@ -10,6 +10,8 @@ from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelSt
 
 from ._support import ActivityTestCase, call, idle
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class InteractionAnswerBoundaryTests(ActivityTestCase):
     async def test_answer_can_arrive_before_the_scoped_activation_task(self):
@@ -59,11 +61,12 @@ class InteractionAnswerBoundaryTests(ActivityTestCase):
                     config.tool_batches_per_invocation = 5
                     setattr(config, budget, 1)
                     barrier = AsyncBarrier()
-                    action = call("noop") if native else LLMResponse(text="Action: noop()")
+                    action = call("noop") if native else LLMResponse(text=tool_reply('noop'))
+                    answer = "ACTUAL_PERSONAL_ANSWER"
                     self.client.steps.extend(
                         (
                             ModelStep(action),
-                            ModelStep(LLMResponse(text="ACTUAL_PERSONAL_ANSWER"), barrier),
+                            ModelStep(LLMResponse(text=answer if native else answer_reply(answer)), barrier),
                             ModelStep(idle(native=native)),
                         )
                     )

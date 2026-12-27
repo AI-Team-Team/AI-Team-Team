@@ -59,13 +59,15 @@ class AcceptanceTimeWriteMixin:
                 migration.data = {**migration.data, "resolved_at": reading.wall_time}
                 projections.append((MigrationRequestModel.__table__, {"request_id": migration.request_id,
                     "state_version": migration.state_version, "data": migration.data}))
-            elif binding.retired_agent_id is not None:
+            elif binding.retired_agent_id is not None or binding.reactivated_agent_id is not None:
+                owner = binding.retired_agent_id or binding.reactivated_agent_id
+                states = {"retained", "archived"} if binding.retired_agent_id else {"active"}
                 expected = next((row for row in snapshot.get("agents", ())
-                                 if row["agent_id"] == binding.retired_agent_id), None)
-                agent = session.get(AgentModel, binding.retired_agent_id)
-                if (agent is None or expected is None or expected["lifecycle_state"] not in {"retained", "archived"}
+                                 if row["agent_id"] == owner), None)
+                agent = session.get(AgentModel, owner)
+                if (agent is None or expected is None or expected["lifecycle_state"] not in states
                         or agent.lifecycle_state != expected["lifecycle_state"] or agent.state_version < operation.state_version):
-                    raise StatePersistenceError("A frozen countdown requires this transaction's retired Agent projection.")
+                    raise StatePersistenceError("A timed countdown requires this transaction's Agent lifecycle projection.")
                 projections.append((AgentModel.__table__, {"agent_id": agent.agent_id,
                     "lifecycle_state": expected["lifecycle_state"], "state_version": agent.state_version}))
             else:

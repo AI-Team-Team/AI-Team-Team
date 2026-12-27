@@ -447,9 +447,15 @@ class AgentRegistry:
             dirty["agents"].add(agent_id)
             dirty["libraries"].add(lib_id)
             dirty["memory_events"].add(lifecycle_event.event_id)
-            await manager._records.commit((), dirty=dirty,
+            countdowns, durations = manager._activity.reactivation_countdowns(agent_id)
+
+            def resume_countdowns(_wall_time, monotonic):
+                manager._activity.anchor_reactivated_countdowns(agent_id, durations, monotonic)
+
+            await manager._records.commit(countdowns, dirty=dirty,
                 operation_id=f"REACTIVATE-{lifecycle_event.event_id}", agent_lifecycles={agent_id: "active"},
-                agent_models={agent_id: (model_alias, client)})
+                agent_models={agent_id: (model_alias, client)}, countdown_resume_durations=durations,
+                bind_acceptance_time=resume_countdowns if durations else None)
         except BaseException:
             if lifecycle_event is not None and f"REACTIVATE-{lifecycle_event.event_id}" in manager._records.receipts:
                 raise

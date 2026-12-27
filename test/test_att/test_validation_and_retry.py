@@ -4,6 +4,8 @@ import unittest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock
 
+from test.text_replies import answer_reply, tool_reply
+
 # Setup paths
 CURRENT_DIR = os.path.dirname(__file__)
 ROOT_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", ".."))
@@ -114,12 +116,12 @@ class TestValidationAndRetry(unittest.IsolatedAsyncioTestCase):
         self.manager.register_tool("typed_tool", "Requires an integer", typed_tool)
         team = self.manager.create_agent_team(creator=self.root_ai)
         self.mock_client.generate.side_effect = [
-            "Action: typed_tool(value='bad')",
-            "Action: typed_tool(value='still bad')",
-            "Action: typed_tool(value='bad again')",
-            "Action: typed_tool(value=12)",
-            "Final Answer: Corrected.",
-            "Action: set_activity_intent(intent={'kind': 'idle'})",
+            tool_reply('typed_tool', value='bad'),
+            tool_reply('typed_tool', value='still bad'),
+            tool_reply('typed_tool', value='bad again'),
+            tool_reply('typed_tool', value=12),
+            answer_reply('Corrected.'),
+            tool_reply('set_activity_intent', intent={'kind': 'idle'}),
         ]
         result = await interact_and_idle(self.manager, team.members[0], "Continue.", team=team)
         self.assertIs(result.status, InteractionStatus.COMPLETED)

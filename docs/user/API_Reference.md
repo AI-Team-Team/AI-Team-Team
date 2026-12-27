@@ -45,6 +45,7 @@ config = ATTConfig(
 | `enable_membership_voting` | `bool` | `False` | Enables optional membership proposal voting. |
 | `enable_memory_compression` | `bool` | `True` | Enables bounded high-fidelity message windows and compression of older conversation material. |
 | `workspace_root` | `str` | `"."` | Non-empty host workspace used as the root for ATT-managed DocLib storage; `~` is expanded. |
+| `expose_dissolved_team_archives_to_members` | `bool` | `True` | Creates personal archive entries for the members present when an AT dissolves. Each dissolution records the setting it used. |
 | `working_context_message_limit` | `int` | `20` | Positive recent-message target for derived context compaction; the sanitized personal Journal remains complete. |
 | `communication` | `CommunicationConfig` | `PermissiveCommunicationConfig()` | Selects the one communication institution followed by every AgentTeam. |
 | `migration_policy` | `Literal` | `"ancestor_approval"` | Migration authorization: `"permissive"`, `"ancestor_approval"`, or `"lineage_path"`. |
@@ -113,6 +114,11 @@ These strict nested models validate both construction and runtime assignment, in
 | `countdown_checkpoint_seconds` | `30.0` | Finite positive interval for batched remaining-time samples. |
 | `tool_cooldown_seconds` | `600.0` | Finite positive per-Agent, per-tool cooldown for eligible execution faults. |
 | `cooldown_downtime` | `"include"` | `"include"` counts real downtime; `"exclude"` preserves remaining cooldown. |
+| `sleep_downtime` | `"include"` | Selects `"include"` or `"exclude"` for offline time during running sleep. |
+| `suppression_downtime` | `"include"` | Selects `"include"` or `"exclude"` for offline time during running timed suppression. |
+| `sleep_during_retirement` | `"pause"` | Selects `"pause"` or `"continue"` for sleep when an Agent is retained or archived. |
+| `suppression_during_retirement` | `"pause"` | Selects `"pause"` or `"continue"` for timed suppression when an Agent is retained or archived. |
+| `cooldown_during_retirement` | `"pause"` | Selects `"pause"` or `"continue"` for tool cooldowns when an Agent is retained or archived. |
 | `llm` | `ModelRequestPolicy()` | Strict request, retry, timeout, and recovery configuration. |
 
 #### ModelRequestPolicy Fields
@@ -515,7 +521,7 @@ Loading a SQLite checkpoint adopts durable mode after successful publication.
 * **`await save_state(path: Optional[str] = None, full: bool = True)`**
   Queues and waits for a versioned snapshot commit, rejecting new or already-waiting saves while state restoration or shutdown owns the runtime.
   An export to another database has independent error reporting and releases its writer lease when that destination's queue drains.
-* **`await load_state(path: str)`**
+* **`await load_state(path: str, *, workspace_root: str | None = None)`**
   Transactionally restores a fully validated staged registry after runtime clients or a generator handler have been rebound.
   Missing or corrupt references raise `StateRestoreError` without changing the live manager or its DocLib files.
   An open auto-save batch with accepted but unsubmitted changes also raises `StateRestoreError`.
@@ -574,6 +580,14 @@ The Host supplies the acting `team_id` to these Python APIs, and each operation 
 * **`await create_library_link(team_id, source_lib_id, source_path, target_lib_id, target_path) -> None`** creates a link to a file in another registered team DocLib with source `WRITE` and `READ` throughout the target chain.
 
 See [Gated Reading](../Gated_Reading.md#6-document-libraries-doclib) for path spelling, private ownership, and managed-link rules.
+
+### Personal Team DocLib Archives
+
+Hosts supply the active registered `actor`; Agent tools derive the reader from the current call.
+
+* **`list_personal_file_archives(*, actor=None) -> list[dict]`** lists the team and DocLib identities available in the Agent's personal file view.
+* **`await list_archived_library_files(lib_id, path="/", *, actor=None) -> list[str]`** lists authorized archive entries.
+* **`await read_archived_library_file(lib_id, path, start_line=1, end_line=None, start_character=1, character_count=None, expected_file_version=None, *, actor=None) -> FileReadResult`** reads a token-bounded range.
 
 ### Callbacks
 
@@ -770,7 +784,9 @@ The Host equivalents are `await manager.set_notification_suppression(preference,
 
 Removal and expiration summarize eligible unread information by source and count without previews, body text, individual-reminder replay, or read-state changes.
 
-Protected notices and the sleep safeguard bypass personal suppression; saved remainders resume from restoration start without consuming offline time.
+Protected notices and the sleep safeguard bypass personal suppression.
+
+Running countdowns count offline time by default, while frozen countdowns retain their remaining duration across restarts.
 
 #### Personal Activity Tool Signatures
 
@@ -1002,6 +1018,12 @@ They always use the current invocation identity, so a model cannot name another 
 * **`move_private_file(source_path: str, target_path: str, overwrite: bool = False) -> str`**
 * **`publish_private_file(source_path: str, target_path: str, overwrite: bool = False) -> str`** — copies an ordinary file to the current team's built-in DocLib.
   The default rejects collisions and `overwrite=True` still requires live target `WRITE` permission.
+
+### Personal Team Archive Tools
+
+* **`list_personal_file_archives() -> list`** lists DocLibs accessible by the calling Agent's archive grants.
+* **`list_archived_library_files(lib_id: str, path: str = "/") -> list`** lists authorized archive entries.
+* **`read_archived_library_file(lib_id: str, path: str, start_line: int = 1, end_line: Optional[int] = None, start_character: int = 1, character_count: Optional[int] = None, expected_file_version: Optional[str] = None) -> FileReadResult`** reads a token-bounded selection.
 
 ## Registered Execution and Background Tasks
 

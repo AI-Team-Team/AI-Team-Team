@@ -77,6 +77,11 @@ class RestoreHydrationMixin:
 
         manager.libraries.clear()
         manager._library_files.clear()
+        archive_directories = {
+            lib_id: paths for record in state.get("records", ())
+            if record.table_name == "chat_events" and record.values["doclib_archive"] is not None
+            for lib_id, paths in record.values["doclib_archive"]["directories"].items()
+        }
         for row in state["libraries"]:
             library = manager._new_document_library(
                 lib_id=row["lib_id"],
@@ -88,7 +93,8 @@ class RestoreHydrationMixin:
                 description=row["description"] or "",
                 is_public_visible=row["is_public_visible"],
             )
-            await asyncio.to_thread(library._restore_all_files, row["files"])
+            await asyncio.to_thread(library._restore_all_files, row["files"],
+                                    directories=archive_directories.get(library.lib_id, ()))
             manager.libraries[library.lib_id] = library
             manager._library_files[library.lib_id] = dict(row["files"])
         manager.library_permissions = state["permissions"]

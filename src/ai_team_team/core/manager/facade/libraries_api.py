@@ -85,6 +85,24 @@ class LibraryAPI:
     async def list_library_contents(self, team_id: str, lib_id: str, path: str = "/") -> List[str]:
         return await self._library_service.list_library_contents(team_id, lib_id, path)
 
+    def list_personal_file_archives(self, *, actor: Agent | None = None) -> list[dict]:
+        """List the acting Agent's retained team document libraries."""
+        return self._library_service.list_personal_file_archives(actor=actor)
+
+    async def list_archived_library_files(
+        self, lib_id: str, path: str = "/", *, actor: Agent | None = None,
+    ) -> list[str]:
+        return await self._library_service.list_archived_library_files(lib_id, path, actor=actor)
+
+    async def read_archived_library_file(
+        self, lib_id: str, path: str, start_line: int = 1, end_line: int | None = None,
+        start_character: int = 1, character_count: int | None = None, expected_file_version: str | None = None,
+        *, actor: Agent | None = None,
+    ) -> FileReadResult:
+        return await self._library_service.read_archived_library_file(
+            lib_id, path, start_line, end_line, start_character, character_count, expected_file_version, actor=actor,
+        )
+
     async def list_private_files(self, path: str = "/") -> List[str]:
         return await self._library_service.list_private_files(path)
 

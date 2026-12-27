@@ -25,7 +25,9 @@ class SuppressionMixin(SuppressionSummaryMixin, CountdownMixin):
     def suppression_remaining(self, row):
         if row.values["permanent"]:
             return None
-        if row.values["status"] != "active" or not self.countdown_owner_active(row.values["agent_id"]):
+        if row.values["paused_remaining_seconds"] is not None:
+            return row.values["paused_remaining_seconds"]
+        if row.values["status"] != "active" or not self.countdown_running(row):
             return row.values["remaining_seconds"]
         deadline = self.suppression_deadlines.setdefault(row.values["preference_id"],
             self.clock.monotonic() + row.values["remaining_seconds"])

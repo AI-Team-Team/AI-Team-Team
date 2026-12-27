@@ -1,4 +1,6 @@
 from test.personal_activity import interact_and_idle
+
+from test.text_replies import answer_reply, tool_reply
 """Real SQLite coverage for indexing while independent personal work remains live."""
 
 import asyncio
@@ -56,7 +58,7 @@ class GatedMemoryClient:
             await self.release_turn.wait()
         count = self.personal_calls.get(owner, 0) + 1
         self.personal_calls[owner] = count
-        return LLMResponse(text="Final Answer: complete" if count % 2 else "Action: set_activity_intent(intent={'kind': 'idle'})")
+        return LLMResponse(text=answer_reply('complete') if count % 2 else tool_reply('set_activity_intent', intent={'kind': 'idle'}))
 
 
 

@@ -9,6 +9,8 @@ from test.personal_activity import interact_and_idle
 
 from ._support import EpisodicMemoryTestCase
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class IndexingLifecycleTests(EpisodicMemoryTestCase):
     async def test_disabling_indexing_drains_a_backlog_and_reenable_preserves_pending_work(self):
@@ -25,7 +27,7 @@ class IndexingLifecycleTests(EpisodicMemoryTestCase):
             try:
                 await interact_and_idle(self.manager, self.agent, "First remembered operation.")
                 await wait_for_runtime(self.manager, entered.wait(), label="Index provider is waiting")
-                self.client.responses = ["Final Answer: Another operation.", "Action: set_activity_intent(intent={'kind': 'idle'})"]
+                self.client.responses = [answer_reply('Another operation.'), tool_reply('set_activity_intent', intent={'kind': 'idle'})]
                 await interact_and_idle(self.manager, self.agent, "Second remembered operation.")
                 queue = self.manager._memory._queue
                 self.assertGreater(queue.qsize(), 0)
@@ -72,7 +74,7 @@ class IndexingLifecycleTests(EpisodicMemoryTestCase):
             try:
                 await interact_and_idle(self.manager, self.agent, "First remembered operation.")
                 await wait_for_runtime(self.manager, entered.wait(), label="Index provider is waiting")
-                self.client.responses = ["Final Answer: Another operation.", "Action: set_activity_intent(intent={'kind': 'idle'})"]
+                self.client.responses = [answer_reply('Another operation.'), tool_reply('set_activity_intent', intent={'kind': 'idle'})]
                 await interact_and_idle(self.manager, self.agent, "Second remembered operation.")
                 queue = self.manager._memory._queue
                 self.assertGreater(queue.qsize(), 0)

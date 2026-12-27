@@ -1,9 +1,13 @@
 """Parallel faults and receipt settlement preserve one coherent tool cooldown."""
 
 import asyncio
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
 
 from ai_team_team import LLMResponse, RetryableToolError, StatePersistenceError, Tool, ToolCall
+from ai_team_team.core.activity.contracts import SuppressionPreference, WakeDuration
 from ai_team_team.core.tool_runtime import ToolExecutor
 from test.test_att.test_runtime_contracts._fixtures import AsyncBarrier, ModelStep
 
@@ -11,6 +15,47 @@ from ._support import ActivityTestCase, call, idle, personal_control_contract
 
 
 class CooldownTransactionTests(ActivityTestCase):
+    async def test_checkpoint_samples_expired_cooldowns_once_and_preserves_them_in_exports(self):
+        manager = self.manager = self.make_manager(self.root, durable=True)
+        manager.register_runtime_clock(self.clock)
+        manager.config.activity.tool_cooldown_seconds = 60
+
+        def saved(path):
+            with closing(sqlite3.connect(path)) as database:
+                return database.execute(
+                    "SELECT tool_name, sampled_at, COALESCE(remaining_seconds, deadline - sampled_at), state_version "
+                    "FROM tool_cooldowns ORDER BY tool_name"
+                ).fetchall()
+
+        async def fault():
+            raise RuntimeError("Synthetic tool failure.")
+
+        for mode in ("include", "exclude"):
+            manager.config.activity.cooldown_downtime = mode
+            name = f"fault_{mode}"
+            manager.register_tool(name, func=fault, execution_contract=personal_control_contract())
+            self.steps(call(name), idle())
+            admission = await manager.activate_agent(self.root.agent_id)
+            await self.wait(admission)
+            await self.settle()
+        self.assertEqual([remaining for _, _, remaining, _ in saved(manager.db_path)], [60, 60])
+
+        sampler = manager._activity.countdown_sampler
+        self.clock.advance(60)
+        await asyncio.wait_for(asyncio.shield(sampler), 10)
+        expired = saved(manager.db_path)
+        self.assertEqual([remaining for _, _, remaining, _ in expired], [0, 0])
+
+        await manager.set_notification_suppression(
+            SuppressionPreference(scope="all", countdown=WakeDuration(minutes=5)), actor=self.root)
+        for _ in range(3):
+            self.clock.advance(30)
+            await manager.save_state(full=False)
+            self.assertEqual(saved(manager.db_path), expired)
+        export = str(Path(manager.db_path).with_name("countdowns.sqlite"))
+        await manager.save_state(export)
+        self.assertEqual(saved(export), expired)
+
     async def test_parallel_same_tool_faults_serialize_their_record_versions(self):
         self.manager.register_runtime_clock(self.clock)
         for mode in ("include", "exclude"):

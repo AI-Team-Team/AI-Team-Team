@@ -11,6 +11,8 @@ from test.personal_activity import interact_and_idle
 
 from .._support import EpisodicMemoryTestCase, ScriptedMemoryClient
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class TestCatalogAndRecall(EpisodicMemoryTestCase):
     async def test_stale_indexer_cannot_publish_into_replaced_state(self):
@@ -96,7 +98,7 @@ class TestCatalogAndRecall(EpisodicMemoryTestCase):
         self.assertIsNone(event.invocation_id)
 
     async def test_tool_error_can_be_remembered_but_interrupted_invocation_has_no_card(self):
-        self.client.responses = ["Action: missing_tool(value=1)", "Final Answer: Corrected the attempt."]
+        self.client.responses = [tool_reply('missing_tool', value=1), answer_reply('Corrected the attempt.')]
         result = await interact_and_idle(self.manager, self.agent, "Use the tools carefully.", team=self.team)
         await self.manager.flush_memory_indexing()
         self.assertEqual(result.status, InteractionStatus.COMPLETED)
@@ -129,7 +131,7 @@ class TestCatalogAndRecall(EpisodicMemoryTestCase):
                     raise ValueError("invalid labels")
                 return await super().generate(*args, **kwargs)
 
-        client = FailingLabelClient(["Final Answer: business result"])
+        client = FailingLabelClient([answer_reply('business result')])
         self.manager.register_llm_client("failing-label", client)
         agent = self.manager.register_agent(Agent("LabelFailure", "Researcher", client))
         self.manager.config.episodic_memory.index_max_retries = 0

@@ -3,6 +3,8 @@ import sys
 import unittest
 from unittest.mock import MagicMock, AsyncMock
 
+from test.text_replies import answer_reply, tool_reply
+
 # Setup paths
 CURRENT_DIR = os.path.dirname(__file__)
 ROOT_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", ".."))
@@ -76,7 +78,7 @@ class TestATTRouting(unittest.IsolatedAsyncioTestCase):
             })
             if require_json:
                 return '{"is_healthy": true, "reason": "Approved"}'
-            return "Final Answer: Handler Output" if len(generated_requests) == 1 else "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return answer_reply('Handler Output') if len(generated_requests) == 1 else tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         self.manager.register_generator_handler(my_handler)
 
@@ -118,7 +120,7 @@ class TestATTRouting(unittest.IsolatedAsyncioTestCase):
             called_models.append(model_name)
             if require_json:
                 return '{"is_healthy": true, "reason": "Dialogue approved."}'
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         self.manager.register_generator_handler(mock_handler)
 
@@ -168,7 +170,7 @@ class TestATTRouting(unittest.IsolatedAsyncioTestCase):
             called_models.append(model_name)
             if require_json:
                 return '{"is_healthy": true, "reason": "Dialogue approved."}'
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         self.manager.register_generator_handler(mock_handler)
 
@@ -228,7 +230,7 @@ class TestATTRouting(unittest.IsolatedAsyncioTestCase):
             system_instruction_captured = system_instruction
             if require_json:
                 return '{"is_healthy": true, "reason": "Dialogue approved."}'
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         self.manager.register_generator_handler(mock_handler)
 

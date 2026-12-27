@@ -6,7 +6,7 @@ from ...config import ATTConfig
 from ...exceptions import StateRestoreError
 from .activity import validate_activity_contexts
 from .agents import validate_agents
-from .libraries import validate_libraries
+from .libraries import validate_archive_namespaces, validate_libraries
 from .memory import validate_memory_state
 from .formations import validate_formations
 from .governance import validate_governance
@@ -58,6 +58,7 @@ class SnapshotValidationMixin:
             inactive_team_ids={row["team_id"] for row in payload.teams if row.get("lifecycle_state", "active") != "active"},
         )
         validate_detached_records(state)
+        validate_archive_namespaces(state, files_by_library)
         validate_activity_contexts(payload, state.get("records", ()))
         index = {record.identity: record for record in state.get("records", ())}
         for draft in payload.formation_drafts:

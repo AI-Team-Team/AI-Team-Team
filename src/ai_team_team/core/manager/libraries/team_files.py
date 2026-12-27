@@ -19,14 +19,22 @@ class TeamFileMixin:
         expected_file_version: Optional[str] = None,
     ) -> FileReadResult:
         agent = self._require_team_model_read_context(team_id)
-        chain = self._resolve_library_chain(team_id, lib_id, path, "READ")
+        def resolve():
+            if self._require_team_model_read_context(team_id) is not agent:
+                raise PermissionError("The active AgentTeam invocation changed during file reading.")
+            return self._resolve_library_chain(team_id, lib_id, path, "READ")
+
+        return await self._read_resolved_file(agent, resolve, start_line, end_line, start_character,
+                                              character_count, expected_file_version)
+
+    async def _read_resolved_file(self, agent, resolve, start_line, end_line, start_character,
+                                  character_count, expected_file_version):
+        chain = resolve()
         library, resolved_path = chain[-1]
 
         def validate_chain():
-            if self._require_team_model_read_context(team_id) is not agent:
-                raise PermissionError("The active AgentTeam invocation changed during file reading.")
             try:
-                current = self._resolve_library_chain(team_id, lib_id, path, "READ")
+                current = resolve()
             except FileNotFoundError as exc:
                 raise FileVersionChangedError() from exc
             if current != chain:
@@ -89,35 +97,48 @@ class TeamFileMixin:
         return await asyncio.to_thread(library.delete_file, clean_path, _validate=validate)
 
     async def list_library_contents(self, team_id: str, lib_id: str, path: str = "/") -> List[str]:
-        library = self._require_library_permission(team_id, lib_id, path, "READ")
-        clean_dir = self.manager.normalize_library_path(path).lstrip("/")
+        return await asyncio.to_thread(self._list_visible_paths, lib_id, path,
+            lambda identity, entry: self._require_library_permission(team_id, identity, entry, "READ"),
+            listing_tool="list_library_files")
 
-        def list_entries():
-            items = library.list_contents(path)
-            gate = self.manager._resources
-            with gate._lock:
-                links = tuple(self.manager.library_links.get(lib_id, {}).items())
-            for source_path, target in links:
-                if source_path.rpartition("/")[0] != clean_dir:
+    def link_paths_under(self, lib_id, directory):
+        prefix = f"{directory}/" if directory else ""
+        with self.manager._resources._lock:
+            return tuple(sorted(path for path in self.manager.library_links.get(lib_id, ()) if path.startswith(prefix)))
+
+    def _list_visible_paths(self, lib_id, path, require_read, *, listing_tool):
+        library = require_read(lib_id, path)
+        directory = self.manager.normalize_library_path(path).lstrip("/")
+        prefix = f"{directory}/" if directory else ""
+        items = set(library.list_contents(path, include_virtual=False))
+        observed = {(lib_id, directory)}
+        gate = self.manager._resources
+        for source_path in self.link_paths_under(lib_id, directory):
+            child, separator, _ = source_path[len(prefix):].partition("/")
+            directory_item = f"[DIR] /{prefix}{child}"
+            if separator and directory_item in items:
+                continue
+            try:
+                chain = self._follow_library_chain(lib_id, source_path, require_read)
+                if len(chain) < 2:
                     continue
-                try:
-                    chain = self._resolve_library_chain(team_id, lib_id, source_path, "READ")
-                    target_library, target_path = chain[-1]
-                    with target_library._hold_paths(((target_path, False),)), gate._lock:
-                        if (self.manager.library_links.get(lib_id, {}).get(source_path) != target
-                                or self._resolve_library_chain(team_id, lib_id, source_path, "READ") != chain):
-                            continue
-                        available = self._link_target_available(target_library, target_path)
-                    if available:
-                        items.append(f"[LINK] /{source_path} -> {target['target_lib_id']}:{target['target_path']}")
+                target_library, target_path = chain[-1]
+                with target_library._hold_paths(((target_path, False),)), gate._lock:
+                    if self._follow_library_chain(lib_id, source_path, require_read) != chain:
+                        continue
+                    if separator:
+                        items.add(directory_item)
+                    elif self._link_target_available(target_library, target_path):
+                        first_target, first_path = chain[1]
+                        items.add(f"[LINK] /{source_path} -> {first_target.lib_id}:{first_path}")
                     else:
-                        items.append(f"[LINK UNAVAILABLE] /{source_path}")
-                except (FileNotFoundError, PermissionError, ValueError):
-                    continue
-            self._require_library_permission(team_id, lib_id, path, "READ")
-            return sorted(items)
-
-        return await asyncio.to_thread(list_entries)
+                        items.add(f"[LINK UNAVAILABLE] /{source_path}")
+                    observed.update((target.lib_id, resolved) for target, resolved in chain)
+            except (FileNotFoundError, PermissionError, ValueError):
+                continue
+        require_read(lib_id, path)
+        self.manager._executions.record_library_listing_sources(listing_tool, observed)
+        return sorted(items)
 
     async def move_library_file(
         self,

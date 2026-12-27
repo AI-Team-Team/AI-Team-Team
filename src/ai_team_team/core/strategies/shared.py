@@ -2,18 +2,19 @@
 
 import inspect
 import json
-import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 from ai_team_team.core.agent import Agent
 from ai_team_team.core.memory.sanitization import TransientObservation, sanitize_working_context_message
 from ai_team_team.core.response import (
     ToolResult,
 )
-from ai_team_team.core.text_action import has_text_action, parse_tool_arguments
 
 _PRIVATE_TOOL_NAMES = {
     "list_private_files",
+    "list_personal_file_archives",
+    "list_archived_library_files",
+    "read_archived_library_file",
     "read_private_file",
     "write_private_file",
     "delete_private_file",
@@ -159,21 +160,6 @@ def _redact_private_tool_calls(
                 item["arguments"] = {"private_payload": "redacted"}
         sanitized.append(item)
     return sanitized
-
-
-def parse_tool_args(args_str: str) -> Tuple[List[Any], Dict[str, Any]]:
-    """Compatibility export for the strict literal argument parser."""
-    return parse_tool_arguments(args_str)
-
-
-def _extract_final_answer(text: str) -> Optional[str]:
-    """Returns a line-delimited final answer without matching tool payloads."""
-    if has_text_action(text):
-        return None
-    matches = list(re.finditer(r"(?im)^\s*Final Answer\s*:\s*", text))
-    if len(matches) != 1:
-        return None
-    return text[matches[0].end() :].strip()
 
 
 def _record_tool_result(

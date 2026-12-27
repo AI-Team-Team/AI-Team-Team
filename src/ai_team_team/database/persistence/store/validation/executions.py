@@ -36,14 +36,22 @@ def validate_executions(rows, source, get, require):
             require(type(row["source_references"]) is list, "missing execution source provenance")
             for provenance in row["source_references"]:
                 require(type(provenance) is dict and type(provenance.get("kind")) is str and provenance["kind"] in {
-                    "library", "external", "public_library", "health_incident", "execution_result",
+                    "library", "archive_library", "external", "public_library", "health_incident", "execution_result",
                 }, "invalid execution source provenance")
-                if provenance["kind"] == "library":
+                if provenance["kind"] in {"library", "archive_library"}:
                     require(set(provenance) == {"kind", "lib_id", "path", "scope_team_id"}, "invalid library source provenance fields")
                     library = source("libraries", provenance["lib_id"])
                     require(provenance["scope_team_id"] == row["scope_team_id"], "execution source scope changed")
                     if library["library_kind"] == "agent_private":
                         require(library["owner_agent_id"] == row["agent_id"], "execution source private owner mismatch")
+                    if provenance["kind"] == "archive_library":
+                        require(library["library_kind"] == "team" and library["lifecycle_state"] == "archived"
+                                and any(interval["team_id"] == library["owner_team_id"]
+                                        and interval["agent_id"] == row["agent_id"]
+                                        and interval["leave_event_id"] is not None
+                                        and (archive := get("chat_events", interval["leave_event_id"])["doclib_archive"]) is not None
+                                        and archive["member_access"] and library["lib_id"] in archive["directories"]
+                                        for interval in rows["membership_intervals"]), "execution lacks a personal archive grant")
                     from ai_team_team.doc_library import DocumentLibrary
                     try:
                         normalized = DocumentLibrary._normalize_path(provenance["path"] or "/", allow_root=True)
@@ -117,12 +125,24 @@ def validate_executions(rows, source, get, require):
             require(type(content) is dict, "execution payload must be an object")
             if row["content_kind"] == "result":
                 from ai_team_team.core.response import ToolResultStatus
-                require(set(content) == {"status", "content", "error_kind", "attempts", "transient"}, "invalid result envelope")
+                fields = {"status", "content", "error_kind", "attempts", "transient"}
+                require(set(content) in (fields, fields | {"directory_source_indices"}), "invalid result envelope")
                 require(content["status"] in {item.value for item in ToolResultStatus}
                         and (content["error_kind"] is None or type(content["error_kind"]) is str), "invalid result classification")
                 require(get("executions", row["execution_id"])["status"] == ("completed" if content["status"] == "success" else "failed"),
                         "result classification disagrees with the terminal execution")
                 execution = get("executions", row["execution_id"])
+                if "directory_source_indices" in content:
+                    indices = content["directory_source_indices"]
+                    sources = execution["source_references"]
+                    expected_kind = {"list_library_files": "library",
+                                     "list_archived_library_files": "archive_library"}.get(execution["tool_name"])
+                    require(content["status"] == "success" and expected_kind is not None
+                            and type(indices) is list and bool(indices)
+                            and all(type(index) is int and 0 <= index < len(sources) for index in indices)
+                            and indices[0] == 0 and indices == sorted(set(indices))
+                            and all(sources[index]["kind"] == expected_kind for index in indices),
+                            "directory result provenance must select its directory and admitted sources")
                 transient = execution["visibility"] == "foreground" and execution["contract_snapshot"]["result_storage"] == "transient"
                 require(type(content["transient"]) is bool and content["transient"] == transient, "result storage policy mismatch")
                 require(content["content"] is None if content["transient"] else type(content["content"]) is str,

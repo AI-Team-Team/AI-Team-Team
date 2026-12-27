@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from ...agent import Agent
@@ -72,8 +73,10 @@ class StateAPI:
             )
         await settle_commit(self._close_task)
 
-    async def load_state(self, path: str) -> None:
+    async def load_state(self, path: str, *, workspace_root: str | None = None) -> None:
         """Restores a versioned state snapshot without blocking the event loop."""
+        if workspace_root is not None:
+            workspace_root = os.path.abspath(ATTConfig(workspace_root=workspace_root).workspace_root)
         async with self._runtime_gate:
             if self._closing:
                 raise RuntimeError("ATTManager is closing and cannot restore state.")
@@ -81,12 +84,15 @@ class StateAPI:
                 raise StateRestoreError("Another state restoration is already in progress.")
             self._restore.assert_restore_ready()
             restoration_start = self._activity.clock.monotonic()
+            restoration_wall = self._activity.clock.wall_time()
             with self._resources._lock, self._snapshot_lock:
                 self._state.assert_restore_ready()
                 self._resources.begin_publication()
                 self._restore_in_progress = True
             self._restore_source_path = path
+            previous_primary = self.db_path
             self._restoration_start = restoration_start
+            self._restoration_wall = restoration_wall
             self._activity.restore_finished.clear()
             new_source = None
             try:
@@ -100,11 +106,12 @@ class StateAPI:
                 # crash reconciliation is allowed to rename any directories.
                 state = await self._persistence.read(path, reconcile=False)
                 await asyncio.to_thread(self._validate_state_snapshot, state)
-                state = await self._persistence.read(path)
+                state = (await self._persistence.read(path) if workspace_root is None else
+                         await self._persistence.read_for_relocation(path, workspace_root))
                 # The accepted finalizer owns publication AND local recovery.
                 # Its observer never holds the gate needed by recovery commits.
                 publication = asyncio.create_task(
-                    self._complete_state_restore(state, new_source),
+                    self._complete_state_restore(state, new_source, previous_primary, workspace_root),
                     context=contextvars.Context(),
                     name="att-restore-finalizer",
                 )
@@ -116,13 +123,23 @@ class StateAPI:
                 raise
         await settle_commit(publication)
 
-    async def _finish_restore_protection(self, new_source) -> None:
+    async def _finish_restore_protection(self, new_source, previous_primary=None) -> None:
         try:
-            if new_source is not None and new_source != self.db_path:
-                await self._persistence.release_restore_source(new_source)
+            primary = Path(self.db_path).resolve() if self.db_path is not None else None
+            for role, checkpoint in (("candidate", new_source), ("former_primary", previous_primary)):
+                if checkpoint is not None and Path(checkpoint).resolve() != primary:
+                    try:
+                        await self._persistence.release_checkpoint(checkpoint)
+                    except Exception as error:
+                        # The publication and the store disposal have separate outcomes.
+                        self.logger.warning("Checkpoint release for %s failed (%s).", role, type(error).__name__)
+                        self._emit_callback("on_system_event", "checkpoint_release_failed", {
+                            "checkpoint_role": role, "error_type": type(error).__name__,
+                        })
         finally:
             self._restore_source_path = None
             self.__dict__.pop("_restoration_start", None)
+            self.__dict__.pop("_restoration_wall", None)
             if self._resources.blocked:
                 self._resources.finish_publication()
             self._restore_in_progress = False
@@ -139,16 +156,16 @@ class StateAPI:
                 "service": service, "error_type": type(error).__name__,
             })
 
-    async def _complete_state_restore(self, state, new_source) -> None:
+    async def _complete_state_restore(self, state, new_source, previous_primary, workspace_root) -> None:
         """Settle accepted local work before exposing the restored generation."""
         recovered = False
         try:
             async with self._runtime_gate:
-                await self._apply_state_snapshot(state)
+                await self._apply_state_snapshot(state, workspace_root=workspace_root)
                 self._agent_registry.finish_deletion_recovery(self._restore_source_path)
             recovered = True
         finally:
-            await self._finish_restore_protection(new_source)
+            await self._finish_restore_protection(new_source, previous_primary)
         if recovered and not self._closing:
             # These are synchronous queue handoffs, never external execution.
             for service, resume in (
@@ -191,8 +208,8 @@ class StateAPI:
     async def _apply_state_snapshot_unvalidated(self, state: Dict[str, Any]) -> None:
         await self._restore._apply_state_snapshot_unvalidated(state)
 
-    async def _apply_state_snapshot(self, state: Dict[str, Any]) -> None:
-        await self._restore._apply_state_snapshot(state)
+    async def _apply_state_snapshot(self, state: Dict[str, Any], *, workspace_root: str | None = None) -> None:
+        await self._restore._apply_state_snapshot(state, workspace_root=workspace_root)
 
     def _validate_state_snapshot(self, state: Dict[str, Any]) -> ATTConfig:
         return self._state_validator._validate_state_snapshot(state)

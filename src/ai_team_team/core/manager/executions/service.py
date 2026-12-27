@@ -217,6 +217,16 @@ class ExecutionService(ExecutionLifecycleMixin, AuditExecutionMixin, DispatchMix
                        and (not write or claim.access == "write") for claim in job.claims):
                 raise PermissionError("The actual managed resource is outside this execution's reservation.")
 
+    def record_library_listing_sources(self, tool_name, observed):
+        """Capture the directory and link hops that supplied the returned entries."""
+        job = self.resource_job.get()
+        if job is None or not job.tool._builtin or job.tool.name != tool_name:
+            return
+        reserved = {(item["lib_id"], item["path"]): index for index, item in enumerate(job.sources)}
+        if not observed <= reserved.keys():
+            raise PermissionError("A directory entry is outside this execution's captured sources.")
+        job.directory_source_indices = tuple(sorted(reserved[location] for location in observed))
+
     def assert_restore_ready(self):
         if any(not job.finished.is_set() or job.pending_threads for job in self.jobs.values()) or self.tasks or self.finalizers:
             raise StateRestoreError("Cannot restore while local executors or their outcome commits are live.")

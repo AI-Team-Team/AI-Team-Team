@@ -73,6 +73,11 @@ class QueryMixin:
             if committing and self.manager.config.executions.retain_results_after_source_revocation:
                 return True
         values = row.values
+        if sources:
+            payload = self.manager._records.index.get(("execution_payloads", (f"RESULT-{values['execution_id']}",)))
+            directory_sources = payload.values["content"].get("directory_source_indices") if payload is not None else None
+            if directory_sources is not None:
+                sources = tuple(sources[index] for index in directory_sources)
         team_id = values["scope_team_id"]
         team = self.manager.teams.get(team_id)
         if (values["contract_snapshot"] or {}).get("required_scope") == "agent_team":
@@ -81,7 +86,7 @@ class QueryMixin:
                     allow_pending_lifecycle=committing)
             except (PermissionError, ValueError):
                 return False
-        for source in row.values["source_references"] or ():
+        for source in sources or ():
             if source["kind"] == "external":
                 # A result read revalidates retained content, even while
                 # accepting the new observation. Opaque sources fail closed.
@@ -93,11 +98,15 @@ class QueryMixin:
                 if incident is None or not self.manager.supervisor.incident_access_allowed(incident, owner, team, observe=True):
                     return False
                 continue
-            if source["kind"] not in {"library", "public_library"}:
+            if source["kind"] not in {"library", "public_library", "archive_library"}:
                 return False
             library = self.manager.libraries.get(source["lib_id"])
             if library is None:
                 return False
+            if source["kind"] == "archive_library":
+                if not self.manager._library_service.has_archive_access(owner, library.lib_id):
+                    return False
+                continue
             if source["kind"] == "public_library":
                 if not self.manager._library_service.is_publicly_discoverable(library):
                     return False
@@ -110,7 +119,7 @@ class QueryMixin:
                         or getattr(team, "_lifecycle_state", "active") != "active"
                         or not self.manager.check_library_access(team_id, library.lib_id, source["path"] or "/", "READ")):
                     return False
-        return row.values["source_references"] is not None
+        return sources is not None
 
     def view(self, row, owner):
         values = row.values

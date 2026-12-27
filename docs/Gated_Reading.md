@@ -124,7 +124,9 @@ Every `AgentTeam` owns a built-in team library under the manager's `.att_doc_lib
 
 An accessed path must match the stored spelling of every component, including case, after ATT normalizes its separators.
 
-Path normalization preserves whitespace within a valid filename and rejects components made entirely of whitespace.
+Path components may contain ordinary ASCII spaces between characters.
+
+ATT rejects leading and trailing whitespace, other whitespace characters, Windows-reserved device names, and forbidden or trailing punctuation that prevents portable publication.
 
 DocLib paths exclude ASCII control characters (`U+0000` through `U+001F` and `U+007F`) on every platform.
 
@@ -143,6 +145,26 @@ An ordinary file can be renamed to change its spelling when the operation has `W
 - **Archive rules**. An archived Private Agent DocLib remains read-only and unavailable to AI tools until its owner is reactivated.
 - **Native symlink rejection**: DocLib roots and path components cannot be filesystem symbolic links.
   Supported platforms use descriptor-relative no-follow traversal so a symlink cannot escape the managed root.
+
+### Dissolved Team DocLibs
+
+A dissolution retains every library owned by the AgentTeam as one read-only archive and removes those libraries from the public directory.
+
+An external AT retains its granted read paths, and existing write grants become read grants at the same paths.
+
+Its current members receive an addressed notice identifying the archived libraries covered by those grants.
+
+By default, Agents who belong to the AT at dissolution receive personal archive entries that reference the same libraries.
+
+`expose_dissolved_team_archives_to_members` controls entries created by future dissolutions.
+
+The archive grant follows the Agent identity and covers the libraries in the accepted dissolution record.
+
+Managed links resolve under the caller's current authority at each hop, including when the terminal file belongs to an archive.
+
+When a directory exists only through managed links, its name appears only if the caller can see at least one descendant link.
+
+Authorized real empty directories remain visible and their names survive archived-state recovery.
 
 ### Managed Link Availability
 

@@ -28,7 +28,7 @@ Agents act through their continuing personal runtime, with Text or Native protoc
 
 One common continuing-person runtime supports two provider protocols without a separate team execution engine:
 
-1. **Text ReAct Mode (`"text_react"`)** parses a balanced Python-call or XML Action, validates literal arguments, and feeds the classified observation back to the same personal Working Context.
+1. **Text ReAct Mode (`"text_react"`)** validates a complete JSON reply and feeds the classified tool observation or answer back to the same personal Working Context.
 2. **Native Tool Calling Mode (`"native"`)** passes provider-neutral `List[Tool]`, normalizes returned calls, executes independent calls concurrently, and retains valid call/result sequencing.
 3. **Auto Mode (`"auto"`)**: Uses the manager's safe capability probe, which selects Native only for a synchronous literal `True`.
 
@@ -38,30 +38,11 @@ One common continuing-person runtime supports two provider protocols without a s
 
 ### Prompt Sequence Protocol
 
-1. **System Instruction**: Injects ReAct formatting instructions alongside the dynamic identity profile and the list of available tools:
-
-   ```text
-   Thought: Analyzing rule constraints in database.
-   Action: query_sqlite("SELECT status FROM characters WHERE name = 'Iris'")
-   Observation: [('dead',)]
-   
-   Thought: The character Iris is dead in the DB.
-   Final Answer: Timeline conflict found: Iris is dead, contradiction exists.
-   ```
-
-   * **Continuation boundary**: An ordinary final answer neither stops personal activity nor publishes to team chat; technical request and tool-batch limits create fairness checkpoints, not discussion rounds.
-
-2. **Robust Action & Safe Argument Parser**:
-   The ReAct parser accepts the following action formats and validates their arguments before execution:
-   * **Alternative XML Tag Format**: The parser natively extracts actions structured as XML tags, e.g. `<action name="tool_name">arguments</action>`.
-     If the arguments inside the XML block are wrapped in Markdown code fences (e.g., ` ```python ... ``` `), the parser automatically strips them.
-   * **Standard Action Format with Markdown Code Block Stripping**: The parser supports the classic `Action: tool_name(arguments)` pattern and handles wrapping inside Markdown code blocks (e.g., `Action: ```python tool_name(arguments) ``` `).
-   * **Balanced Python-Call Scanner**: The standard Action scanner tracks `()`, `[]`, `{}`, single and double quotes, triple quotes, escapes, multiline content, Markdown fences, and Unicode.
-     It closes the invocation only when the outer call delimiter closes, so parentheses inside string values cannot truncate the call.
-   * **Literal-Only Arguments**: Arguments must be valid Python literals or keyword assignments.
-     Truncated expressions, duplicate keywords, expanded `*args`/`**kwargs`, identifiers, unknown parameters, and type mismatches become `invalid_arguments` observations and never execute the tool.
-     There is no positional-string fallback.
-
+1. **System instruction** supplies the Text ReAct reply contract alongside the current identity and tool schemas.
+   The same JSON contract applies to a delegation request, any deliberate communication tools, and ordinary answer content.
+2. **Execution and continuation** use the shared tool executor for a validated `tool_call`.
+   An `answer` returns literal content while the Agent's personal activity continues.
+   ATT publishes team communication through deliberate, authorized tool operations.
 3. **On-Demand Entity Discovery**:
    Text ReAct, Native, and personal interactions advertise the available `list_entities`, `search_entities`, and `inspect_entity` tools instead of automatically injecting the global Agent directory or full AgentTeam topology.
    Agents may discover collaborators, peer teams, and potential migration parents across ordinary topology branches, while every action still performs its own consent and authorization checks.

@@ -35,6 +35,87 @@ class RetirementCountdownTests(ActivityTestCase):
         await self.settle()
         return person, [item["preference_id"] for item in preferences]
 
+    def script_cooldown(self):
+        async def faulty():
+            raise RuntimeError("Fixture tool execution failure.")
+
+        self.manager.register_tool("faulty", func=faulty)
+        self.steps(call("faulty"))
+
+    async def restart_countdowns(self, offline_seconds):
+        path = self.manager.db_path
+        await self.manager.close()
+        clock = self.clock.restarted(offline_seconds=offline_seconds)
+        self.addCleanup(clock.close)
+        client = ScriptedModelClient(ModelStep(idle()))
+        self.manager = self.make_manager(Agent("Restore", "Fixture", client))
+        self.manager.register_runtime_clock(clock)
+        await self.manager.load_state(path)
+        return clock, client
+
+    async def test_active_sleep_suppression_and_cooldown_count_offline_time_by_default(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        self.script_cooldown()
+        person, preferences = await self.start_countdowns()
+        self.clock.advance(60)
+        _, client = await self.restart_countdowns(3_600)
+        manager = self.manager
+        async with asyncio.timeout(10):
+            while (manager._activity.timers or manager._activity.suppression_timers):
+                await asyncio.sleep(0)
+        await self.settle()
+        self.assertEqual(manager.inspect_agent_activity(person.agent_id).intent, "idle")
+        self.assertEqual(len(client.requests), 1)
+        cooldown, = self.records("tool_cooldowns")
+        self.assertEqual(manager._activity.cooldown_remaining(cooldown), 0)
+        live, = manager.list_notification_suppressions(actor=manager._agents_by_id[person.agent_id])
+        self.assertEqual(live["preference_id"], preferences[-1])
+
+    async def test_retirement_freezes_the_tool_cooldown_even_across_included_downtime(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        self.script_cooldown()
+        person, preferences = await self.start_countdowns()
+        owner = person.agent_id
+        self.clock.advance(60)
+        await self.manager.retire_agent(owner, policy="archive")
+        cooldown, = self.records("tool_cooldowns")
+        self.assertEqual(cooldown.values["paused_remaining_seconds"], 540)
+        clock, client = await self.restart_countdowns(3_600)
+        manager = self.manager
+        self.assertFalse(client.requests)
+        self.assertEqual(manager._agents_by_id[owner].lifecycle_state, "archived")
+        await manager.reactivate_agent(owner, "fixture")
+        cooldown, = self.records("tool_cooldowns")
+        self.assertIsNone(cooldown.values["paused_remaining_seconds"])
+        self.assertEqual(manager._activity.cooldown_remaining(cooldown), 540)
+        self.assertEqual(manager._activity.sessions[owner].sleep_deadline, clock.monotonic() + 240)
+        self.assertEqual(manager._activity.suppression_deadlines[preferences[0]], clock.monotonic() + 300)
+        clock.move_wall_back(100)
+        clock.advance(10)
+        self.assertEqual(manager._activity.cooldown_remaining(cooldown), 530)
+
+    async def test_continuing_countdowns_do_not_admit_a_retired_owner(self):
+        self.manager = self.make_manager(self.root, durable=True)
+        activity = self.manager.config.activity
+        activity.sleep_during_retirement = "continue"
+        activity.suppression_during_retirement = "continue"
+        activity.cooldown_during_retirement = "continue"
+        self.script_cooldown()
+        person, _ = await self.start_countdowns()
+        owner = person.agent_id
+        await self.manager.retire_agent(owner, policy="retain")
+        _, client = await self.restart_countdowns(3_600)
+        self.assertFalse(client.requests)
+        self.assertEqual(self.manager._agents_by_id[owner].lifecycle_state, "retained")
+        await self.manager.reactivate_agent(owner, "fixture")
+        async with asyncio.timeout(10):
+            while self.manager._activity.timers or self.manager._activity.suppression_timers:
+                await asyncio.sleep(0)
+        await self.settle()
+        self.assertEqual(self.manager.inspect_agent_activity(owner).intent, "idle")
+        self.assertEqual(len(client.requests), 1)
+        self.assertEqual(self.manager._activity.cooldown_remaining(self.records("tool_cooldowns")[0]), 0)
+
     def countdown_records(self, owner):
         return {row.identity: row for row in self.manager._records.snapshot()
                 if row.table_name in {"sleep_plans", "notification_suppression"} and row.values["agent_id"] == owner}

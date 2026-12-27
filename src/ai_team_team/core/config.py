@@ -185,6 +185,11 @@ class PersonalActivityConfig(BaseModel):
     countdown_checkpoint_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 30.0
     tool_cooldown_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 600.0
     cooldown_downtime: Literal["include", "exclude"] = "include"
+    sleep_downtime: Literal["include", "exclude"] = "include"
+    suppression_downtime: Literal["include", "exclude"] = "include"
+    sleep_during_retirement: Literal["pause", "continue"] = "pause"
+    suppression_during_retirement: Literal["pause", "continue"] = "pause"
+    cooldown_during_retirement: Literal["pause", "continue"] = "pause"
     llm: ModelRequestPolicy = Field(default_factory=ModelRequestPolicy)
 
     @model_validator(mode="before")
@@ -248,6 +253,7 @@ class ATTConfig(BaseModel):
     enable_membership_voting: bool = False
     enable_memory_compression: bool = True
     workspace_root: str = "."
+    expose_dissolved_team_archives_to_members: bool = True
     working_context_message_limit: Annotated[int, Field(ge=1)] = 20
     communication: CommunicationConfig = Field(
         default_factory=PermissiveCommunicationConfig

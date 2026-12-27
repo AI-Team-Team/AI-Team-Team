@@ -15,6 +15,8 @@ from test.test_att.test_agent_activity._support import call, idle
 
 from ._support import BackgroundTestCase, contract
 
+from test.text_replies import tool_reply
+
 
 class TransientProviderDeliveryTests(BackgroundTestCase):
     async def retained_result(self, text):
@@ -116,10 +118,10 @@ class TransientProviderDeliveryTests(BackgroundTestCase):
                 text = f"SYNTHETIC_TEMPORARY_INPUT_{native}"
                 library.write_file("note.txt", text)
                 read = call("read_private_file", {"path": "note.txt"}) if native else LLMResponse(
-                    text="Action: read_private_file(path='note.txt')",
+                    text=tool_reply('read_private_file', path='note.txt'),
                 )
                 check = call("check_material", {"sample": text}) if native else LLMResponse(
-                    text=f"Action: check_material(sample={text!r})",
+                    text=tool_reply('check_material', sample=text),
                 )
                 self.steps(read, check, idle(native=native))
                 admission = await manager.activate_agent(self.root.agent_id)

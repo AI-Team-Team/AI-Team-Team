@@ -1,5 +1,5 @@
 {
-  "state_schema": "17",
+  "state_schema": "18",
   "behavioral_ledger": "verification_cases.json",
   "scope": "Current behavioral contracts, explicit explanatory headings, and implementation entry points; historical counts are not semantic coverage evidence.",
   "contracts": [
@@ -903,6 +903,20 @@
       ]
     },
     {
+      "verification_id": "A14-05",
+      "requirement": "Text ReAct validates one JSON reply and treats tool syntax inside an answer as literal content",
+      "documentation": [
+        {
+          "path": "docs/Tool_System.md",
+          "heading": "2. One Runtime with Two Provider Protocols"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/text_reply.py",
+        "src/ai_team_team/core/manager/activity/runner.py"
+      ]
+    },
+    {
       "verification_id": "A15-01",
       "requirement": "Conflicting resources serialize while independent ones progress",
       "documentation": [
@@ -1348,6 +1362,39 @@
       "implementation": [
         "src/ai_team_team/core/manager/libraries/service.py",
         "src/ai_team_team/core/manager/durable_records.py"
+      ]
+    },
+    {
+      "verification_id": "A20-08",
+      "requirement": "Dissolution freezes all owned libraries and persists exact member and path grants",
+      "documentation": [
+        {
+          "path": "docs/Gated_Reading.md",
+          "heading": "Dissolved Team DocLibs"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/messaging/archive.py",
+        "src/ai_team_team/core/manager/libraries/archives.py",
+        "src/ai_team_team/core/manager/libraries/access.py"
+      ]
+    },
+    {
+      "verification_id": "A20-09",
+      "requirement": "Virtual paths require a visible descendant and file names obey one portable spelling rule",
+      "documentation": [
+        {
+          "path": "docs/Gated_Reading.md",
+          "heading": "6. Document Libraries (DocLib)"
+        },
+        {
+          "path": "docs/Gated_Reading.md",
+          "heading": "Dissolved Team DocLibs"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/library_paths.py",
+        "src/ai_team_team/core/manager/libraries/team_files.py"
       ]
     },
     {
@@ -2351,7 +2398,7 @@
     },
     {
       "verification_id": "A34-01",
-      "requirement": "Offline time is excluded and restoration-start anchors survive slow publication",
+      "requirement": "Opted-out downtime preserves the saved remainder and restoration-start anchors survive slow publication",
       "documentation": [
         {
           "path": "docs/Database/Recovery_and_Publication.md",
@@ -2407,6 +2454,35 @@
       "implementation": [
         "src/ai_team_team/core/manager/restore/recovery.py",
         "src/ai_team_team/core/manager/activity/sleep.py"
+      ]
+    },
+    {
+      "verification_id": "A34-05",
+      "requirement": "Running sleep, timed suppression, and tool cooldowns count offline time by default",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Lifecycle_and_Recovery.md",
+          "heading": "Remaining Duration Across an Outage"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/activity/countdown_state.py",
+        "src/ai_team_team/core/manager/activity/recovery.py"
+      ]
+    },
+    {
+      "verification_id": "A34-06",
+      "requirement": "Retirement freezes personal countdowns by default and configured continued timing defers admission until reactivation",
+      "documentation": [
+        {
+          "path": "docs/Autonomous_Agent_Runtime_Architecture/Lifecycle_and_Recovery.md",
+          "heading": "Retained Lifecycle"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/activity/sleep.py",
+        "src/ai_team_team/core/manager/agents.py",
+        "src/ai_team_team/database/persistence/acceptance_time.py"
       ]
     },
     {
@@ -2510,6 +2586,21 @@
       ],
       "implementation": [
         "src/ai_team_team/database/persistence/store/service.py",
+        "src/ai_team_team/database/persistence/coordinator.py"
+      ]
+    },
+    {
+      "verification_id": "A36-04",
+      "requirement": "A published primary switch releases the old writer after settlement and preserves an explicitly selected workspace",
+      "documentation": [
+        {
+          "path": "docs/State_Persistence.md",
+          "heading": "Restore contract"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/facade/state_api.py",
+        "src/ai_team_team/core/manager/restore/transaction.py",
         "src/ai_team_team/database/persistence/coordinator.py"
       ]
     },

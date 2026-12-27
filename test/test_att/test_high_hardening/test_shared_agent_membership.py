@@ -11,10 +11,12 @@ from test.governance_client import settle_governance_activity
 from ai_team_team import ATTConfig, ATTManager, Agent
 from ai_team_team.tool import get_default_tools
 
+from test.text_replies import tool_reply
+
 
 class EchoClient:
     async def generate(self, prompt, system_instruction=None, **kwargs):
-        return "Action: set_activity_intent(intent={'kind': 'idle'})"
+        return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
 
 class TestSharedAgentMembership(unittest.IsolatedAsyncioTestCase):

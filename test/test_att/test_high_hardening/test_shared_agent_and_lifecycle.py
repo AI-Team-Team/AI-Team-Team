@@ -32,10 +32,12 @@ from ai_team_team.database.persistence import (
 )
 from ai_team_team.tool import get_default_tools
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class EchoClient:
     async def generate(self, prompt, system_instruction=None, **kwargs):
-        return "Final Answer: complete"
+        return answer_reply('complete')
 
 
 def _write_and_hold(db_path, workspace, ready, release):
@@ -82,7 +84,7 @@ class TestHighHardening(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.03)
                 self.active -= 1
                 self.calls += 1
-                return "Final Answer: shared" if self.calls % 2 else "Action: set_activity_intent(intent={'kind': 'idle'})"
+                return answer_reply('shared') if self.calls % 2 else tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         client = SerialClient()
         root = Agent("Root", "Architect", client)

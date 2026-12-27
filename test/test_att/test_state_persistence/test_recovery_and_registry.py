@@ -20,6 +20,8 @@ from test.test_att.test_state_persistence._support import (
     sqlite3,
 )
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class TestStatePersistence(StatePersistenceTestCase):
     async def test_experts_are_discovered_on_demand_without_global_prompt_injection(self):
@@ -43,7 +45,7 @@ class TestStatePersistence(StatePersistenceTestCase):
         captured_sys_instruction = []
         async def mock_generate(prompt, system_instruction=None, temperature=0.3, require_json=False):
             captured_sys_instruction.append(system_instruction)
-            return 'Final Answer: Done' if len(captured_sys_instruction) % 2 else "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return answer_reply('Done') if len(captured_sys_instruction) % 2 else tool_reply('set_activity_intent', intent={'kind': 'idle'})
         
         self.mock_react_client.generate = mock_generate
         
@@ -100,7 +102,7 @@ class TestStatePersistence(StatePersistenceTestCase):
 
         async def governance_generate(prompt, **kwargs):
             if "Activity continues by default." in (kwargs.get("system_instruction") or ""):
-                return governance_action(prompt) or "Action: set_activity_intent(intent={'kind': 'idle'})"
+                return governance_action(prompt) or tool_reply('set_activity_intent', intent={'kind': 'idle'})
             return governance_action(prompt) or await original_generate(prompt, **kwargs)
 
         self.mock_react_client.generate = governance_generate

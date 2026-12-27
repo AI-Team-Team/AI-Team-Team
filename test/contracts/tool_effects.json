@@ -239,6 +239,16 @@
       "required_scope": "personal"
     }
   },
+  "list_archived_library_files": {
+    "contract": {
+      "background_allowed": true,
+      "effects": [
+        "read_only"
+      ],
+      "mutation_safety": "none",
+      "required_scope": "personal"
+    }
+  },
   "list_entities": {
     "contract": {
       "background_allowed": true,
@@ -317,6 +327,16 @@
       ],
       "mutation_safety": "none",
       "required_scope": "agent_team"
+    }
+  },
+  "list_personal_file_archives": {
+    "contract": {
+      "background_allowed": true,
+      "effects": [
+        "read_only"
+      ],
+      "mutation_safety": "none",
+      "required_scope": "personal"
     }
   },
   "list_private_files": {
@@ -417,6 +437,16 @@
       ],
       "mutation_safety": "managed_lease",
       "required_scope": "either"
+    }
+  },
+  "read_archived_library_file": {
+    "contract": {
+      "background_allowed": true,
+      "effects": [
+        "read_only"
+      ],
+      "mutation_safety": "none",
+      "required_scope": "personal"
     }
   },
   "read_library_file": {

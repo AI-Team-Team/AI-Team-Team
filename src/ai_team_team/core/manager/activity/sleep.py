@@ -6,6 +6,7 @@ import contextvars
 from ai_team_team.core.exceptions import ToolArgumentError, ToolPermissionError
 
 from .values import ModelUnavailable, capture, identifier
+from .countdown_state import sampled_cooldown_fields, sampled_fields, sampled_remaining
 
 
 _SLEEP_SOURCE_FIELDS = {
@@ -245,24 +246,61 @@ class SleepMixin:
         session = self.sessions.get(owner)
         now = self.clock.monotonic()
         records, deadlines = [], {}
+        policy = self.manager.config.activity
         for row in self.manager._records.snapshot():
             values = row.values
-            if row.table_name == "sleep_plans" and values["agent_id"] == owner and values["status"] == "active":
+            if values.get("agent_id") != owner:
+                continue
+            if (row.table_name == "sleep_plans" and values["status"] == "active"
+                    and policy.sleep_during_retirement == "pause"):
                 identity = {"sleep_id": values["sleep_id"]}
                 deadline = session.sleep_deadline if session is not None and session.sleep_id == values["sleep_id"] else None
-            elif (row.table_name == "notification_suppression" and values["agent_id"] == owner
-                    and values["status"] == "active" and not values["permanent"]):
+            elif (row.table_name == "notification_suppression" and values["status"] == "active"
+                    and not values["permanent"] and policy.suppression_during_retirement == "pause"):
                 identity = {"preference_id": values["preference_id"]}
                 deadline = self.suppression_deadlines.get(values["preference_id"])
+            elif row.table_name == "tool_cooldowns" and policy.cooldown_during_retirement == "pause":
+                identity = {"agent_id": owner, "tool_name": values["tool_name"]}
+                deadline = now + self.cooldown_remaining(row)
             else:
                 continue
-            records.append(capture(self.manager, row.table_name, **identity))
-            deadlines[row.identity] = deadline if deadline is not None else now + values["remaining_seconds"]
+            if deadline is None:
+                deadline = now + sampled_remaining(row)
+            records.append(capture(self.manager, row.table_name, **identity,
+                                   paused_remaining_seconds=max(0.0, deadline - now)))
+            deadlines[row.identity] = deadline
         return records, deadlines
+
+    def reactivation_countdowns(self, owner):
+        records, durations = [], {}
+        now = self.clock.wall_time()
+        for row in self.manager._records.snapshot():
+            remaining = row.values.get("paused_remaining_seconds")
+            if row.values.get("agent_id") != owner or remaining is None:
+                continue
+            key = {column: value for column, value in zip(
+                {"sleep_plans": ("sleep_id",), "notification_suppression": ("preference_id",),
+                 "tool_cooldowns": ("agent_id", "tool_name")}[row.table_name], row.identity[1])}
+            records.append(capture(self.manager, row.table_name, **key,
+                **sampled_fields(row, remaining, now), paused_remaining_seconds=None))
+            durations[row.identity] = remaining
+        return records, durations
+
+    def anchor_reactivated_countdowns(self, owner, durations, monotonic):
+        for (table, key), duration in durations.items():
+            deadline = monotonic + duration
+            if table == "sleep_plans":
+                session = self.sessions.get(owner)
+                if session is not None and session.sleep_id == key[0]:
+                    session.sleep_deadline = deadline
+            elif table == "notification_suppression":
+                self.suppression_deadlines[key[0]] = deadline
+            else:
+                self.cooldown_deadlines[key] = deadline
 
     async def sample_sleep(self, session):
         sleep = self.active_sleep_plan(session)
-        if sleep is not None and self.countdown_owner_active(session.agent_id) and session.sleep_deadline is not None:
+        if sleep is not None and self.countdown_running(sleep) and session.sleep_deadline is not None:
             record = capture(
                 self.manager,
                 "sleep_plans",
@@ -282,28 +320,23 @@ class SleepMixin:
 
     def cooldown_remaining(self, row):
         values = row.values
-        if values["accounting_mode"] == "wall_time":
-            return max(0, values["deadline"] - self.clock.wall_time())
+        if values["paused_remaining_seconds"] is not None:
+            return values["paused_remaining_seconds"]
         key = values["agent_id"], values["tool_name"]
-        # A restored duration is anchored only once in this runtime; wall-clock
-        # changes and time spent offline cannot consume an excluded countdown.
         deadline = self.cooldown_deadlines.setdefault(
-            key, self.clock.monotonic() + values["remaining_seconds"]
+            key, self.clock.monotonic() + sampled_remaining(row)
         )
         return max(0, deadline - self.clock.monotonic())
 
     async def sample_cooldowns(self):
-        records = [
-            capture(
-                self.manager,
-                "tool_cooldowns",
-                agent_id=row.values["agent_id"],
-                tool_name=row.values["tool_name"],
-                remaining_seconds=self.cooldown_remaining(row),
-                sampled_at=self.clock.wall_time(),
-            )
-            for row in self.manager._records.snapshot()
-            if row.table_name == "tool_cooldowns" and row.values["accounting_mode"] == "remaining"
-        ]
+        records = []
+        wall_time = self.clock.wall_time()
+        for row in self.manager._records.snapshot():
+            if row.table_name != "tool_cooldowns" or not self.countdown_running(row):
+                continue
+            fields = sampled_cooldown_fields(row, self.cooldown_remaining(row), wall_time)
+            if fields is not None:
+                records.append(capture(self.manager, "tool_cooldowns", agent_id=row.values["agent_id"],
+                                       tool_name=row.values["tool_name"], **fields))
         if records:
             await self.manager._records.commit(records, allow_closing=self.closing)

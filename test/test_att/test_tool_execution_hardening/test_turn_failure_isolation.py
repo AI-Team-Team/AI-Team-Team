@@ -8,12 +8,14 @@ from test.personal_activity import interact_and_idle
 from test.test_att.test_agent_activity._support import ActivityTestCase, call, idle
 from test.test_att.test_runtime_contracts._fixtures import ModelStep, ScriptedModelClient
 
+from test.text_replies import answer_reply
+
 
 class TestPersonalFailureIsolation(ActivityTestCase):
     async def test_invalid_action_can_be_corrected_after_a_technical_checkpoint(self):
         self.manager.config.tool_calling_mode = "text_react"
         self.manager.config.activity.model_requests_per_invocation = 1
-        self.steps(LLMResponse(text="Action: missing("), LLMResponse(text="Final Answer: recovered"), idle(native=False))
+        self.steps(LLMResponse(text='{"type":"tool_call",'), LLMResponse(text=answer_reply("recovered")), idle(native=False))
         result = await interact_and_idle(self.manager, self.root, "Correct an invalid action.")
         self.assertEqual(result.answer, "recovered")
         self.assertEqual(len(self.records("activity_invocations")), 3)

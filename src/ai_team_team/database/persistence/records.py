@@ -163,8 +163,7 @@ def merge_records(earlier, later, *, read_compensations=()):
 
 def record_digest(records):
     """Hash accepted domain values on a worker, not on the event loop."""
-    values = sorted(((record.table_name, thaw(record.values)) for record in records),
-                    key=lambda item: (item[0], json.dumps(item[1], sort_keys=True)))
+    values = [(record.table_name, thaw(record.values)) for record in sorted(records, key=lambda row: row.identity)]
     return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":"),
                                     ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 

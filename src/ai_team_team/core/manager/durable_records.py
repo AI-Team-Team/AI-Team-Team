@@ -168,8 +168,10 @@ class DurableRecordService:
         permission_changes=None,
         team_metadata=None,
         library_metadata=None,
+        library_lifecycles=None,
         resource_application_deadline=None,
         countdown_pause_deadlines=None,
+        countdown_resume_durations=None,
     ):
         """Commit a domain delta without flushing unrelated queued changes.
 
@@ -180,6 +182,7 @@ class DurableRecordService:
         manager = self.manager
         timed_resource_application = resource_application_deadline is not None
         retired_agent_id = None
+        reactivated_agent_id = None
         if countdown_pause_deadlines:
             retiring = [owner for owner, state in (agent_lifecycles or {}).items() if state in {"retained", "archived"}]
             if (len(retiring) != 1 or len(agent_lifecycles) != 1 or bind_acceptance_time is not None
@@ -187,6 +190,13 @@ class DurableRecordService:
                 raise ValueError("Countdown freezing requires its own retirement commit.")
             retired_agent_id = retiring[0]
             countdown_pause_deadlines = dict(countdown_pause_deadlines)
+        if countdown_resume_durations:
+            reactivating = [owner for owner, state in (agent_lifecycles or {}).items() if state == "active"]
+            if (len(reactivating) != 1 or len(agent_lifecycles) != 1 or record_factory is not None
+                    or timed_resource_application):
+                raise ValueError("Countdown resumption requires its own reactivation commit.")
+            reactivated_agent_id = reactivating[0]
+            countdown_resume_durations = dict(countdown_resume_durations)
         from .agent_lifecycle.publication import validate_changes, library_state
         lifecycle_aliases = validate_changes(manager, agent_lifecycles)
         lifecycle_aliases.update({owner: alias for owner, (alias, _client) in (agent_models or {}).items() if owner in lifecycle_aliases})
@@ -207,6 +217,8 @@ class DurableRecordService:
             raise ValueError("Metadata publication requires an authoritative team delta.")
         if library_metadata and (dirty is None or not set(library_metadata).issubset(dirty["libraries"])):
             raise ValueError("Metadata publication requires an authoritative library delta.")
+        if library_lifecycles and not set(library_lifecycles).issubset(library_metadata or ()):
+            raise ValueError("Library lifecycle publication requires its metadata delta.")
         if agent_models and not timed_resource_application and (dirty is None or not set(agent_models).issubset(dirty["agents"])):
             raise ValueError("Model publication requires an authoritative Agent delta.")
         if team_parents and (dirty is None or not set(team_parents).issubset(dirty["teams"])):
@@ -233,7 +245,7 @@ class DurableRecordService:
             raise ValueError("A timed model publication requires exactly its own resource decision and Agent binding.")
         if record_factory is not None and (records or notifications or read_compensations):
             raise ValueError("An admission-time record factory cannot replace supplied records or delivery references.")
-        if bind_acceptance_time is not None and record_factory is None:
+        if bind_acceptance_time is not None and record_factory is None and reactivated_agent_id is None:
             raise ValueError("Acceptance-time binding requires a prepared record factory.")
         if minimum_wall_time is not None and bind_acceptance_time is None:
             raise ValueError("A minimum wall time requires a bound transition.")
@@ -285,7 +297,11 @@ class DurableRecordService:
                         raise ValueError("Read compensation may restore only its immediately preceding personal read fields.")
                 digest = await asyncio.to_thread(record_digest, records)
                 time_template = None
-                if bind_acceptance_time is not None:
+                if reactivated_agent_id is not None:
+                    from ai_team_team.database.persistence.acceptance_time import PreparedAcceptanceTime
+                    time_template = await asyncio.to_thread(PreparedAcceptanceTime.prepare_countdown_resume,
+                        records, reactivated_agent_id, countdown_resume_durations)
+                elif bind_acceptance_time is not None:
                     from ai_team_team.database.persistence.acceptance_time import PreparedAcceptanceTime
                     time_template = await asyncio.to_thread(PreparedAcceptanceTime.prepare, records)
                 elif timed_resource_application:
@@ -329,7 +345,7 @@ class DurableRecordService:
                 for record in captured:
                     if record.table_name == "executions":
                         source_libraries.update(reference["lib_id"] for reference in record.values["source_references"] or ()
-                                                if reference["kind"] in {"library", "public_library"})
+                                                if reference["kind"] in {"library", "public_library", "archive_library"})
                     table = ACTIVITY_TABLES[record.table_name]
                     for constraint in table.foreign_key_constraints:
                         target = constraint.referred_table.name
@@ -361,6 +377,8 @@ class DurableRecordService:
                     dirty["team_metadata"] = team_metadata
                 if library_metadata:
                     dirty["library_metadata"] = library_metadata
+                if library_lifecycles:
+                    dirty["library_lifecycles"] = library_lifecycles
                 if team_proposals:
                     dirty["team_proposals"] = team_proposals
                 if team_parents:
@@ -382,6 +400,8 @@ class DurableRecordService:
                                        if team.team_kind == "supervisory" for member in team.members}
                     hidden_teams = {team.team_id for team in manager.teams.values()
                         if getattr(team, "_publication_pending", False) and team.team_id not in dirty.get("_creation_teams", ())}
+                    unpersisted_teams = hidden_teams | {team.team_id for team in manager.teams.values()
+                                                        if team.team_kind == "supervisory"}
                     scoped_auditors.update(owner for team_id in hidden_teams
                         for owner in manager.teams[team_id]._provisional_agent_ids)
                     agent_lookup = {**manager._agents_by_id, **dirty.get("_staged_agents", {})}
@@ -389,9 +409,11 @@ class DurableRecordService:
                         "agents": [{"agent_id": agent.agent_id, "name": agent.name, "lifecycle_state": (agent_lifecycles or {}).get(agent.agent_id, agent.lifecycle_state)} for agent in agent_lookup.values() if agent.agent_id not in scoped_auditors],
                         "libraries": [{"lib_id": lib.lib_id, "name": lib.name, "library_kind": lib.library_kind,
                             "owner_agent_id": lib.owner_agent_id, "owner_team_id": lib.owner_team_id,
-                            "lifecycle_state": library_state(agent_lifecycles, lib), "description": lib.description,
-                            "is_public_visible": lib.is_public_visible} for lib in manager.libraries.values()
-                            if lib.owner_agent_id not in scoped_auditors and lib.owner_team_id not in hidden_teams],
+                            "lifecycle_state": (library_lifecycles or {}).get(lib.lib_id, library_state(agent_lifecycles, lib)),
+                            "description": lib.description,
+                            "is_public_visible": (library_metadata or {}).get(
+                                lib.lib_id, (lib.description, lib.is_public_visible))[1]} for lib in manager.libraries.values()
+                            if lib.owner_agent_id not in scoped_auditors and lib.owner_team_id not in unpersisted_teams],
                         "teams": [{"team_id": team.team_id, "position_revision": team._position_revision + (1 if team.team_id in (team_parents or {}) else 0), "team_kind": "ordinary", "lifecycle_state": (team_lifecycles or {}).get(team.team_id, getattr(team, "_lifecycle_state", "active")), "parent_team_id": (team_parents or {}).get(team.team_id, {}).get("parent_team_id", team.parent_team.team_id if team.parent_team else None), "parent_agent_id": (team_parents or {}).get(team.team_id, {}).get("parent_agent_id", getattr(team, "_parent_agent_id", None)), "creator_type": "agent" if hasattr(team.creator, "agent_id") else "team", "creator_id": getattr(team.creator, "agent_id", getattr(team.creator, "team_id", None)), "members": (team_memberships or {}).get(team.team_id, tuple(member.agent_id for member in team.members))} for team in manager.teams.values() if team.team_kind == "ordinary" and team.team_id not in hidden_teams],
                         "agent_inboxes": {owner: manager._inbox.capture_messages(agent, agent_inbox_reads.get(owner))
                             for owner, agent in agent_lookup.items() if owner not in scoped_auditors},
@@ -455,12 +477,13 @@ class DurableRecordService:
                             if time_template is not None:
                                 from ai_team_team.database.persistence.acceptance_time import AcceptanceTimeBinding
                                 migration_request_id = None
-                                if bind_acceptance_time is not None:
+                                if bind_acceptance_time is not None and reactivated_agent_id is None:
                                     if len(dirty["migration_requests"]) != 1:
                                         raise ValueError("A timed position commit requires one migration request.")
                                     migration_request_id = next(iter(dirty["migration_requests"]))
                                 snapshot["_acceptance_times"] = (AcceptanceTimeBinding(operation_id, time_template,
                                     migration_request_id=migration_request_id, retired_agent_id=retired_agent_id,
+                                    reactivated_agent_id=reactivated_agent_id,
                                     minimum_wall_time=minimum_wall_time),)
                                 future = asyncio.wrap_future(manager._persistence.submit(manager.db_path, snapshot,
                                     acceptance_clock=manager._activity.clock))
@@ -474,13 +497,14 @@ class DurableRecordService:
                     return await self._settle_publication(future, receipt, records, operation_id, notifications,
                         validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication,
                         time_template if manager.db_path else None, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes,
-                        frozenset(dirty["memory_events"]), agent_inbox_reads, team_metadata, library_metadata, timed_resource_application)
+                        frozenset(dirty["memory_events"]), agent_inbox_reads, team_metadata, library_metadata,
+                        library_lifecycles, timed_resource_application)
                 finally:
                     with manager._snapshot_lock:
                         self.publishing_proposals.difference_update(team_proposals or ())
 
     async def _settle_publication(self, future, receipt, records, operation_id, notifications,
-            validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication, time_template, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes, memory_event_ids, agent_inbox_reads, team_metadata, library_metadata, timed_resource_application):
+            validation_candidate, team_memberships, team_lifecycles, registrations, team_proposals, team_parents, agent_models, broker_state, team_inboxes, governance_state, migration_state, read_compensations, formation_publication, time_template, bind_acceptance_time, agent_lifecycles, lifecycle_aliases, permission_changes, memory_event_ids, agent_inbox_reads, team_metadata, library_metadata, library_lifecycles, timed_resource_application):
         manager = self.manager
         accepted = None
 
@@ -559,6 +583,8 @@ class DurableRecordService:
                             for lib_id, (description, is_public) in (library_metadata or {}).items():
                                 library = manager.libraries[lib_id]
                                 library.description, library.is_public_visible = description, is_public
+                            for lib_id, lifecycle in (library_lifecycles or {}).items():
+                                manager.libraries[lib_id].lifecycle_state = lifecycle
                             if agent_lifecycles:
                                 from .agent_lifecycle.publication import publish_changes
                                 publish_changes(manager, agent_lifecycles, lifecycle_aliases)

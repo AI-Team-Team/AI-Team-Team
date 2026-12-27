@@ -7,6 +7,8 @@ from ai_team_team.core.manager.activity.values import ModelUnavailable
 from test.governance_client import PersonalGovernanceClient, settle_governance_activity
 from test.test_att.test_communication._support import CommunicationTestCase
 
+from test.text_replies import tool_reply
+
 
 class TestAutonomousCommunication(CommunicationTestCase):
     async def test_queue_delivers_ballots_without_a_separate_team_activity(self):
@@ -58,7 +60,7 @@ class TestAutonomousCommunication(CommunicationTestCase):
         class VoteThenFail(PersonalGovernanceClient):
             async def generate(self, prompt=None, **kwargs):
                 if prompt and '"status":"SUBMITTED"' in (prompt[-1].get("content") or "").replace(" ", ""):
-                    return "Action: ordinary_failure()"
+                    return tool_reply('ordinary_failure')
                 return await super().generate(prompt=prompt, **kwargs)
 
         async def ordinary_failure():

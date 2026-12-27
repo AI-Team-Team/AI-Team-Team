@@ -1,6 +1,6 @@
 {
   "source_matrix": "docs/dev/verification/Verification_Matrix.md",
-  "schema": "17",
+  "schema": "18",
   "checks": [
     {
       "id": "A01-01",
@@ -64,7 +64,7 @@
       "sources": [
         {
           "path": "test/test_att/test_team_formation/test_consent_and_lifecycle.py",
-          "line": 95
+          "line": 97
         },
         {
           "path": "test/test_att/test_discovery/test_scope_and_privacy.py",
@@ -101,19 +101,19 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_institutional_chat_interleavings.py",
-          "line": 109
+          "line": 111
         },
         {
           "path": "test/test_att/test_agent_activity/test_institutional_chat_interleavings.py",
-          "line": 112
+          "line": 111
         },
         {
           "path": "test/test_att/test_agent_activity/test_institutional_chat_interleavings.py",
-          "line": 115
+          "line": 111
         },
         {
           "path": "test/test_att/test_agent_activity/test_institutional_chat_interleavings.py",
-          "line": 118
+          "line": 111
         }
       ]
     },
@@ -129,7 +129,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_admission_and_controls.py",
-          "line": 84
+          "line": 54
         },
         {
           "path": "test/test_att/test_agent_activity/test_admission_and_controls.py",
@@ -214,7 +214,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_public_runtime_contract.py",
-          "line": 12
+          "line": 25
         },
         {
           "path": "test/test_att/test_agent_activity/test_public_runtime_contract.py",
@@ -248,7 +248,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 96
+          "line": 140
         }
       ]
     },
@@ -314,7 +314,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 74
+          "line": 118
         },
         {
           "path": "test/test_att/test_agent_activity/test_dispatch_receipt_boundaries.py",
@@ -349,7 +349,7 @@
       "sources": [
         {
           "path": "test/test_att/test_critical_hardening/test_discussion_and_token_budget.py",
-          "line": 53
+          "line": 55
         },
         {
           "path": "test/test_att/test_agent_activity/test_model_requests.py",
@@ -368,7 +368,7 @@
       "sources": [
         {
           "path": "test/test_att/test_high_hardening/test_shared_agent_and_lifecycle.py",
-          "line": 70
+          "line": 72
         }
       ]
     },
@@ -419,7 +419,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_scope_boundaries.py",
-          "line": 57
+          "line": 35
         },
         {
           "path": "test/test_att/test_agent_activity/test_scope_boundaries.py",
@@ -550,7 +550,7 @@
       "sources": [
         {
           "path": "test/test_att/test_conversations/test_read_checkpoint_durability.py",
-          "line": 21
+          "line": 46
         },
         {
           "path": "test/test_att/test_conversations/test_read_checkpoint_durability.py",
@@ -574,7 +574,7 @@
         },
         {
           "path": "test/test_att/test_conversations/test_read_delivery.py",
-          "line": 102
+          "line": 104
         }
       ]
     },
@@ -590,11 +590,11 @@
       "sources": [
         {
           "path": "test/test_att/test_conversations/test_read_delivery.py",
-          "line": 36
+          "line": 38
         },
         {
           "path": "test/test_att/test_conversations/test_read_delivery.py",
-          "line": 132
+          "line": 38
         }
       ]
     },
@@ -675,7 +675,7 @@
       "sources": [
         {
           "path": "test/test_att/test_state_integrity/test_withdrawal_projection_boundaries.py",
-          "line": 16
+          "line": 38
         },
         {
           "path": "test/test_att/test_state_integrity/test_withdrawal_projection_boundaries.py",
@@ -964,7 +964,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_admission_and_results.py",
-          "line": 40
+          "line": 50
         }
       ]
     },
@@ -979,7 +979,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_admission_and_results.py",
-          "line": 57
+          "line": 67
         }
       ]
     },
@@ -995,11 +995,11 @@
       "sources": [
         {
           "path": "test/test_att/test_tool_execution_hardening/test_action_parsing_and_schema.py",
-          "line": 121
+          "line": 150
         },
         {
           "path": "test/test_att/test_tool_execution_hardening/test_tool_runtime.py",
-          "line": 194
+          "line": 195
         }
       ]
     },
@@ -1019,7 +1019,24 @@
         },
         {
           "path": "test/test_att/test_conversations/test_personal_runtime.py",
-          "line": 45
+          "line": 47
+        }
+      ]
+    },
+    {
+      "id": "A14-05",
+      "area": "Tool contracts",
+      "requirement": "Text ReAct validates one JSON reply and treats tool syntax inside an answer as literal content",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_tool_execution_hardening.test_action_parsing_and_schema.TestToolExecutionHardening.test_text_protocol_preserves_nested_arguments_and_verbatim_answer_content",
+        "test.test_att.test_tool_execution_hardening.test_action_parsing_and_schema.TestToolExecutionHardening.test_text_protocol_rejects_ambiguous_or_nonstandard_envelopes",
+        "test.test_att.test_tool_execution_hardening.test_action_parsing_and_schema.TestToolExecutionHardening.test_only_the_explicit_call_executes_when_an_answer_quotes_tool_syntax"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_tool_execution_hardening/test_action_parsing_and_schema.py",
+          "line": 94
         }
       ]
     },
@@ -1070,7 +1087,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_binding_boundaries.py",
-          "line": 57
+          "line": 83
         },
         {
           "path": "test/test_att/test_background_tasks/test_binding_boundaries.py",
@@ -1110,7 +1127,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 53
+          "line": 57
         },
         {
           "path": "test/test_att/test_agent_activity/test_tool_failure_recovery.py",
@@ -1130,11 +1147,11 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 40
+          "line": 84
         },
         {
           "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 185
+          "line": 84
         }
       ]
     },
@@ -1150,7 +1167,7 @@
       "sources": [
         {
           "path": "test/test_att/test_tool_execution_hardening/test_tool_runtime.py",
-          "line": 117
+          "line": 118
         },
         {
           "path": "test/test_att/test_agent_activity/test_runtime_boundaries.py",
@@ -1219,7 +1236,7 @@
         },
         {
           "path": "test/test_att/test_critical_hardening/test_discussion_and_token_budget.py",
-          "line": 15
+          "line": 17
         }
       ]
     },
@@ -1275,7 +1292,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_runtime_boundaries.py",
-          "line": 148
+          "line": 394
         },
         {
           "path": "test/test_att/test_agent_activity/test_runtime_boundaries.py",
@@ -1350,7 +1367,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_cooldown_transactions.py",
-          "line": 93
+          "line": 120
         },
         {
           "path": "test/test_att/test_agent_activity/test_cooldown_transactions.py",
@@ -1389,7 +1406,7 @@
         },
         {
           "path": "test/test_att/test_background_tasks/test_detachment.py",
-          "line": 15
+          "line": 19
         }
       ]
     },
@@ -1404,7 +1421,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_detachment.py",
-          "line": 37
+          "line": 47
         }
       ]
     },
@@ -1419,7 +1436,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_detachment.py",
-          "line": 92
+          "line": 147
         }
       ]
     },
@@ -1434,7 +1451,7 @@
       "sources": [
         {
           "path": "test/test_att/test_private_doclib/test_agent_lifecycle.py",
-          "line": 17
+          "line": 19
         }
       ]
     },
@@ -1450,7 +1467,7 @@
       "sources": [
         {
           "path": "test/test_att/test_private_doclib/test_access_and_publishing.py",
-          "line": 16
+          "line": 115
         },
         {
           "path": "test/test_att/test_private_doclib/test_access_and_publishing.py",
@@ -1470,7 +1487,7 @@
       "sources": [
         {
           "path": "test/test_att/test_critical_hardening/test_doclib_security.py",
-          "line": 236
+          "line": 160
         },
         {
           "path": "test/test_att/test_critical_hardening/test_doclib_security.py",
@@ -1505,7 +1522,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_execution_authority.py",
-          "line": 131
+          "line": 96
         },
         {
           "path": "test/test_att/test_agent_activity/test_execution_authority.py",
@@ -1545,6 +1562,43 @@
         {
           "path": "test/test_att/test_background_tasks/test_library_publication.py",
           "line": 130
+        }
+      ]
+    },
+    {
+      "id": "A20-08",
+      "area": "Artifact execution",
+      "requirement": "Dissolution freezes all owned libraries and persists exact member and path grants",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_conversations.test_doclib_archives.TeamDocLibArchives.test_dissolution_archives_all_libraries_and_preserves_only_existing_read_authority",
+        "test.test_att.test_conversations.test_doclib_archives.TeamDocLibArchives.test_disabled_member_entries_stay_absent_and_rejection_releases_archive_fence",
+        "test.test_att.test_conversations.test_doclib_archives.TeamDocLibArchives.test_background_archive_read_preserves_its_personal_source_under_strict_access"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_conversations/test_doclib_archives.py",
+          "line": 13
+        }
+      ]
+    },
+    {
+      "id": "A20-09",
+      "area": "Artifact execution",
+      "requirement": "Virtual paths require a visible descendant and file names obey one portable spelling rule",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_conversations.test_doclib_archives.TeamDocLibArchives.test_virtual_directory_requires_a_visible_descendant",
+        "test.test_att.test_doclib_paths.DocLibPathTests.test_portable_names_allow_internal_ascii_spaces_and_reject_other_whitespace"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_conversations/test_doclib_archives.py",
+          "line": 79
+        },
+        {
+          "path": "test/test_att/test_doclib_paths.py",
+          "line": 165
         }
       ]
     },
@@ -1590,7 +1644,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_cancellation_and_health.py",
-          "line": 77
+          "line": 52
         },
         {
           "path": "test/test_att/test_background_tasks/test_cancellation_and_health.py",
@@ -1610,7 +1664,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_owner_lifecycle.py",
-          "line": 50
+          "line": 63
         },
         {
           "path": "test/test_att/test_background_tasks/test_owner_lifecycle.py",
@@ -1696,7 +1750,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_health_transitions.py",
-          "line": 26
+          "line": 44
         },
         {
           "path": "test/test_att/test_background_tasks/test_health_transitions.py",
@@ -1756,7 +1810,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_resources_and_privacy.py",
-          "line": 147
+          "line": 105
         },
         {
           "path": "test/test_att/test_background_tasks/test_resources_and_privacy.py",
@@ -1797,7 +1851,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_foreground_result_storage.py",
-          "line": 18
+          "line": 158
         },
         {
           "path": "test/test_att/test_background_tasks/test_persistence_and_recovery.py",
@@ -1818,15 +1872,15 @@
       "sources": [
         {
           "path": "test/test_att/test_personal_governance/test_rounds_and_concurrency.py",
-          "line": 59
+          "line": 63
         },
         {
           "path": "test/test_att/test_personal_governance/test_rounds_and_concurrency.py",
-          "line": 75
+          "line": 63
         },
         {
           "path": "test/test_att/test_personal_governance/test_rounds_and_concurrency.py",
-          "line": 96
+          "line": 63
         }
       ]
     },
@@ -1842,7 +1896,7 @@
       "sources": [
         {
           "path": "test/test_att/test_personal_governance/test_identity_and_mail.py",
-          "line": 61
+          "line": 113
         },
         {
           "path": "test/test_att/test_personal_governance/test_identity_and_mail.py",
@@ -1862,7 +1916,7 @@
       "sources": [
         {
           "path": "test/test_att/test_failover.py",
-          "line": 58
+          "line": 76
         },
         {
           "path": "test/test_att/test_failover.py",
@@ -2002,7 +2056,7 @@
       "sources": [
         {
           "path": "test/test_att/test_team_formation/test_consent_and_lifecycle.py",
-          "line": 128
+          "line": 130
         },
         {
           "path": "test/test_att/test_personal_governance/test_lifecycle_and_choices.py",
@@ -2021,7 +2075,7 @@
       "sources": [
         {
           "path": "test/test_att/test_team_formation/test_revisions_and_deliberation.py",
-          "line": 84
+          "line": 86
         }
       ]
     },
@@ -2037,11 +2091,11 @@
       "sources": [
         {
           "path": "test/test_att/test_team_formation/test_consent_and_lifecycle.py",
-          "line": 189
+          "line": 191
         },
         {
           "path": "test/test_att/test_team_formation/test_persistence_and_bootstrap.py",
-          "line": 58
+          "line": 60
         }
       ]
     },
@@ -2057,11 +2111,11 @@
       "sources": [
         {
           "path": "test/test_att/test_team_formation/test_consent_and_lifecycle.py",
-          "line": 244
+          "line": 246
         },
         {
           "path": "test/test_att/test_team_formation/test_consent_and_lifecycle.py",
-          "line": 471
+          "line": 246
         }
       ]
     },
@@ -2077,11 +2131,11 @@
       "sources": [
         {
           "path": "test/test_att/test_team_formation/test_revisions_and_deliberation.py",
-          "line": 254
+          "line": 256
         },
         {
           "path": "test/test_att/test_team_formation/test_revisions_and_deliberation.py",
-          "line": 715
+          "line": 256
         }
       ]
     },
@@ -2097,7 +2151,7 @@
       "sources": [
         {
           "path": "test/test_att/test_policies.py",
-          "line": 53
+          "line": 65
         },
         {
           "path": "test/test_att/test_policies.py",
@@ -2134,7 +2188,7 @@
       "sources": [
         {
           "path": "test/test_att/test_institutional_runtime/test_migration_acceptance.py",
-          "line": 49
+          "line": 71
         },
         {
           "path": "test/test_att/test_institutional_runtime/test_migration_acceptance.py",
@@ -2256,7 +2310,7 @@
       "sources": [
         {
           "path": "test/test_att/test_institutional_runtime/test_health.py",
-          "line": 24
+          "line": 56
         },
         {
           "path": "test/test_att/test_institutional_runtime/test_health.py",
@@ -2371,7 +2425,7 @@
         },
         {
           "path": "test/test_att/test_runtime_contracts/test_contracts.py",
-          "line": 107
+          "line": 59
         }
       ]
     },
@@ -2406,7 +2460,7 @@
         },
         {
           "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 143
+          "line": 187
         }
       ]
     },
@@ -2426,7 +2480,7 @@
         },
         {
           "path": "test/test_att/test_agent_activity/test_retirement_countdowns.py",
-          "line": 81
+          "line": 162
         }
       ]
     },
@@ -2492,7 +2546,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_notification_suppression_privacy.py",
-          "line": 74
+          "line": 50
         },
         {
           "path": "test/test_att/test_agent_activity/test_notification_suppression_privacy.py",
@@ -2579,7 +2633,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_lifecycle_outcome_boundaries.py",
-          "line": 73
+          "line": 141
         },
         {
           "path": "test/test_att/test_background_tasks/test_lifecycle_outcome_boundaries.py",
@@ -2650,7 +2704,7 @@
       "sources": [
         {
           "path": "test/test_att/test_institutional_runtime/test_topology.py",
-          "line": 44
+          "line": 56
         },
         {
           "path": "test/test_att/test_institutional_runtime/test_topology.py",
@@ -2735,7 +2789,7 @@
       "sources": [
         {
           "path": "test/test_att/test_institutional_runtime/test_migration_acceptance.py",
-          "line": 52
+          "line": 71
         },
         {
           "path": "test/test_att/test_institutional_runtime/test_migration_acceptance.py",
@@ -2759,14 +2813,14 @@
         },
         {
           "path": "test/test_att/test_episodic_memory/test_persistence_and_privacy/test_incremental_dependencies.py",
-          "line": 325
+          "line": 327
         }
       ]
     },
     {
       "id": "A34-01",
       "area": "Countdown recovery",
-      "requirement": "Offline time is excluded and restoration-start anchors survive slow publication",
+      "requirement": "Opted-out downtime preserves the saved remainder and restoration-start anchors survive slow publication",
       "coverage": "covered",
       "selectors": [
         "test.test_att.test_agent_activity.test_checkpoints_and_recovery.CheckpointAndRecoveryTests.test_sleep_export_samples_remainder_and_restore_does_not_spend_offline_time",
@@ -2775,7 +2829,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_checkpoints_and_recovery.py",
-          "line": 126
+          "line": 130
         },
         {
           "path": "test/test_att/test_state_persistence/test_recovery_wake_boundaries.py",
@@ -2795,7 +2849,7 @@
       "sources": [
         {
           "path": "test/test_att/test_state_persistence/test_countdown_handoffs.py",
-          "line": 131
+          "line": 134
         },
         {
           "path": "test/test_att/test_state_persistence/test_countdown_handoffs.py",
@@ -2815,7 +2869,7 @@
       "sources": [
         {
           "path": "test/test_att/test_state_persistence/test_countdown_handoffs.py",
-          "line": 88
+          "line": 176
         },
         {
           "path": "test/test_att/test_state_persistence/test_countdown_handoffs.py",
@@ -2839,6 +2893,38 @@
       ]
     },
     {
+      "id": "A34-05",
+      "area": "Countdown recovery",
+      "requirement": "Running sleep, timed suppression, and tool cooldowns count offline time by default",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_agent_activity.test_retirement_countdowns.RetirementCountdownTests.test_active_sleep_suppression_and_cooldown_count_offline_time_by_default"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_agent_activity/test_retirement_countdowns.py",
+          "line": 56
+        }
+      ]
+    },
+    {
+      "id": "A34-06",
+      "area": "Countdown recovery",
+      "requirement": "Retirement freezes personal countdowns by default and configured continued timing defers admission until reactivation",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_agent_activity.test_retirement_countdowns.RetirementCountdownTests.test_retirement_freezes_the_tool_cooldown_even_across_included_downtime",
+        "test.test_att.test_agent_activity.test_retirement_countdowns.RetirementCountdownTests.test_continuing_countdowns_do_not_admit_a_retired_owner",
+        "test.test_att.test_agent_activity.test_retirement_countdowns.RetirementCountdownTests.test_archive_binds_durations_to_the_sqlite_receipt_and_resumes_after_restart"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_agent_activity/test_retirement_countdowns.py",
+          "line": 74
+        }
+      ]
+    },
+    {
       "id": "A35-01",
       "area": "Incremental persistence",
       "requirement": "Committed dependency closures survive first partial export",
@@ -2854,7 +2940,7 @@
         },
         {
           "path": "test/test_att/test_episodic_memory/test_persistence_and_privacy/test_incremental_dependencies.py",
-          "line": 287
+          "line": 289
         }
       ]
     },
@@ -2886,7 +2972,7 @@
       "sources": [
         {
           "path": "test/test_att/test_high_hardening/test_persistence_queue.py",
-          "line": 286
+          "line": 288
         },
         {
           "path": "test/test_att/test_conversations/test_commit_and_restore.py",
@@ -2910,7 +2996,7 @@
       "sources": [
         {
           "path": "test/test_att/test_incremental_validation/test_detached_equivalence.py",
-          "line": 69
+          "line": 81
         },
         {
           "path": "test/test_att/test_incremental_validation/test_detached_equivalence.py",
@@ -2944,7 +3030,7 @@
       "sources": [
         {
           "path": "test/test_att/test_high_hardening/test_database_integrity.py",
-          "line": 68
+          "line": 70
         }
       ]
     },
@@ -2959,7 +3045,31 @@
       "sources": [
         {
           "path": "test/test_att/test_high_hardening/test_persistence_queue.py",
-          "line": 69
+          "line": 71
+        }
+      ]
+    },
+    {
+      "id": "A36-04",
+      "area": "Schema and ownership",
+      "requirement": "A published primary switch releases the old writer after settlement and preserves an explicitly selected workspace",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_state_persistence.test_checkpoint_exports.CheckpointExportTests.test_switch_releases_former_writer_and_keeps_two_workspaces_independent",
+        "test.test_att.test_state_persistence.test_checkpoint_exports.CheckpointExportTests.test_cancelled_switch_settles_lease_disposal_after_publication",
+        "test.test_att.test_state_persistence.test_checkpoint_exports.CheckpointExportTests.test_restoring_the_same_checkpoint_retains_its_writer",
+        "test.test_att.test_state_persistence.test_checkpoint_exports.CheckpointExportTests.test_switch_drains_an_accepted_old_primary_write_before_handoff",
+        "test.test_att.test_state_integrity.test_restore_read_boundaries.RestoreReadBoundaryTests.test_failed_candidate_publication_does_not_poison_primary_writer",
+        "test.test_att.test_state_integrity.test_restore_read_boundaries.RestoreReadBoundaryTests.test_failed_relocated_install_restores_the_checkpoint_workspace_binding"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_state_persistence/test_checkpoint_exports.py",
+          "line": 110
+        },
+        {
+          "path": "test/test_att/test_state_integrity/test_restore_read_boundaries.py",
+          "line": 190
         }
       ]
     },
@@ -3021,11 +3131,11 @@
       "sources": [
         {
           "path": "test/test_att/test_documentation_contracts/test_examples.py",
-          "line": 73
+          "line": 79
         },
         {
           "path": "test/test_att/test_documentation_contracts/test_examples.py",
-          "line": 76
+          "line": 79
         },
         {
           "path": "test/test_att/test_documentation_contracts/test_examples.py",
@@ -3085,7 +3195,7 @@
       "sources": [
         {
           "path": "test/test_att/test_state_persistence/test_activity_lifecycle_validation.py",
-          "line": 12
+          "line": 42
         },
         {
           "path": "test/test_att/test_state_persistence/test_activity_lifecycle_validation.py",
@@ -3250,7 +3360,7 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_execution_authority.py",
-          "line": 96
+          "line": 170
         },
         {
           "path": "test/test_att/test_agent_activity/test_execution_authority.py",
@@ -3301,15 +3411,15 @@
       "sources": [
         {
           "path": "test/test_att/test_episodic_memory/test_indexing_lifecycle.py",
-          "line": 123
+          "line": 125
         },
         {
           "path": "test/test_att/test_episodic_memory/test_indexing_lifecycle.py",
-          "line": 128
+          "line": 125
         },
         {
           "path": "test/test_att/test_episodic_memory/test_indexing_lifecycle.py",
-          "line": 57
+          "line": 125
         }
       ]
     },
@@ -3346,7 +3456,7 @@
       "sources": [
         {
           "path": "test/test_att/test_conversations/test_changes_and_notifications.py",
-          "line": 152
+          "line": 140
         },
         {
           "path": "test/test_att/test_conversations/test_changes_and_notifications.py",
@@ -3367,15 +3477,15 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_notifications_and_tools.py",
-          "line": 112
+          "line": 156
         },
         {
           "path": "test/test_att/test_private_doclib/test_reasoning_privacy.py",
-          "line": 17
+          "line": 19
         },
         {
           "path": "test/test_att/test_episodic_memory/test_persistence_and_privacy/test_tool_privacy.py",
-          "line": 44
+          "line": 46
         }
       ]
     },
@@ -3410,7 +3520,7 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_admission_and_results.py",
-          "line": 72
+          "line": 82
         }
       ]
     },
@@ -3426,7 +3536,7 @@
       "sources": [
         {
           "path": "test/test_att/test_episodic_memory/test_catalog_and_recall/test_optional_mode.py",
-          "line": 39
+          "line": 102
         },
         {
           "path": "test/test_att/test_episodic_memory/test_catalog_and_recall/test_optional_mode.py",
@@ -3447,15 +3557,15 @@
       "sources": [
         {
           "path": "test/test_att/test_episodic_memory/test_catalog_and_recall/test_indexing.py",
-          "line": 44
+          "line": 46
         },
         {
           "path": "test/test_att/test_episodic_memory/test_catalog_and_recall/test_indexing.py",
-          "line": 59
+          "line": 46
         },
         {
           "path": "test/test_att/test_episodic_memory/test_catalog_and_recall/test_indexing.py",
-          "line": 77
+          "line": 46
         }
       ]
     },
@@ -3471,7 +3581,7 @@
       "sources": [
         {
           "path": "test/test_att/test_episodic_memory/test_catalog_and_recall/test_recall.py",
-          "line": 35
+          "line": 40
         },
         {
           "path": "test/test_att/test_episodic_memory/test_persistence_and_privacy/test_identity_lifecycle.py",
@@ -3490,7 +3600,7 @@
       "sources": [
         {
           "path": "test/test_att/test_episodic_memory/test_indexing_lifecycle.py",
-          "line": 14
+          "line": 16
         }
       ]
     },
@@ -3505,7 +3615,7 @@
       "sources": [
         {
           "path": "test/test_att/test_episodic_memory/test_catalog_and_recall/test_recall.py",
-          "line": 92
+          "line": 94
         }
       ]
     },
@@ -3520,7 +3630,7 @@
       "sources": [
         {
           "path": "test/test_att/test_high_hardening/test_shared_agent_and_lifecycle.py",
-          "line": 172
+          "line": 174
         }
       ]
     },

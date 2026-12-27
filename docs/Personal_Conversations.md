@@ -45,8 +45,14 @@ receipt = await manager.send_team_message(
 
 The corresponding model tool selects its current AT from the invocation rather than accepting a team or actor override:
 
-```text
-Action: send_team_message(markdown="# Findings\nThe selected evidence is ready for review.")
+```json
+{
+  "type": "tool_call",
+  "name": "send_team_message",
+  "arguments": {
+    "markdown": "# Findings\nThe selected evidence is ready for review."
+  }
+}
 ```
 
 Every current member has the same publication authority; member order and role labels do not appoint a representative.
@@ -69,8 +75,17 @@ Preview inspection does not mark a source read, and disabling details leaves eli
 
 Body reads use the effective model's content-token budget and support line or Unicode-character continuation:
 
-```text
-Action: read_chat_message(message_id="message-id", start_line=1, start_character=1, character_count=1000)
+```json
+{
+  "type": "tool_call",
+  "name": "read_chat_message",
+  "arguments": {
+    "message_id": "message-id",
+    "start_line": 1,
+    "start_character": 1,
+    "character_count": 1000
+  }
+}
 ```
 
 Partial results carry `next_line`, `next_character`, and `file_version`; pass them as the next coordinates and `expected_file_version` to reject a stale continuation.
@@ -173,8 +188,15 @@ Previously captured authorized previews remain inspectable through `list_chat_re
 
 The model tool uses short personal actions:
 
-```text
-Action: control_chat_message(message_id="message-id", action="mark_unread")
+```json
+{
+  "type": "tool_call",
+  "name": "control_chat_message",
+  "arguments": {
+    "message_id": "message-id",
+    "action": "mark_unread"
+  }
+}
 ```
 
 Its `action` is `mark_read`, `mark_unread`, `delete`, or `restore`.
@@ -212,6 +234,8 @@ Chat entitlement does not erase previously acquired memories or artifacts and re
 Live entity discovery and archived conversation access are separate: a dissolved AT disappears from current discovery while eligible personal history remains.
 
 `close_team_conversation(team_id)` is a Host-only archive finalization primitive, not an autonomous dissolution decision or Agent tool.
+
+The same accepted dissolution archives the AT's owned DocLibs and captures eligible personal file entries under the configured archive policy. [Dissolved Team DocLibs](Gated_Reading.md#dissolved-team-doclibs)
 
 It closes current memberships and preserves surviving direct children as independent organizations without changing their descendants' surviving immediate parents.
 

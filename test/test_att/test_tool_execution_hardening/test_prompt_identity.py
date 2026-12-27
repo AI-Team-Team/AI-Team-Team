@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 from ai_team_team import ATTConfig, ATTManager, Agent, LLMResponse, ToolCall
 
+from test.text_replies import tool_reply
+
 
 class CapturingNativeClient:
     def __init__(self):
@@ -27,7 +29,7 @@ class CapturingNativeClient:
         )
         if kwargs.get("tools"):
             return LLMResponse(tool_calls=[ToolCall("idle", "set_activity_intent", {"intent": {"kind": "idle"}})])
-        return LLMResponse(text="Action: set_activity_intent(intent={'kind': 'idle'})")
+        return LLMResponse(text=tool_reply('set_activity_intent', intent={'kind': 'idle'}))
 
     def supports_native_tool_calling(self):
         return True

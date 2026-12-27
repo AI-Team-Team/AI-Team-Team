@@ -72,13 +72,13 @@ def builtin_resources(manager, owner, scope, name, arguments):
     claims, sources = [], []
     team_id = getattr(scope, "team_id", None)
 
-    def add(library, path, access, subtree=False):
+    def add(library, path, access, subtree=False, *, archive=False):
         path = normalize_path(path, allow_root=True)
         claims.append(ResourceClaim(namespace="library", resource_id=library.lib_id,
                                     path=path, access=access, subtree=subtree))
         if access == "read":
-            sources.append({"kind": "library", "lib_id": library.lib_id, "path": path,
-                            "scope_team_id": team_id})
+            sources.append({"kind": "archive_library" if archive else "library", "lib_id": library.lib_id,
+                            "path": path, "scope_team_id": team_id})
 
     def add_chain(lib_id, path, access):
         try:
@@ -125,13 +125,30 @@ def builtin_resources(manager, owner, scope, name, arguments):
             add(library, arguments.get("path", "/"), "read" if name.startswith("list") else "write", True)
             if name == "list_library_files":
                 directory = normalize_path(arguments.get("path", "/"), allow_root=True)
-                for source_path in sorted(manager._resources.library_link_paths(library.lib_id)):
-                    if source_path.rpartition("/")[0] != directory:
-                        continue
+                for source_path in manager._library_service.link_paths_under(library.lib_id, directory):
                     try:
                         add_chain(library.lib_id, source_path, "READ")
                     except (PermissionError, ToolBusinessError):
                         continue
+    elif name == "list_personal_file_archives":
+        for library in manager._library_service.archived_libraries(owner):
+            add(library, "/", "read", archive=True)
+    elif name in {"list_archived_library_files", "read_archived_library_file"}:
+        library = manager._library_service._require_archive_grant(owner, arguments["lib_id"])
+        path = arguments.get("path", "/")
+        if name == "read_archived_library_file":
+            for target, resolved in manager._library_service.archive_chain(owner, library.lib_id, path):
+                add(target, resolved, "read", archive=True)
+        else:
+            add(library, path, "read", True, archive=True)
+            directory = normalize_path(path, allow_root=True)
+            for source in manager._library_service.link_paths_under(library.lib_id, directory):
+                try:
+                    chain = manager._library_service.archive_chain(owner, library.lib_id, source)
+                except (PermissionError, FileNotFoundError, ValueError):
+                    continue
+                for target, resolved in chain:
+                    add(target, resolved, "read", archive=True)
     elif name == "list_public_libraries":
         sources.extend({"kind": "public_library", "lib_id": library.lib_id}
             for library in manager._library_service.public_libraries())

@@ -21,6 +21,8 @@ from ai_team_team import (
     TeamFormationRevisionPatch,
 )
 
+from test.text_replies import answer_reply, tool_reply
+
 
 class EchoClient:
     async def generate(self, prompt, require_json=False, **kwargs):
@@ -29,8 +31,8 @@ class EchoClient:
         if require_json:
             return '{"is_healthy":true,"reason":"Synthetic audit."}'
         if "Activity continues by default." in (kwargs.get("system_instruction") or ""):
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
-        return "Final Answer: completed"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
+        return answer_reply('completed')
 
     def supports_native_tool_calling(self):
         return False
@@ -123,7 +125,7 @@ class TestFormationPersistenceAndBootstrap(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(manager._formations.requests)
 
         async def generator(*_args, **_kwargs):
-            return "Action: set_activity_intent(intent={'kind': 'idle'})"
+            return tool_reply('set_activity_intent', intent={'kind': 'idle'})
 
         manager.register_generator_handler(generator)
         with patch.object(manager._activity, "schedule_notice"):
