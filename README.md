@@ -1,5 +1,7 @@
 # AI-Team-Team (ATT)
 
+🎄 **Merry Christmas!**
+
 > [!IMPORTANT]
 > ATT has undergone a major architectural refactor, introducing a new autonomous activity model for Agents.
 >
@@ -13,8 +15,6 @@ These remain with the same Agent across its team memberships.
 Agents and AgentTeams establish, change, and end relationships through explicit actions under shared rules for consent, communication, and governance.
 
 Many thanks to Gemini, GPT and Qwen for their help!
-
-🎄 **Merry Christmas!**
 
 > [!NOTE]
 > ATT is under active development, so public APIs and persistence schemas may change as the organizational model is refined.

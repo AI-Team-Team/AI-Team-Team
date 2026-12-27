@@ -1212,6 +1212,21 @@
       ]
     },
     {
+      "verification_id": "A18-04",
+      "requirement": "Expired tool cooldowns retain their terminal sample across later saves and exports under both downtime policies",
+      "documentation": [
+        {
+          "path": "docs/Background_Tasks.md",
+          "heading": "Resources, Writes, and Retries"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/activity/suppression/timers.py",
+        "src/ai_team_team/core/manager/activity/sleep.py",
+        "src/ai_team_team/core/manager/state.py"
+      ]
+    },
+    {
       "verification_id": "A19-01",
       "requirement": "Threshold observation detaches the same single execution",
       "documentation": [
@@ -1395,6 +1410,20 @@
       "implementation": [
         "src/ai_team_team/library_paths.py",
         "src/ai_team_team/core/manager/libraries/team_files.py"
+      ]
+    },
+    {
+      "verification_id": "A20-10",
+      "requirement": "Archive notices show the retained grants and guide eligible former members to their personal archive entries",
+      "documentation": [
+        {
+          "path": "docs/Gated_Reading.md",
+          "heading": "Dissolved Team DocLibs"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/messaging/archive.py",
+        "src/ai_team_team/core/manager/activity/notifications.py"
       ]
     },
     {
@@ -1609,6 +1638,21 @@
       ],
       "implementation": [
         "src/ai_team_team/core/manager/executions/outcomes.py",
+        "src/ai_team_team/core/manager/executions/queries.py"
+      ]
+    },
+    {
+      "verification_id": "A23-05",
+      "requirement": "Restored directory results in restrictive mode recheck only the sources that supplied their entries",
+      "documentation": [
+        {
+          "path": "docs/Background_Tasks.md",
+          "heading": "Result Acceptance and Later Source Revocation"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/libraries/team_files.py",
+        "src/ai_team_team/core/manager/executions/evidence.py",
         "src/ai_team_team/core/manager/executions/queries.py"
       ]
     },
@@ -2605,6 +2649,20 @@
       ]
     },
     {
+      "verification_id": "A36-05",
+      "requirement": "Former checkpoint disposal failures emit a diagnostic while the accepted runtime resumes activity",
+      "documentation": [
+        {
+          "path": "docs/Database/Recovery_and_Publication.md",
+          "heading": "Failure Boundaries"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/facade/state_api.py",
+        "src/ai_team_team/database/persistence/coordinator.py"
+      ]
+    },
+    {
       "verification_id": "A37-01",
       "requirement": "Durable selection and missing paths are explicit rather than silently volatile",
       "documentation": [
@@ -2790,6 +2848,20 @@
       ],
       "implementation": [
         "src/ai_team_team/database/persistence/store/publication_rollback.py"
+      ]
+    },
+    {
+      "verification_id": "A39-05",
+      "requirement": "Restart using only the checkpoint path settles interrupted workspace relocation before or after publication",
+      "documentation": [
+        {
+          "path": "docs/Database/Recovery_and_Publication.md",
+          "heading": "Publication Across SQLite and DocLib Directories"
+        }
+      ],
+      "implementation": [
+        "src/ai_team_team/core/manager/restore/transaction.py",
+        "src/ai_team_team/database/persistence/store/reconciliation.py"
       ]
     },
     {

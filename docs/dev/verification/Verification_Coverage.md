@@ -186,6 +186,7 @@ Component fixtures retain their deliberate boundaries, while common-runtime prot
 | A18-01 | Downtime-excluded cooldowns retain their remaining time across shutdown and restore independently of sleep. | [test_excluded_cooldown_restores_its_remainder_not_elapsed_offline_time](../../../test/test_att/test_agent_activity/test_profiles_and_countdowns.py); [test_shutdown_persists_the_downtime_excluded_cooldown_without_a_save](../../../test/test_att/test_institutional_runtime/test_migration_writer_time.py) |
 | A18-02 | Rejected or cancelled cooldown receipts retain correct live boundaries. | [test_rejected_cooldown_receipt_does_not_publish_a_monotonic_deadline](../../../test/test_att/test_agent_activity/test_cooldown_transactions.py); [test_cancelled_observer_publishes_a_successfully_committed_deadline](../../../test/test_att/test_agent_activity/test_cooldown_transactions.py) |
 | A18-03 | Parallel faults serialize cooldown record versions. | [test_parallel_same_tool_faults_serialize_their_record_versions](../../../test/test_att/test_agent_activity/test_cooldown_transactions.py) |
+| A18-04 | Expired tool cooldowns retain their terminal sample across later saves and exports under both downtime policies. | [test_checkpoint_samples_expired_cooldowns_once_and_preserves_them_in_exports](../../../test/test_att/test_agent_activity/test_cooldown_transactions.py) |
 
 ## Detachment
 
@@ -208,6 +209,7 @@ Component fixtures retain their deliberate boundaries, while common-runtime prot
 | A20-07 | Team DocLib metadata rechecks live authority and publishes only the accepted description and visibility. | [test_rejected_metadata_commit_stays_out_of_the_live_directory](../../../test/test_att/test_background_tasks/test_library_publication.py); [test_metadata_checks_current_membership_and_team_availability](../../../test/test_att/test_background_tasks/test_library_publication.py); [test_metadata_receipt_requires_the_written_description_and_visibility](../../../test/test_att/test_background_tasks/test_library_publication.py); [test_metadata_commit_survives_observer_cancellation_and_concurrent_file_save](../../../test/test_att/test_background_tasks/test_library_publication.py) |
 | A20-08 | Dissolution freezes all owned libraries and persists exact member and path grants. | [test_dissolution_archives_all_libraries_and_preserves_only_existing_read_authority](../../../test/test_att/test_conversations/test_doclib_archives.py); [test_disabled_member_entries_stay_absent_and_rejection_releases_archive_fence](../../../test/test_att/test_conversations/test_doclib_archives.py); [test_background_archive_read_preserves_its_personal_source_under_strict_access](../../../test/test_att/test_conversations/test_doclib_archives.py) |
 | A20-09 | Virtual paths require a visible descendant and file names obey one portable spelling rule. | [test_virtual_directory_requires_a_visible_descendant](../../../test/test_att/test_conversations/test_doclib_archives.py); [test_portable_names_allow_internal_ascii_spaces_and_reject_other_whitespace](../../../test/test_att/test_doclib_paths.py) |
+| A20-10 | Archive notices show the retained grants and guide eligible former members to their personal archive entries. | [test_archive_notifications_explain_external_read_grants_and_personal_entries](../../../test/test_att/test_conversations/test_doclib_archives.py) |
 
 ## Cancellation
 
@@ -237,6 +239,7 @@ Component fixtures retain their deliberate boundaries, while common-runtime prot
 | A23-02 | Restrictive policy cannot borrow a later membership or unverifiable source. | [test_restrictive_mode_cannot_borrow_new_membership_or_permissions](../../../test/test_att/test_background_tasks/test_resources_and_privacy.py); [test_restrictive_mode_rejects_unverifiable_external_source_provenance](../../../test/test_att/test_background_tasks/test_resources_and_privacy.py) |
 | A23-03 | Revocation before acceptance cannot create a lawful retained body. | [test_revocation_before_result_acceptance_does_not_create_a_retained_copy](../../../test/test_att/test_background_tasks/test_commit_boundaries.py); [test_failure_body_is_not_an_authorization_bypass](../../../test/test_att/test_background_tasks/test_binding_boundaries.py) |
 | A23-04 | Foreground transient bodies stay outside durable capture while authorized background results persist across restoration. | [Native and Text foreground snapshots](../../../test/test_att/test_background_tasks/test_foreground_result_storage.py), [background restoration](../../../test/test_att/test_background_tasks/test_persistence_and_recovery.py) |
+| A23-05 | Restored directory results in restrictive mode recheck only the sources that supplied their entries. | [test_retained_directory_listing_uses_only_sources_that_supplied_its_entries](../../../test/test_att/test_background_tasks/test_binding_boundaries.py) |
 
 ## Governance
 
@@ -370,6 +373,7 @@ Component fixtures retain their deliberate boundaries, while common-runtime prot
 | A36-02 | Competing processes and abrupt restart enforce exclusive writer ownership. | [test_writer_ownership_and_abrupt_restart_recovery](../../../test/test_att/test_high_hardening/test_database_integrity.py) |
 | A36-03 | SQLite pragmas and coalesced pending deltas preserve strict writer semantics. | [test_sqlite_pragmas_and_coalesced_pending_delta](../../../test/test_att/test_high_hardening/test_persistence_queue.py) |
 | A36-04 | A published primary switch releases the old writer after settlement and preserves an explicitly selected workspace. | [test_switch_releases_former_writer_and_keeps_two_workspaces_independent](../../../test/test_att/test_state_persistence/test_checkpoint_exports.py); [test_cancelled_switch_settles_lease_disposal_after_publication](../../../test/test_att/test_state_persistence/test_checkpoint_exports.py); [test_restoring_the_same_checkpoint_retains_its_writer](../../../test/test_att/test_state_persistence/test_checkpoint_exports.py); [test_switch_drains_an_accepted_old_primary_write_before_handoff](../../../test/test_att/test_state_persistence/test_checkpoint_exports.py); [test_failed_candidate_publication_does_not_poison_primary_writer](../../../test/test_att/test_state_integrity/test_restore_read_boundaries.py); [test_failed_relocated_install_restores_the_checkpoint_workspace_binding](../../../test/test_att/test_state_integrity/test_restore_read_boundaries.py) |
+| A36-05 | Former checkpoint disposal failures emit a diagnostic while the accepted runtime resumes activity. | [test_old_store_close_failure_reports_diagnostic_and_resumes_the_accepted_checkpoint](../../../test/test_att/test_state_persistence/test_checkpoint_exports.py) |
 
 ## Durability modes
 
@@ -397,6 +401,7 @@ Component fixtures retain their deliberate boundaries, while common-runtime prot
 | A39-02 | A process exit between directory swaps restores every original library. | [test_process_exit_between_library_swaps_rolls_back_every_original_directory](../../../test/test_att/test_state_persistence/test_publication_crash_boundaries.py) |
 | A39-03 | An exit after recovery receipt but before activation retains one addressed notice. | [test_exit_after_recovery_receipt_before_activation_keeps_one_notice_and_no_replay](../../../test/test_att/test_state_persistence/test_publication_crash_boundaries.py) |
 | A39-04 | Rollback intent restores prior request and quota rows after an actual crash. | [test_crash_after_rollback_intent_restores_existing_request_and_claim_rows](../../../test/test_att/test_state_persistence/test_recovery_publication_crash.py) |
+| A39-05 | Restart using only the checkpoint path settles interrupted workspace relocation before or after publication. | [test_restart_recovers_a_relocation_without_an_explicit_workspace](../../../test/test_att/test_state_persistence/test_publication_crash_boundaries.py) |
 
 ## Recovery policy
 

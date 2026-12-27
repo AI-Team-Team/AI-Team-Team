@@ -218,6 +218,8 @@ Permission and business denials do not cause automatic replay, and eligible exec
 
 `activity.tool_cooldown_seconds` defaults to 600 seconds; `activity.cooldown_downtime="include"` counts offline time, while `"exclude"` preserves the remaining cooldown.
 
+Later checkpoints and exports reuse an expired cooldown's zero sample until another fault establishes a new cooldown.
+
 Executors holding shared reservations cannot synchronously wait for nested personal model activity; they send addressed information instead.
 
 Suppose two Agents read the same team document, derive different revisions, and later write it.

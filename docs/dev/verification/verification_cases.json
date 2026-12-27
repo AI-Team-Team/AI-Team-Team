@@ -1087,11 +1087,11 @@
       "sources": [
         {
           "path": "test/test_att/test_background_tasks/test_binding_boundaries.py",
-          "line": 83
+          "line": 81
         },
         {
           "path": "test/test_att/test_background_tasks/test_binding_boundaries.py",
-          "line": 83
+          "line": 107
         }
       ]
     },
@@ -1367,11 +1367,11 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_cooldown_transactions.py",
-          "line": 120
+          "line": 138
         },
         {
           "path": "test/test_att/test_agent_activity/test_cooldown_transactions.py",
-          "line": 120
+          "line": 165
         }
       ]
     },
@@ -1386,7 +1386,22 @@
       "sources": [
         {
           "path": "test/test_att/test_agent_activity/test_cooldown_transactions.py",
-          "line": 14
+          "line": 59
+        }
+      ]
+    },
+    {
+      "id": "A18-04",
+      "area": "Cooldown recovery",
+      "requirement": "Expired tool cooldowns retain their terminal sample across later saves and exports under both downtime policies",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_agent_activity.test_cooldown_transactions.CooldownTransactionTests.test_checkpoint_samples_expired_cooldowns_once_and_preserves_them_in_exports"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_agent_activity/test_cooldown_transactions.py",
+          "line": 18
         }
       ]
     },
@@ -1578,7 +1593,7 @@
       "sources": [
         {
           "path": "test/test_att/test_conversations/test_doclib_archives.py",
-          "line": 13
+          "line": 37
         }
       ]
     },
@@ -1594,11 +1609,26 @@
       "sources": [
         {
           "path": "test/test_att/test_conversations/test_doclib_archives.py",
-          "line": 79
+          "line": 103
         },
         {
           "path": "test/test_att/test_doclib_paths.py",
           "line": 165
+        }
+      ]
+    },
+    {
+      "id": "A20-10",
+      "area": "Artifact execution",
+      "requirement": "Archive notices show the retained grants and guide eligible former members to their personal archive entries",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_conversations.test_doclib_archives.TeamDocLibArchives.test_archive_notifications_explain_external_read_grants_and_personal_entries"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_conversations/test_doclib_archives.py",
+          "line": 15
         }
       ]
     },
@@ -1834,7 +1864,7 @@
         },
         {
           "path": "test/test_att/test_background_tasks/test_binding_boundaries.py",
-          "line": 112
+          "line": 136
         }
       ]
     },
@@ -1856,6 +1886,21 @@
         {
           "path": "test/test_att/test_background_tasks/test_persistence_and_recovery.py",
           "line": 91
+        }
+      ]
+    },
+    {
+      "id": "A23-05",
+      "area": "Retained task-result access",
+      "requirement": "Restored directory results in restrictive mode recheck only the sources that supplied their entries",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_background_tasks.test_binding_boundaries.BindingBoundaryTests.test_retained_directory_listing_uses_only_sources_that_supplied_its_entries"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_background_tasks/test_binding_boundaries.py",
+          "line": 186
         }
       ]
     },
@@ -3074,6 +3119,21 @@
       ]
     },
     {
+      "id": "A36-05",
+      "area": "Schema and ownership",
+      "requirement": "Former checkpoint disposal failures emit a diagnostic while the accepted runtime resumes activity",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_state_persistence.test_checkpoint_exports.CheckpointExportTests.test_old_store_close_failure_reports_diagnostic_and_resumes_the_accepted_checkpoint"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_state_persistence/test_checkpoint_exports.py",
+          "line": 171
+        }
+      ]
+    },
+    {
       "id": "A37-01",
       "area": "Durability modes",
       "requirement": "Durable selection and missing paths are explicit rather than silently volatile",
@@ -3249,7 +3309,7 @@
       "sources": [
         {
           "path": "test/test_att/test_state_persistence/test_publication_crash_boundaries.py",
-          "line": 28
+          "line": 58
         }
       ]
     },
@@ -3264,7 +3324,7 @@
       "sources": [
         {
           "path": "test/test_att/test_state_persistence/test_publication_crash_boundaries.py",
-          "line": 54
+          "line": 91
         }
       ]
     },
@@ -3280,6 +3340,21 @@
         {
           "path": "test/test_att/test_state_persistence/test_recovery_publication_crash.py",
           "line": 16
+        }
+      ]
+    },
+    {
+      "id": "A39-05",
+      "area": "Crash boundaries",
+      "requirement": "Restart using only the checkpoint path settles interrupted workspace relocation before or after publication",
+      "coverage": "covered",
+      "selectors": [
+        "test.test_att.test_state_persistence.test_publication_crash_boundaries.PublicationCrashBoundaryTests.test_restart_recovers_a_relocation_without_an_explicit_workspace"
+      ],
+      "sources": [
+        {
+          "path": "test/test_att/test_state_persistence/test_publication_crash_boundaries.py",
+          "line": 123
         }
       ]
     },
@@ -3344,7 +3419,7 @@
         },
         {
           "path": "test/test_att/test_state_persistence/test_publication_crash_boundaries.py",
-          "line": 54
+          "line": 91
         }
       ]
     },
