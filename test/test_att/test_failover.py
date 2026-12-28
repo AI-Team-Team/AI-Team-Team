@@ -477,22 +477,51 @@ class TestATTFailover(ActivityTestCase):
         await self.assert_resource_writer_acceptance(120, apply=False)
 
     async def test_restore_interrupts_an_old_attempt_without_replaying_ballots_or_provider_calls(self):
+        manager = self.manager
+        self.clock.advance(1_000)
+        manager.register_runtime_clock(self.clock)
         self.setup_models(respond=False)
         child = self.child(self.root)
-        result = await self.manager.request_model_resource(child.members[0], child, self.exhausted())
-        async with asyncio.timeout(5):
-            while not any(case.business_id == result.attempt_id for case in self.manager._governance.cases.values()):
-                await asyncio.sleep(0)
+        publication = AsyncBarrier()
+        commit = manager._records.commit
+
+        async def pause_after_case_publication(*args, **kwargs):
+            receipt = await commit(*args, **kwargs)
+            if (kwargs.get("operation_id") or "").startswith("CASE-"):
+                await publication.pause()
+            return receipt
+
+        with patch.object(manager._records, "commit", pause_after_case_publication):
+            result = await manager.request_model_resource(child.members[0], child, self.exhausted())
+            self.assertEqual(result.status, "PENDING")
+            preparation = manager._failover.tasks[f"prepare:{result.attempt_id}"]
+            try:
+                await wait_for_runtime(manager, publication.entered.wait(), label="Published resource case")
+                case, = manager._governance.cases.values()
+                self.assertEqual((case.business_id, case.status), (result.attempt_id, "PENDING"))
+                self.assertFalse(manager._activity.dispatch_tasks)
+            finally:
+                publication.release()
+            # The case is visible before its notification is scheduled.
+            await wait_for_runtime(manager, asyncio.shield(preparation), label="Resource case preparation")
         await self.settle()
-        path = str(Path(self.workspace.name) / "resource.sqlite")
-        await self.manager.save_state(path)
         calls = len(self.root.llm_client.calls)
-        await self.manager.load_state(path)
+        self.assertGreater(calls, 0)
+        ballots = len(case.ballots)
+        path = str(Path(self.workspace.name) / "resource.sqlite")
+        await manager.save_state(path)
+        checkpoint = await manager._persistence.read(path, reconcile=False)
+        saved_attempt, = (row for row in checkpoint["records"] if row.table_name == "resource_decisions")
+        self.assertEqual((saved_attempt.values["attempt_id"], saved_attempt.values["status"]),
+                         (result.attempt_id, "pending"))
+        await manager.load_state(path)
         await self.settle()
-        row = self.records("resource_decisions")[0]
-        self.assertEqual(row.values["status"], "interrupted")
+        row, = self.records("resource_decisions")
+        self.assertEqual((row.values["attempt_id"], row.values["status"]), (result.attempt_id, "interrupted"))
+        restored, = manager._governance.cases.values()
+        self.assertEqual((restored.case_id, restored.status), (case.case_id, "EXPIRED"))
+        self.assertEqual(len(restored.ballots), ballots)
         self.assertEqual(len(self.root.llm_client.calls), calls)
-        self.assertTrue(all(item.status == "EXPIRED" for item in self.manager._governance.cases.values()))
 
     async def test_deadline_is_independent_of_delayed_case_preparation(self):
         self.manager.register_runtime_clock(self.clock)
