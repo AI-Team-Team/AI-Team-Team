@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, AsyncMock
 
@@ -19,17 +20,12 @@ from test.personal_activity import interact_and_idle
 
 class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        import tempfile, os, shutil
-        self._test_old_cwd = os.getcwd()
-        self._test_tmpdir = tempfile.mkdtemp(prefix="att_test_")
-        os.chdir(self._test_tmpdir)
-        self.addCleanup(shutil.rmtree, self._test_tmpdir, ignore_errors=True)
-        self.addCleanup(os.chdir, self._test_old_cwd)
+        self._test_tmpdir = self.enterContext(tempfile.TemporaryDirectory(prefix="att_test_"))
 
         self.mock_client = MagicMock()
         self.mock_client.generate = AsyncMock(return_value='{"is_healthy": true, "reason": "Approved"}')
         self.root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_client)
-        self.config = ATTConfig(tool_calling_mode="react")
+        self.config = ATTConfig(workspace_root=self._test_tmpdir, tool_calling_mode="react")
         self.manager = ATTManager(root_ai=self.root_ai, config=self.config, persistence_mode="volatile")
         self.addAsyncCleanup(self.manager.close)
 
@@ -102,8 +98,8 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
         config.activity.llm.max_retries = 3
         config.activity.llm.backoff_base_seconds = 0.01
         manager = ATTManager(Agent("RetryRoot", "Architect", client), config, persistence_mode="volatile")
-        manager.register_llm_client("flaky", client)
         self.addAsyncCleanup(manager.close)
+        manager.register_llm_client("flaky", client)
         result = await interact_and_idle(manager, manager.root_ai, "Continue.")
         self.assertEqual(result.answer, "Worked after retry")
         self.assertEqual(calls, 3)
@@ -122,8 +118,8 @@ class TestLexicalRetry(unittest.IsolatedAsyncioTestCase):
         client = DeadClient()
         manager = ATTManager(Agent("Unavailable", "Researcher", client),
             ATTConfig(workspace_root=self._test_tmpdir), persistence_mode="volatile")
-        manager.register_llm_client("unavailable", client)
         self.addAsyncCleanup(manager.close)
+        manager.register_llm_client("unavailable", client)
         person = manager.root_ai
         before = person.agent_id, person.private_doc_library_id, person.llm_client
         with self.assertRaises(ModelUnavailable):

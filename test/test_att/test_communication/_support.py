@@ -42,10 +42,8 @@ class _ObservedTaskSet(set):
 class CommunicationTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self._managers = []
-        self.old_cwd = os.getcwd()
         self.workspace = tempfile.mkdtemp(prefix="att-communication-")
         self.addAsyncCleanup(self._cleanup_workspace)
-        os.chdir(self.workspace)
         self.client = PersonalGovernanceClient()
         self.root = Agent("Root", "Root governor", self.client)
 
@@ -56,7 +54,6 @@ class CommunicationTestCase(unittest.IsolatedAsyncioTestCase):
                 await manager.close()
             except BaseException as error:
                 errors.append(error)
-        os.chdir(self.old_cwd)
         if errors:
             # A failed close may still own resources in this directory.
             raise BaseExceptionGroup(

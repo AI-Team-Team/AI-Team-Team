@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, AsyncMock
 
@@ -19,17 +20,16 @@ import json
 
 class TestATTRouting(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        import tempfile, os, shutil
-        self._test_old_cwd = os.getcwd()
-        self._test_tmpdir = tempfile.mkdtemp(prefix="att_test_")
-        os.chdir(self._test_tmpdir)
-        self.addCleanup(shutil.rmtree, self._test_tmpdir, ignore_errors=True)
-        self.addCleanup(os.chdir, self._test_old_cwd)
+        self._test_tmpdir = self.enterContext(tempfile.TemporaryDirectory(prefix="att_test_"))
 
         self.mock_client = MagicMock()
         self.mock_client.generate = AsyncMock(return_value='{"is_healthy": true, "reason": "Dialogue approved."}')
         self.root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_client)
-        self.manager = ATTManager(root_ai=self.root_ai, persistence_mode="volatile")
+        self.manager = ATTManager(
+            root_ai=self.root_ai,
+            config=ATTConfig(workspace_root=self._test_tmpdir),
+            persistence_mode="volatile",
+        )
         self.addAsyncCleanup(self.manager.close)
 
     def test_heterogeneous_registry_mode1(self):

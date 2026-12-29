@@ -281,6 +281,7 @@ class TestCommunicationCleanup(unittest.IsolatedAsyncioTestCase):
 
         class InterruptedFixture(CommunicationTestCase):
             async def runTest(self):
+                self.assertEqual(os.getcwd(), old_cwd)
                 workspaces.append(self.workspace)
                 for index in range(2):
                     manager = self.manager(
@@ -294,11 +295,11 @@ class TestCommunicationCleanup(unittest.IsolatedAsyncioTestCase):
 
                     async def close_before_removal(owner=manager, close=original_close):
                         workspace_exists = os.path.isdir(self.workspace)
-                        cwd_is_workspace = os.path.samefile(os.getcwd(), self.workspace)
+                        cwd_at_close = os.getcwd()
                         await close()
                         closed.append(owner)
                         self.assertTrue(workspace_exists)
-                        self.assertTrue(cwd_is_workspace)
+                        self.assertEqual(cwd_at_close, old_cwd)
 
                     manager.close = close_before_removal
                 if cancelled:

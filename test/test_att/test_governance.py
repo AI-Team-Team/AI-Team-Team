@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 import re
 from unittest.mock import MagicMock, AsyncMock
@@ -15,17 +16,16 @@ from ai_team_team import ATTManager, Agent, ATTConfig
 
 class TestATTGovernance(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        import tempfile, os, shutil
-        self._test_old_cwd = os.getcwd()
-        self._test_tmpdir = tempfile.mkdtemp(prefix="att_test_")
-        os.chdir(self._test_tmpdir)
-        self.addCleanup(shutil.rmtree, self._test_tmpdir, ignore_errors=True)
-        self.addCleanup(os.chdir, self._test_old_cwd)
+        self._test_tmpdir = self.enterContext(tempfile.TemporaryDirectory(prefix="att_test_"))
 
         self.mock_client = MagicMock()
         self.mock_client.generate = AsyncMock(return_value='{"is_healthy": true, "reason": "Dialogue approved."}')
         self.root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_client)
-        self.manager = ATTManager(root_ai=self.root_ai, persistence_mode="volatile")
+        self.manager = ATTManager(
+            root_ai=self.root_ai,
+            config=ATTConfig(workspace_root=self._test_tmpdir),
+            persistence_mode="volatile",
+        )
         self.addAsyncCleanup(self.manager.close)
 
     async def test_parent_admin_member_tools(self):
@@ -76,7 +76,7 @@ class TestATTGovernance(unittest.IsolatedAsyncioTestCase):
     async def test_membership_voting_system(self):
         """Verify proposal initiation, casting ballots, abstaining/skipping, automatic execution when all members vote, and retraction."""
         # Enable membership voting in config
-        config = ATTConfig(enable_membership_voting=True)
+        config = ATTConfig(workspace_root=self._test_tmpdir, enable_membership_voting=True)
         self.manager.config = config
         self.manager.register_tools_context({"att_manager": self.manager})
 

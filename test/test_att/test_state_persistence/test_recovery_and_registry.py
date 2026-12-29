@@ -144,20 +144,27 @@ class TestStatePersistence(StatePersistenceTestCase):
         # Assert database file was written
         self.assertTrue(os.path.exists(self.db_path))
         
-        # 2. Simulated Crash - Destruct current manager & local state
-        # (We also wipe out DocLib directories physically to see if recovery rebuilds them)
-        shutil.rmtree(os.path.abspath(".att_doc_libs"), ignore_errors=True)
+        # Simulate loss of the local DocLib files after closing the writer.
         await self.manager.close()
-        
+        shutil.rmtree(os.path.join(self.tmpdir, ".att_doc_libs"))
+
         new_root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_react_client)
         new_manager = ATTManager(
             root_ai=new_root_ai,
-            db_path=self.db_path
-        , persistence_mode=("durable" if (self.db_path) else "volatile"))
+            config=ATTConfig(workspace_root=self.tmpdir),
+            db_path=self.db_path,
+            persistence_mode="durable",
+        )
+        self.addAsyncCleanup(new_manager.close)
         new_manager.register_llm_client("critic", self.mock_react_client)
         new_manager.register_tools_context({"att_manager": new_manager})
         
-        # Load state from the database
+        # Restore from SQLite with both original team libraries absent.
+        for team in (team_parent, team_child):
+            self.assertFalse(
+                os.path.lexists(team.doc_library.root_dir),
+                f"Original DocLib for {team.team_id} still exists before restore.",
+            )
         with patch("ai_team_team.tool.get_default_tools", wraps=get_default_tools) as bind_tools:
             await new_manager.load_state(self.db_path)
         self.assertEqual(bind_tools.call_count, 2)
@@ -206,7 +213,6 @@ class TestStatePersistence(StatePersistenceTestCase):
         # Recovery resumes a person, not a mandatory team discussion.
         result = await interact_and_idle(new_manager, restored_parent.members[0], "Continue work.", team=restored_parent)
         self.assertEqual(result.answer, "Task complete!")
-        await new_manager.close()
 
     async def test_supervision_service_uses_restored_manager_root(self):
         """The supervision service reads the manager's restored root identity."""
@@ -217,8 +223,11 @@ class TestStatePersistence(StatePersistenceTestCase):
         temp_root_ai = Agent(name="Temp_Root_AI", role="Architect", llm_client=self.mock_react_client)
         new_manager = ATTManager(
             root_ai=temp_root_ai,
-            db_path=self.db_path
-        , persistence_mode=("durable" if (self.db_path) else "volatile"))
+            config=ATTConfig(workspace_root=self.tmpdir),
+            db_path=self.db_path,
+            persistence_mode="durable",
+        )
+        self.addAsyncCleanup(new_manager.close)
         new_manager.register_llm_client("critic", self.mock_react_client)
         self.assertIs(new_manager.supervisor.manager.root_ai, temp_root_ai)
 
@@ -227,4 +236,3 @@ class TestStatePersistence(StatePersistenceTestCase):
         self.assertIsNot(new_manager.supervisor.manager.root_ai, temp_root_ai)
         self.assertIs(new_manager.supervisor.manager.root_ai, new_manager.root_ai)
         self.assertEqual(new_manager.root_ai.name, "Root_AI")
-        await new_manager.close()

@@ -1,7 +1,6 @@
 import asyncio
 import os
 import json
-import shutil
 import sys
 import tempfile
 import unittest
@@ -21,21 +20,19 @@ from test.governance_client import settle_governance_activity
 
 class TestDocLibrary(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.old_cwd = os.getcwd()
-        self.tmpdir = tempfile.mkdtemp(prefix="att_doc_lib_test_")
-        os.chdir(self.tmpdir)
-        
+        self.tmpdir = self.enterContext(tempfile.TemporaryDirectory(prefix="att_doc_lib_test_"))
+
         self.mock_client = MagicMock()
         self.mock_client.generate = AsyncMock(return_value=tool_reply('set_activity_intent', intent={'kind': 'idle'}))
         self.mock_client.supports_native_tool_calling = lambda: False
         self.root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_client)
-        self.manager = ATTManager(root_ai=self.root_ai, persistence_mode="volatile")
+        self.manager = ATTManager(
+            root_ai=self.root_ai,
+            config=ATTConfig(workspace_root=self.tmpdir),
+            persistence_mode="volatile",
+        )
+        self.addAsyncCleanup(self.manager.close)
         self.manager.register_tools_context({"att_manager": self.manager})
-
-    async def asyncTearDown(self):
-        await self.manager.close()
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     async def read_as(self, team, tool, **kwargs):
         agent_token = self.manager._active_tool_agent.set(team.members[0])

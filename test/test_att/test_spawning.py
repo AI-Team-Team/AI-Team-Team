@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, AsyncMock
 
@@ -14,17 +15,16 @@ from ai_team_team import ATTManager, Agent, ATTConfig, ToolBusinessError
 
 class TestATTSpawning(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        import tempfile, os, shutil
-        self._test_old_cwd = os.getcwd()
-        self._test_tmpdir = tempfile.mkdtemp(prefix="att_test_")
-        os.chdir(self._test_tmpdir)
-        self.addCleanup(shutil.rmtree, self._test_tmpdir, ignore_errors=True)
-        self.addCleanup(os.chdir, self._test_old_cwd)
+        self._test_tmpdir = self.enterContext(tempfile.TemporaryDirectory(prefix="att_test_"))
 
         self.mock_client = MagicMock()
         self.mock_client.generate = AsyncMock(return_value='{"is_healthy": true, "reason": "Dialogue approved."}')
         self.root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_client)
-        self.manager = ATTManager(root_ai=self.root_ai, persistence_mode="volatile")
+        self.manager = ATTManager(
+            root_ai=self.root_ai,
+            config=ATTConfig(workspace_root=self._test_tmpdir),
+            persistence_mode="volatile",
+        )
         self.addAsyncCleanup(self.manager.close)
 
     def test_agent_team_size_validation(self):
@@ -88,7 +88,7 @@ class TestATTSpawning(unittest.IsolatedAsyncioTestCase):
 
     async def test_arbitrary_depth_limit(self):
         """Verify that configuring a larger depth limit works and triggers rejection only at that limit."""
-        config = ATTConfig(max_delegation_depth=4)
+        config = ATTConfig(workspace_root=self._test_tmpdir, max_delegation_depth=4)
         manager = ATTManager(root_ai=self.root_ai, config=config, persistence_mode="volatile")
         self.addAsyncCleanup(manager.close)
         # Register tools context on manager to bind dispatch_subagent

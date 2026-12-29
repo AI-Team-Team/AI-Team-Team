@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 import asyncio
 from typing import Dict, Any, List, Optional
@@ -21,12 +22,7 @@ from test.personal_activity import interact_and_idle
 
 class TestDualModeToolCalling(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        import tempfile, os, shutil
-        self._test_old_cwd = os.getcwd()
-        self._test_tmpdir = tempfile.mkdtemp(prefix="att_test_")
-        os.chdir(self._test_tmpdir)
-        self.addCleanup(shutil.rmtree, self._test_tmpdir, ignore_errors=True)
-        self.addCleanup(os.chdir, self._test_old_cwd)
+        self._test_tmpdir = self.enterContext(tempfile.TemporaryDirectory(prefix="att_test_"))
 
     async def test_schema_auto_generation_signature(self):
         """Verify tool schema auto-generation using python signature inspection."""
@@ -71,11 +67,15 @@ class TestDualModeToolCalling(unittest.IsolatedAsyncioTestCase):
         # 4. manager.register_tool shortcut
         mock_client = MagicMock()
         mock_agent = Agent(name="TestAgent", role="Tester", llm_client=mock_client)
-        manager = ATTManager(root_ai=mock_agent, persistence_mode="volatile")
+        manager = ATTManager(
+            root_ai=mock_agent,
+            config=ATTConfig(workspace_root=self._test_tmpdir),
+            persistence_mode="volatile",
+        )
+        self.addAsyncCleanup(manager.close)
         manager.register_tool(my_test_tool)
         self.assertIn("my_test_tool", manager.global_tools)
         self.assertEqual(manager.global_tools["my_test_tool"].description, "Retrieve the value of x.")
-        await manager.close()
 
     async def test_schema_generation_handwritten(self):
         """Verify tool schema using custom dict override."""
@@ -133,7 +133,7 @@ class TestDualModeToolCalling(unittest.IsolatedAsyncioTestCase):
         client.generate = AsyncMock(side_effect=responses)
         client.supports_native_tool_calling = lambda: True
         manager = ATTManager(Agent("Root", "Architect", client),
-            ATTConfig(tool_calling_mode="native"), persistence_mode="volatile")
+            ATTConfig(workspace_root=self._test_tmpdir, tool_calling_mode="native"), persistence_mode="volatile")
         self.addAsyncCleanup(manager.close)
         started = set()
         both_started = asyncio.Event()
@@ -180,7 +180,7 @@ class TestDualModeToolCalling(unittest.IsolatedAsyncioTestCase):
         ])
         text.supports_native_tool_calling = lambda: False
         manager = ATTManager(Agent("Root", "Architect", native),
-            ATTConfig(tool_calling_mode="auto"), persistence_mode="volatile")
+            ATTConfig(workspace_root=self._test_tmpdir, tool_calling_mode="auto"), persistence_mode="volatile")
         self.addAsyncCleanup(manager.close)
         native_person = manager.register_agent(Agent("NativeAgent", "Specialist", native))
         text_person = manager.register_agent(Agent("TextAgent", "Specialist", text))

@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock
@@ -18,17 +19,12 @@ from test.personal_activity import interact_and_idle
 
 class TestATTReactTools(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        import tempfile, os, shutil
-        self._test_old_cwd = os.getcwd()
-        self._test_tmpdir = tempfile.mkdtemp(prefix="att_test_")
-        os.chdir(self._test_tmpdir)
-        self.addCleanup(shutil.rmtree, self._test_tmpdir, ignore_errors=True)
-        self.addCleanup(os.chdir, self._test_old_cwd)
+        self._test_tmpdir = self.enterContext(tempfile.TemporaryDirectory(prefix="att_test_"))
 
         self.mock_client = MagicMock()
         self.mock_client.generate = AsyncMock(return_value='{"is_healthy": true, "reason": "Dialogue approved."}')
         self.root_ai = Agent(name="Root_AI", role="Architect", llm_client=self.mock_client)
-        self.config = ATTConfig(tool_calling_mode="react")
+        self.config = ATTConfig(workspace_root=self._test_tmpdir, tool_calling_mode="react")
         self.manager = ATTManager(root_ai=self.root_ai, config=self.config, persistence_mode="volatile")
         self.addAsyncCleanup(self.manager.close)
 

@@ -267,27 +267,31 @@ Because `ATTManager` and `DocumentLibrary` dynamically generate directories (e.g
 Directory-based suites may place shared clients and fixture base classes in a package-local `_support.py`.
 Keep assertions and behavior-specific setup in the individual test module so changes to one support fixture do not silently alter unrelated test domains.
 
-To achieve this, inject a temporary directory sandbox into the `setUp()` method of every test class.
-This guarantees that `workspace_root` (which defaults to the current working directory) points to an ephemeral folder that is cleanly destroyed after the test.
+Give each Manager-based fixture an explicit temporary `workspace_root` and use absolute paths for fixture files and SQLite checkpoints.
+
+The following setup uses an `IsolatedAsyncioTestCase` with a fixture Agent in `self.root_ai`.
 
 ```python
-    def setUp(self):
-        import tempfile, os, shutil
-        self._test_old_cwd = os.getcwd()
-        self._test_tmpdir = tempfile.mkdtemp(prefix="att_test_")
-        
-        # Lock CWD into the isolated temp directory
-        os.chdir(self._test_tmpdir)
-        
-        # Ensure cleanup runs after tearDown()
-        self.addCleanup(shutil.rmtree, self._test_tmpdir, ignore_errors=True)
-        self.addCleanup(os.chdir, self._test_old_cwd)
-        
-        # Initialize your manager now (workspace_root will default to CWD which is tmpdir)
-        # self.manager = ATTManager(...)
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ai_team_team import ATTConfig, ATTManager
+
+
+def setUp(self):
+    workspace = Path(self.enterContext(TemporaryDirectory(prefix="att-test-")))
+    self.manager = ATTManager(
+        root_ai=self.root_ai,
+        config=ATTConfig(workspace_root=str(workspace)),
+        db_path=str(workspace / "state.sqlite"),
+        persistence_mode="durable",
+    )
+    self.addAsyncCleanup(self.manager.close)
 ```
 
-Cleanup callbacks run in reverse registration order, so register directory removal first to restore the working directory before deleting the sandbox.
+Register workspace cleanup first and Manager cleanup as soon as construction succeeds, so the writer closes before workspace removal even when later setup fails.
+
+Tests that exercise paths relative to the process working directory can use a subprocess with an explicit `cwd` or a scoped directory change that restores the original directory before removing the temporary workspace.
 
 ## 5. Mocking LLM Responses
 
@@ -736,7 +740,7 @@ Observe background tasks when they are registered and retain their completion ou
 
 Only report an observer timeout when its deadline actually expires, and propagate worker exceptions without relabeling them.
 
-Register asynchronous cleanup as soon as a fixture owns a Manager so failures and cancellations still close every writer before the working directory is restored and its workspace is removed.
+Register asynchronous cleanup as soon as a fixture owns a Manager so failures and cancellations still close every writer before workspace removal.
 
 ### Agent and AgentTeam Discovery
 

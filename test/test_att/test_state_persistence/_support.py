@@ -34,9 +34,7 @@ class StatePersistenceTestCase(unittest.IsolatedAsyncioTestCase):
     """Creates one isolated persisted manager for recovery tests."""
 
     def setUp(self) -> None:
-        self.old_cwd = os.getcwd()
-        self.tmpdir = tempfile.mkdtemp(prefix="att_persistence_test_")
-        os.chdir(self.tmpdir)
+        self.tmpdir = self.enterContext(tempfile.TemporaryDirectory(prefix="att_persistence_test_"))
         self.db_path = os.path.join(self.tmpdir, "att_state.db")
         self.mock_react_client = MagicMock()
         self.captured_instructions = []
@@ -68,14 +66,11 @@ class StatePersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.manager = ATTManager(
             root_ai=self.root_ai,
+            config=ATTConfig(workspace_root=self.tmpdir),
             db_path=self.db_path,
-            persistence_mode=("durable" if (self.db_path) else "volatile"),
+            persistence_mode="durable",
         )
+        self.addAsyncCleanup(self.manager.close)
         self.manager.register_llm_client("critic", self.mock_react_client)
         self.manager.register_tools_context({"att_manager": self.manager})
-
-    async def asyncTearDown(self) -> None:
-        await self.manager.close()
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
 

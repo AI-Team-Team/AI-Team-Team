@@ -1,6 +1,4 @@
 import json
-import os
-import shutil
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -20,9 +18,7 @@ class MigrationClient(PersonalGovernanceClient):
 
 class TestMigrationPolicies(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.old_cwd = os.getcwd()
-        self.workspace = tempfile.mkdtemp(prefix="att-policies-")
-        os.chdir(self.workspace)
+        self.workspace = self.enterContext(tempfile.TemporaryDirectory(prefix="att-policies-"))
         self.client = MigrationClient()
         self.root = Agent("Root", "Root governor", self.client)
         self.config = ATTConfig(
@@ -30,12 +26,8 @@ class TestMigrationPolicies(unittest.IsolatedAsyncioTestCase):
             workspace_root=self.workspace,
         )
         self.manager = ATTManager(self.root, self.config, persistence_mode="volatile")
+        self.addAsyncCleanup(self.manager.close)
         self.manager.register_llm_client("default", self.client)
-
-    async def asyncTearDown(self):
-        await self.manager.close()
-        os.chdir(self.old_cwd)
-        shutil.rmtree(self.workspace, ignore_errors=True)
 
     async def test_permissive_migration(self):
         self.config.migration_policy = "permissive"
