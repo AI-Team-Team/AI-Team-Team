@@ -19,6 +19,7 @@ from ai_team_team.core.utils import (
     _count_request_input_tokens,
     _is_retryable_llm_error,
     _output_limit_parameter,
+    _provider_field,
     _usage_field,
     _invoke_provider,
 )
@@ -602,10 +603,12 @@ class ModelRequestService:
                         invocation_requests[request_id] = claim_id
                     claim = manager._records.index[("model_token_claims", (claim_id,))]
                     if claim.values["settlement"] == "reserved":
-                        usage_source = next((item for item in errors if getattr(item, "usage", None) is not None), observed)
+                        usage_source = next(
+                            (item for item in errors if _provider_field(item, "usage") is not None), observed,
+                        )
                         output_tokens = self.estimated_output_usage(observed, alias) if not confirmed_unsent else None
                         known = instruction_response or output_tokens is not None or _usage_field(
-                            getattr(usage_source, "usage", None),
+                            _provider_field(usage_source, "usage"),
                             "total_tokens", "total_token_count", "prompt_tokens", "input_tokens",
                             "completion_tokens", "output_tokens",
                         ) is not None

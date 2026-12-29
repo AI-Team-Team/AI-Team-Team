@@ -2,7 +2,9 @@
 
 import asyncio
 import sqlite3
+from collections import UserDict
 from contextlib import closing
+from types import MappingProxyType
 from unittest.mock import patch
 
 from ai_team_team import LLMResponse, TransientLLMError
@@ -64,6 +66,39 @@ class ModelRequestTests(ActivityTestCase):
         self.assertEqual(claim.values["settled_at"], self.clock.wall_time())
         self.assertGreaterEqual(claim.values["settled_at"], request.values["dispatched_at"])
         self.assertEqual(claim.values["actual_usage"], 17)
+
+    async def test_read_only_usage_mapping_settles_reported_input_and_output(self):
+        self.manager.config.model_token_limits["fixture"] = 1_000_000
+        response = idle()
+        response.usage = MappingProxyType({"input_tokens": 42, "output_tokens": 0})
+        self.steps(response)
+
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        await self.wait(admission)
+
+        claim, = self.records("model_token_claims")
+        self.assertEqual((claim.values["settlement"], claim.values["actual_usage"]), ("known_usage", 42))
+        self.assertEqual(self.manager.token_budget.available("fixture"), 1_000_000 - 42)
+
+    async def test_provider_failure_settles_usage_in_an_observed_mapping_response(self):
+        from ai_team_team.core.manager.activity.values import ModelUnavailable
+
+        self.manager.config.activity.llm.max_retries = 0
+        self.manager.config.model_token_limits["fixture"] = 1_000_000
+        self.manager.register_runtime_clock(self.clock)
+        error = TransientLLMError("Synthetic provider failure with reported usage")
+        error.observed_response = UserDict({"usage": UserDict({"total_token_count": 42})})
+        self.steps(error)
+
+        admission = await self.manager.activate_agent(self.root.agent_id)
+        with self.assertRaises(ModelUnavailable):
+            await self.wait(admission)
+
+        claim, = self.records("model_token_claims")
+        request, = self.records("model_requests")
+        self.assertEqual(request.values["outcome"], "failed")
+        self.assertEqual((claim.values["settlement"], claim.values["actual_usage"]), ("known_usage", 42))
+        self.assertEqual(self.manager.token_budget.available("fixture"), 1_000_000 - 42)
 
     async def test_confirmed_unsent_settles_mail_selection_without_marking_presentation(self):
         from ai_team_team.core.manager.activity.values import ModelUnavailable

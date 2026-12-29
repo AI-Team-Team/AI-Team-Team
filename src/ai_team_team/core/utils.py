@@ -128,12 +128,21 @@ def _configured_output_limit(manager: Any, alias: str) -> int:
     return int(configured)
 
 
+_MISSING_PROVIDER_FIELD = object()
+
+
+def _provider_field(source: Any, name: str) -> Any:
+    """Read a provider field from a mapping or an attribute-bearing object."""
+    if isinstance(source, Mapping):
+        value = source.get(name, _MISSING_PROVIDER_FIELD)
+        if value is not _MISSING_PROVIDER_FIELD:
+            return value
+    return getattr(source, name, None)
+
+
 def _usage_field(usage: Any, *names: str) -> Optional[int]:
     for name in names:
-        if isinstance(usage, dict):
-            value = usage.get(name)
-        else:
-            value = getattr(usage, name, None)
+        value = _provider_field(usage, name)
         if type(value) is int and value >= 0:
             return value
         if type(value) is float and math.isfinite(value) and value >= 0:
@@ -146,9 +155,7 @@ def _actual_usage(
     fallback_prompt_tokens: int,
     fallback_output_tokens: int,
 ) -> int:
-    usage = source.get("usage") if isinstance(source, dict) else getattr(
-        source, "usage", None
-    )
+    usage = _provider_field(source, "usage")
     if usage is None:
         return fallback_prompt_tokens + fallback_output_tokens
     total = _usage_field(usage, "total_tokens", "total_token_count")
