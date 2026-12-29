@@ -477,14 +477,17 @@ class DurableRecordService:
                             if time_template is not None:
                                 from ai_team_team.database.persistence.acceptance_time import AcceptanceTimeBinding
                                 migration_request_id = None
+                                expired_migration_case_ids = ()
                                 if bind_acceptance_time is not None and reactivated_agent_id is None:
                                     if len(dirty["migration_requests"]) != 1:
                                         raise ValueError("A timed position commit requires one migration request.")
                                     migration_request_id = next(iter(dirty["migration_requests"]))
+                                    if governance_state is not None:
+                                        expired_migration_case_ids = tuple(sorted(checkpoint_dirty["governance_cases"]))
                                 snapshot["_acceptance_times"] = (AcceptanceTimeBinding(operation_id, time_template,
                                     migration_request_id=migration_request_id, retired_agent_id=retired_agent_id,
-                                    reactivated_agent_id=reactivated_agent_id,
-                                    minimum_wall_time=minimum_wall_time),)
+                                    reactivated_agent_id=reactivated_agent_id, minimum_wall_time=minimum_wall_time,
+                                    expired_migration_case_ids=expired_migration_case_ids),)
                                 future = asyncio.wrap_future(manager._persistence.submit(manager.db_path, snapshot,
                                     acceptance_clock=manager._activity.clock))
                             else:
@@ -613,9 +616,13 @@ class DurableRecordService:
                                 manager._inbox.publish_reads(agent_inbox_reads)
                         self.receipts[operation_id] = receipt, records
                         manager._topology.schedule_notices(records)
-                        if team_parents or team_lifecycles:
+                        changed_topology_teams = set(team_parents or ()) | set(team_lifecycles or ())
+                        if changed_topology_teams:
                             manager.broker.schedule_route_review()
-                        changed_teams = set(team_parents or ()) | set(team_lifecycles or ()) | set(team_memberships or ())
+                        unavailable_agents = {owner for owner, state in (agent_lifecycles or {}).items() if state != "active"}
+                        if changed_topology_teams or unavailable_agents:
+                            manager._migration.organization_changed(changed_topology_teams, unavailable_agents)
+                        changed_teams = changed_topology_teams | set(team_memberships or ())
                         if changed_teams:
                             manager._failover.organization_changed(changed_teams)
                         if team_memberships:

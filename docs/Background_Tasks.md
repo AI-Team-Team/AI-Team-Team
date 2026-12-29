@@ -155,6 +155,8 @@ Metadata selection does not grant another person access, even when several owner
 
 Pagination cursors belong to the selected owner and filters, so a cursor from one query cannot be reused to inspect somebody else's task records.
 
+ATT retains a bounded set of recently issued cursors for the current runtime, so start a fresh listing without a cursor if an earlier one is no longer valid.
+
 An acknowledged terminal record remains available to explicit queries even when it no longer contributes to an unresolved-attention count.
 
 Result bodies are retrieved separately through the owner-authorized, version-bound content reader, which applies the configured retained-source policy.

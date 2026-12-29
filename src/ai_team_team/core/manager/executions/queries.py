@@ -7,6 +7,9 @@ from ai_team_team.core.exceptions import ToolArgumentError, ToolBusinessError
 from ai_team_team.core.execution import ExecutionHistoryEntry, TaskPage, TaskView
 
 
+_MAX_TASK_CURSORS = 4096
+
+
 class QueryMixin:
     def history_for_host(self, agent_id: str) -> tuple[ExecutionHistoryEntry, ...]:
         manager = self.manager
@@ -160,6 +163,16 @@ class QueryMixin:
                 raise ToolArgumentError("Unknown execution state filter.")
             if query is not None and (type(query) is not str or not query.strip()):
                 raise ToolArgumentError("Task search requires nonblank text.")
+            filters = (owner.agent_id, status, query, include_foreground)
+            start = 0
+            if cursor is not None:
+                previous = self.cursors.get(cursor) if isinstance(cursor, str) else None
+                if previous is None or previous[0] != filters:
+                    raise ToolArgumentError(
+                        "The task cursor has expired or does not match this owner and query. "
+                        "Start a fresh listing without a cursor."
+                    )
+                start = previous[1]
             rows = [row for row in self.manager._records.snapshot() if row.table_name == "executions"
                     and row.values["agent_id"] == owner.agent_id
                     and (include_foreground or row.values["visibility"] != "foreground")
@@ -172,18 +185,13 @@ class QueryMixin:
                     *(row.values["metadata"] or {}).get("labels", ()))
                 )]
             rows.sort(key=lambda row: (row.values["created_at"], row.values["execution_id"]))
-            filters = (owner.agent_id, status, query, include_foreground)
-            start = 0
-            if cursor is not None:
-                previous = self.cursors.get(cursor)
-                if previous is None or previous[0] != filters:
-                    raise ToolArgumentError("The task cursor does not belong to this owner and filter.")
-                start = previous[1]
             selected = rows[start:start + limit]
             next_cursor = None
             if start + limit < len(rows):
                 next_cursor = secrets.token_urlsafe(24)
                 self.cursors[next_cursor] = filters, start + limit
+                if len(self.cursors) > _MAX_TASK_CURSORS:
+                    self.cursors.pop(next(iter(self.cursors)))
             return TaskPage(items=tuple(self.view(row, owner) for row in selected), total_count=len(rows), next_cursor=next_cursor)
 
     def summary(self, owner):

@@ -21,6 +21,7 @@ async def prepare_domain_recovery(manager, staged, state, annotations, events, *
     # These services settle their own protocols; recovery does not supply votes,
     # reissue invitations, choose models, or execute an interrupted tool.
     await staged._failover.interrupt_pending()
+    staged._migration.settle_restored_cases()
     await staged.supervisor.interrupt_restored_assessments()
     reset, requests = [], {}
     for row in staged._records.snapshot():

@@ -77,7 +77,7 @@ class AgentDeletion:
         backup = directory.with_name(f".{library.lib_id}-delete-{identifier}")
         event = manager._memory.record_event(
             "agent_lifecycle_changed", agent=self.agent, payload={"lifecycle_state": "deleted"},
-            persist=False, inherit_context=False, staged=True,
+            persist=False, inherit_context=False, staged=True, created_at=manager._activity.clock.wall_time(),
         )
         committed = False
         decision_known = True

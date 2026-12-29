@@ -20,6 +20,28 @@ class AdmissionTests(BackgroundTestCase):
         for term in ("origin", "description", "labels", "host", "RESULT_BODY_ONLY"):
             self.assertEqual(self.manager.list_background_tasks(actor=self.root, query=term).total_count, 0)
 
+    async def test_task_cursors_evict_old_entries_and_keep_owner_and_query_bindings(self):
+        manager = self.manager
+        manager.register_tool("calculate", func=lambda: "done", execution_contract=contract())
+        for _ in range(2):
+            await self.finish(await self.start("calculate"))
+        other = manager.register_agent(Agent("Other", "Researcher", self.client))
+        listing = manager.list_background_tasks
+        expected = listing(actor=self.root).items
+
+        with patch("ai_team_team.core.manager.executions.queries._MAX_TASK_CURSORS", 2):
+            cursors = [listing(actor=self.root, limit=1).next_cursor for _ in range(3)]
+            self.assertTrue(all(cursors))
+            self.assertEqual(len(manager._executions.cursors), 2)
+            with self.assertRaisesRegex(ToolArgumentError, "Start a fresh listing"):
+                listing(actor=self.root, cursor=cursors[0])
+            with self.assertRaises(ToolArgumentError):
+                listing(actor=other, cursor=cursors[1])
+            with self.assertRaises(ToolArgumentError):
+                listing(actor=self.root, query="calculate", cursor=cursors[1])
+            for cursor in cursors[1:]:
+                self.assertEqual(listing(actor=self.root, limit=1, cursor=cursor).items, expected[1:])
+
     async def test_explicit_admission_has_no_fake_personal_invocation(self):
         seen = []
 

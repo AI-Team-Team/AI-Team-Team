@@ -204,6 +204,12 @@ Retiring an Agent parent or dissolving a parent AT detaches surviving direct chi
 
 Topology changes publish one retained event and addressed notices only after their exact receipt.
 
+Committed position and lifecycle changes schedule a review of pending migration requests that depend on the affected teams or parents.
+
+A request whose parent or captured approval path is no longer valid becomes `STALE`, and its outstanding governance cases expire in the same commit.
+
+That resolution uses a shared timestamp at or after the committed change that invalidated the request, even if the wall clock moves backward before the review.
+
 ## 5. Token Budget & Failover Policies
 
 Configured token limits constrain the shared atomic model ledger.

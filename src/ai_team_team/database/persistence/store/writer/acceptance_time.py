@@ -5,7 +5,7 @@ from dataclasses import replace
 from sqlalchemy import and_, select
 
 from ai_team_team.core.exceptions import StatePersistenceError
-from ai_team_team.database.models import ACTIVITY_TABLES, AgentModel, MigrationRequestModel
+from ai_team_team.database.models import ACTIVITY_TABLES, AgentModel, GovernanceCaseModel, MigrationRequestModel
 from ai_team_team.database.persistence.acceptance_time import AcceptedTimedWrite, PreparedResourceApplication
 from ai_team_team.database.persistence.records import thaw
 from ..records import read_receipt
@@ -59,6 +59,15 @@ class AcceptanceTimeWriteMixin:
                 migration.data = {**migration.data, "resolved_at": reading.wall_time}
                 projections.append((MigrationRequestModel.__table__, {"request_id": migration.request_id,
                     "state_version": migration.state_version, "data": migration.data}))
+                for case_id in binding.expired_migration_case_ids:
+                    case = session.get(GovernanceCaseModel, case_id)
+                    if (case is None or case.state_version < operation.state_version
+                            or case.data["business_kind"] != "migration" or case.data["business_id"] != migration.request_id
+                            or case.data["status"] != "EXPIRED"):
+                        raise StatePersistenceError("A timed migration must bind its own expired governance cases.")
+                    case.data = {**case.data, "resolved_at": reading.wall_time}
+                    projections.append((GovernanceCaseModel.__table__, {"case_id": case_id,
+                        "state_version": case.state_version, "data": case.data}))
             elif binding.retired_agent_id is not None or binding.reactivated_agent_id is not None:
                 owner = binding.retired_agent_id or binding.reactivated_agent_id
                 states = {"retained", "archived"} if binding.retired_agent_id else {"active"}

@@ -92,17 +92,14 @@ class TeamLifecycleMixin:
             library_ids = {f"DL-{team.team_id}"} | {
                 manager.get_private_library_id(agent.agent_id) for agent in members
             }
-            libraries = {lib_id: manager.libraries[lib_id] for lib_id in library_ids}
-            if any(
-                lib_id in manager.library_links
-                and manager.library_links[lib_id]
-                for lib_id in library_ids
-            ) or any(
-                target.get("lib_id") in library_ids
-                for links in manager.library_links.values()
-                for target in links.values()
-            ):
-                raise RuntimeError("The supervisory AgentTeam has managed DocLib links.")
+            with manager._snapshot_lock:
+                libraries = {lib_id: manager.libraries[lib_id] for lib_id in library_ids}
+                if any(manager.library_links.get(lib_id) for lib_id in library_ids) or any(
+                    target.get("target_lib_id") in library_ids
+                    for links in manager.library_links.values()
+                    for target in links.values()
+                ):
+                    raise RuntimeError("The supervisory AgentTeam has managed DocLib links.")
 
             moved: list[tuple[str, str]] = []
             event = None

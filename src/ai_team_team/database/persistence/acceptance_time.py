@@ -18,6 +18,7 @@ class AcceptanceTimeBinding:
     retired_agent_id: str | None = None
     reactivated_agent_id: str | None = None
     minimum_wall_time: float | None = None
+    expired_migration_case_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

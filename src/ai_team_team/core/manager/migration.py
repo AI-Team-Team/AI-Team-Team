@@ -184,6 +184,17 @@ class MigrationService:
         if not item.principals:
             self.manager._governance.track(f"migration:resolve:{item.request_id}", self.complete_request(item.request_id))
 
+    def organization_changed(self, team_ids: set[str], unavailable_agent_ids: set[str]) -> None:
+        """Recheck pending requests affected by accepted changes to their captured route."""
+        for item in self._published_requests.values():
+            if item.status != "PENDING":
+                continue
+            if (team_ids.intersection((item.team_id, item.original_parent_id, item.target_parent_id))
+                    or not team_ids.isdisjoint(item.path_evidence.get("edges", ()))
+                    or unavailable_agent_ids.intersection((item.original_parent_agent_id, item.target_parent_agent_id))):
+                self.manager._governance.track(f"migration:review:{item.request_id}",
+                    self.complete_request(item.request_id, stale_only=True))
+
     async def prepare(self, request_id, principal):
         if self.manager._closing or self.manager._restore_in_progress:
             return
@@ -197,7 +208,65 @@ class MigrationService:
             principal, request_id, prompt, business_kind="migration")
         await self.complete_request(request_id)
 
-    async def complete_request(self, request_id):
+    def _invalidation_time(self, item: MigrationRequest) -> float | None:
+        """Use the committed position and lifecycle evidence, including after restore."""
+        manager = self.manager
+        evidence = item.path_evidence
+        revisions = evidence.get("position_revisions", {})
+        team_ids = {*revisions, item.team_id, item.target_parent_id, item.original_parent_id} - {None}
+        agent_ids = {item.target_parent_agent_id, item.original_parent_agent_id} - {None}
+        for parent in evidence.get("edges", {}).values():
+            if parent is not None:
+                identities = team_ids if parent["kind"] == "agent_team" else agent_ids
+                identities.add(parent["principal_id"])
+        records = manager._records.snapshot()
+        streams = {row.values["stream_id"] for row in records
+                   if row.table_name == "chat_streams" and row.values["team_id"] in team_ids}
+        times = []
+        for row in records:
+            if row.table_name == "team_topology_events":
+                captured = revisions.get(row.values["team_id"])
+                if captured is not None and row.values["position_revision"] > captured:
+                    times.append(row.values["created_at"])
+            elif (row.table_name == "chat_events" and row.values["event_kind"] == "dissolve"
+                    and row.values["stream_id"] in streams):
+                times.append(row.values["created_at"])
+
+        inactive_parents = {}
+        for owner in agent_ids:
+            parent = manager._agents_by_id.get(owner)
+            if parent is not None and parent.lifecycle_state != "active":
+                inactive_parents[owner] = parent.lifecycle_state
+        if inactive_parents:
+            lifecycle_events = {}
+            with manager._memory._lock:
+                for event in manager._memory.events.values():
+                    if (event.event_type == "agent_lifecycle_changed" and event.agent_id in inactive_parents
+                            and event.payload.get("lifecycle_state") == inactive_parents[event.agent_id]):
+                        previous = lifecycle_events.get(event.agent_id)
+                        if previous is None or event.sequence > previous.sequence:
+                            lifecycle_events[event.agent_id] = event
+            times.extend(event.created_at for event in lifecycle_events.values())
+        return max(times, default=None)
+
+    @staticmethod
+    def _expired_case(case, resolved_at):
+        return case.model_copy(update={
+            "status": "EXPIRED",
+            "reason": "The originating topology request is resolved or stale.",
+            "resolved_at": max(case.last_recorded_at, resolved_at),
+        })
+
+    def settle_restored_cases(self) -> None:
+        """Close cases left open beside a terminal request in a detached checkpoint."""
+        cases = self.manager._governance.cases
+        for case_id, case in cases.items():
+            if case.business_kind == "migration" and case.status == "PENDING":
+                request = self.requests[case.business_id]
+                if request.resolved_at is not None:
+                    cases[case_id] = self._expired_case(case, request.resolved_at)
+
+    async def complete_request(self, request_id, *, stale_only: bool = False):
         manager = self.manager
         if manager._closing or manager._restore_in_progress:
             return
@@ -212,16 +281,19 @@ class MigrationService:
             item = self.requests.get(request_id)
             if item is None or item.status != "PENDING" or manager._closing or manager._restore_in_progress:
                 return
-            team = manager.teams.get(item.team_id)
-            target = (manager.teams.get(item.target_parent_id) if item.target_parent_id
-                else manager._agents_by_id.get(item.target_parent_agent_id) if item.target_parent_agent_id else None)
-            original = (ApprovalPrincipal(kind="agent_team", principal_id=item.original_parent_id) if item.original_parent_id
-                else ApprovalPrincipal(kind="agent", principal_id=item.original_parent_agent_id) if item.original_parent_agent_id else None)
-            invalid = self.validate(team, target, original, operation=item.operation)
-            if target is None and (item.target_parent_id or item.target_parent_agent_id):
-                invalid = "The prospective parent disappeared."
-            if not invalid and self.route(team, target, item.policy_name, item.operation) != (item.principals, item.path_evidence):
-                invalid = "The relevant organizational approval path changed."
+            with manager._topology_lock:
+                team = manager.teams.get(item.team_id)
+                target = (manager.teams.get(item.target_parent_id) if item.target_parent_id
+                    else manager._agents_by_id.get(item.target_parent_agent_id) if item.target_parent_agent_id else None)
+                original = (ApprovalPrincipal(kind="agent_team", principal_id=item.original_parent_id) if item.original_parent_id
+                    else ApprovalPrincipal(kind="agent", principal_id=item.original_parent_agent_id) if item.original_parent_agent_id else None)
+                invalid = self.validate(team, target, original, operation=item.operation)
+                if target is None and (item.target_parent_id or item.target_parent_agent_id):
+                    invalid = "The prospective parent disappeared."
+                if not invalid and self.route(team, target, item.policy_name, item.operation) != (item.principals, item.path_evidence):
+                    invalid = "The relevant organizational approval path changed."
+            if stale_only and not invalid:
+                return
             cases = [manager._governance.latest("migration", request_id, principal) for principal in item.principals]
             valid = lambda case: case is not None and manager._governance.electorate_valid(case)
             if invalid:
@@ -232,61 +304,74 @@ class MigrationService:
                 return
             else:
                 status, reason = "EXECUTED", "All required authority and live topology checks succeeded."
-            minimum_wall_time = max((item.created_at, *(case.last_recorded_at for case in cases if case is not None)))
+            related_cases = tuple(case for case in manager._governance.cases.values()
+                                  if case.business_kind == "migration" and case.business_id == request_id)
+            minimum_wall_time = max((item.created_at, *(case.last_recorded_at for case in related_cases)))
+            if status == "STALE":
+                invalidated_at = self._invalidation_time(item)
+                if invalidated_at is not None:
+                    minimum_wall_time = max(minimum_wall_time, invalidated_at)
             from contextlib import nullcontext
             reservation = manager._topology.reserve_transition(team) if status == "EXECUTED" else nullcontext()
-            with reservation as reservation_token:
-                before = item
-                item = item.model_copy(deep=True)
-                self.requests[request_id] = item
-                item.status, item.reason = status, reason
-                dirty = manager._new_dirty_state()
-                dirty["migration_requests"].add(request_id)
-                relation = None
-                operation_id = f"TOPOLOGY-{request_id}"
-                if status == "EXECUTED":
-                    relation = {team.team_id: {"parent_team_id": item.target_parent_id, "parent_agent_id": item.target_parent_agent_id}}
-                    dirty["teams"].add(team.team_id)
+            async with manager._governance.stage() as governance_candidate:
+                with reservation as reservation_token:
+                    before = item
+                    item = item.model_copy(deep=True)
+                    self.requests[request_id] = item
+                    item.status, item.reason = status, reason
+                    dirty = manager._new_dirty_state()
+                    dirty["migration_requests"].add(request_id)
+                    expired_cases = [self._expired_case(case, minimum_wall_time) for case in related_cases
+                                     if case.status == "PENDING"]
+                    for case in expired_cases:
+                        governance_candidate[case.case_id] = case
+                        dirty["governance_cases"].add(case.case_id)
+                    relation = None
+                    operation_id = f"TOPOLOGY-{request_id}"
+                    if status == "EXECUTED":
+                        relation = {team.team_id: {"parent_team_id": item.target_parent_id, "parent_agent_id": item.target_parent_agent_id}}
+                        dirty["teams"].add(team.team_id)
 
-                def authorized():
-                    if status != "EXECUTED":
-                        return
-                    invalid = self.validate(team, target, original, operation=item.operation, reservation=reservation_token)
-                    if invalid:
-                        from ..exceptions import ToolBusinessError
-                        raise ToolBusinessError(invalid)
-                    if (self.route(team, target, item.policy_name, item.operation) != (item.principals, item.path_evidence)
-                            or any(not valid(case) or case.status != "APPROVED" for case in cases)):
-                        raise ValueError("The topology path or explicit electorate changed before migration acceptance.")
+                    def authorized():
+                        if status != "EXECUTED":
+                            return
+                        invalid = self.validate(team, target, original, operation=item.operation, reservation=reservation_token)
+                        if invalid:
+                            from ..exceptions import ToolBusinessError
+                            raise ToolBusinessError(invalid)
+                        if (self.route(team, target, item.policy_name, item.operation) != (item.principals, item.path_evidence)
+                                or any(not valid(case) or case.status != "APPROVED" for case in cases)):
+                            raise ValueError("The topology path or explicit electorate changed before migration acceptance.")
 
-                def records_at_admission():
-                    authorized()
-                    item.resolved_at = causal_wall_time(manager._activity.clock, minimum_wall_time)
-                    return self.position_records(item, team, target, cases) if status == "EXECUTED" else ()
+                    def set_resolution_time(timestamp):
+                        item.resolved_at = timestamp
+                        for case in expired_cases:
+                            case.resolved_at = timestamp
 
-                accepted_deadline = None
+                    def records_at_admission():
+                        authorized()
+                        set_resolution_time(causal_wall_time(manager._activity.clock, minimum_wall_time))
+                        return self.position_records(item, team, target, cases) if status == "EXECUTED" else ()
 
-                def bind_time(timestamp, monotonic):
-                    nonlocal accepted_deadline
-                    item.resolved_at = timestamp
-                    accepted_deadline = monotonic + 600
+                    accepted_deadline = None
 
-                try:
-                    await manager._records.commit((), dirty=dirty, operation_id=operation_id,
-                        team_parents=relation, migration_state=candidate,
-                        record_factory=records_at_admission, authority_check=authorized,
-                        bind_acceptance_time=bind_time, minimum_wall_time=minimum_wall_time)
-                except BaseException:
-                    if operation_id not in manager._records.receipts:
-                        self.requests[request_id] = before
-                    raise
-                finally:
-                    if operation_id in manager._records.receipts:
-                        for case in tuple(manager._governance.cases.values()):
-                            if case.business_kind == "migration" and case.business_id == request_id and case.status == "PENDING":
-                                manager._governance.track(f"expire:{case.case_id}",
-                                    manager._governance.expire(case.case_id, "The originating topology request is resolved or stale."))
-                        if status == "EXECUTED":
+                    def bind_time(timestamp, monotonic):
+                        nonlocal accepted_deadline
+                        set_resolution_time(timestamp)
+                        accepted_deadline = monotonic + 600
+
+                    try:
+                        await manager._records.commit((), dirty=dirty, operation_id=operation_id,
+                            team_parents=relation, migration_state=candidate,
+                            governance_state=governance_candidate if expired_cases else None,
+                            record_factory=records_at_admission, authority_check=authorized,
+                            bind_acceptance_time=bind_time, minimum_wall_time=minimum_wall_time)
+                    except BaseException:
+                        if operation_id not in manager._records.receipts:
+                            self.requests[request_id] = before
+                        raise
+                    finally:
+                        if status == "EXECUTED" and operation_id in manager._records.receipts:
                             self.cooldown_deadlines[item.team_id] = accepted_deadline
                 manager._emit_callback("on_system_event", "migration_request_resolved",
                     {"request_id": request_id, "team_id": item.team_id, "status": status})

@@ -95,7 +95,8 @@ async def _transition(manager, owner):
                 cases = await locks.enter_async_context(manager._governance.stage())
                 with manager._topology.reserve_agent_parent(agent):
                     event = manager._memory.record_event("agent_lifecycle_changed", agent=agent,
-                        payload={"lifecycle_state": "dead"}, persist=False, inherit_context=False, staged=True)
+                        payload={"lifecycle_state": "dead"}, persist=False, inherit_context=False, staged=True,
+                        created_at=manager._activity.clock.wall_time())
                     records, changes = manager._topology.parent_loss_records(agent, event.event_id)
                     records.extend(manager.supervisor.claim_release_records({owner}))
                     memberships = {}

@@ -32,6 +32,7 @@ class MemoryJournalMixin:
         persist: bool = True,
         inherit_context: bool = True,
         staged: bool = False,
+        created_at: Optional[float] = None,
     ) -> SystemMemoryEvent:
         """Appends one immutable event and records an append-only persistence delta."""
         manager = self.manager
@@ -59,7 +60,7 @@ class MemoryJournalMixin:
                 role=role,
                 payload=dict(payload or {}),
                 redacted=redacted,
-                created_at=time.time(),
+                created_at=time.time() if created_at is None else created_at,
             )
             (self.provisional_events if staged else self.events)[event.event_id] = event
         if persist and executing is not None and agent is not None and agent.agent_id == executing.agent_id:

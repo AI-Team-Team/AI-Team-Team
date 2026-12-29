@@ -274,6 +274,7 @@ class AgentRegistry:
                     persist=False,
                     inherit_context=False,
                     staged=True,
+                    created_at=manager._activity.clock.wall_time(),
                 )
                 parent_loss, parent_changes = manager._topology.parent_loss_records(agent, lifecycle_event.event_id)
                 countdowns, deadlines = manager._activity.retirement_countdowns(agent_id)
@@ -442,6 +443,7 @@ class AgentRegistry:
                 persist=False,
                 inherit_context=False,
                 staged=True,
+                created_at=manager._activity.clock.wall_time(),
             )
             dirty = manager._new_dirty_state()
             dirty["agents"].add(agent_id)

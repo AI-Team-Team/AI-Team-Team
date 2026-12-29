@@ -73,6 +73,21 @@ class TestSupervisoryTeamLifecycle(ActivityTestCase):
         self.assertIs(self.manager.teams[team.team_id], team)
         await self.manager._team_creation.dissolve_supervisory_team(team, persist=False)
 
+    async def test_teardown_rejects_incoming_links_before_removing_any_audit_state(self):
+        manager = self.manager
+        audit_team = manager._team_creation.create_supervisory_team()
+        before = self.ordinary_identities()
+        for library_id in (audit_team.doc_library.lib_id, audit_team.members[0].private_doc_library_id):
+            with self.subTest(library_id=library_id):
+                incoming = {"/alias.txt": {"target_lib_id": library_id, "target_path": "/evidence.txt"}}
+                with patch.dict(manager.library_links, {self.team.doc_library.lib_id: incoming}):
+                    with self.assertRaisesRegex(RuntimeError, "has managed DocLib links"):
+                        await manager._team_creation.dissolve_supervisory_team(audit_team, persist=False)
+                    self.assertEqual(self.ordinary_identities(), before)
+                    self.assertTrue(os.path.isdir(manager.libraries[library_id].root_dir))
+        await manager._team_creation.dissolve_supervisory_team(audit_team, persist=False)
+        self.assert_no_auditors()
+
     async def test_parallel_audits_have_separate_live_owners_and_provider_context(self):
         self.health.pause = True
         other = self.manager.create_agent_team(self.root)
